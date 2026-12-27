@@ -129,7 +129,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; unique in the whole of Azure, like the names above |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
 | `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
-| `<hermes-model>` | The model that Hermes uses, for example `gpt-5-mini`. For Azure OpenAI, the name of your deployment | You choose; see [Application accounts](#application-accounts) |
+| `<hermes-model>` | The model that Hermes uses, for example `gpt-6.1-terra`. For Azure OpenAI, the name of your deployment | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ### Choose the region
@@ -238,8 +238,12 @@ command argument, an issue or a workflow input.
      warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
    - **Azure OpenAI.** You need a resource whose address has the form `https://<name>.openai.azure.com`.
      Other forms of the address are not possible. Deploy a model there, and give the deployment the **same
-     name as the model**: Hermes reads this name to choose the API. Copy one of the two keys of the
-     resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
+     name as the model**: Hermes reads this name to choose the API. **Take a model whose name starts with `gpt-5`**,
+     for example `gpt-5-mini`: Azure still has it, and lists its
+     [retirement date](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule).
+     For a name with `gpt-6`, this Hermes uses the Chat Completions API. OpenAI says that
+     [tools do not work there with `gpt-6.1-terra`](https://developers.openai.com/api/docs/models/gpt-6.1-terra), and
+     Hermes needs tools. This was not tried on Azure. Copy one of the two keys of the resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
      (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this
      can be any Azure region. The region of the server does not matter. Read [Cost](cost.md) too: this use can stop the server.
    - **Anthropic.** Prices depend on the model and can depend on the length of the prompt:
@@ -254,6 +258,14 @@ command argument, an issue or a workflow input.
 5. **A model name**, `<hermes-model>`, that this key may use. For Azure OpenAI, it is the name of your
    deployment. The install needs a name even without Hermes. It checks only the form of the name, so a
    model that the key cannot use fails later, when Hermes answers.
+
+   **Providers retire models.** OpenAI shut down `gpt-5-mini`, the example in releases up to v0.11.0, on
+   11 December 2026. Before you install, look for the name in your provider's list:
+   [OpenAI](https://developers.openai.com/api/docs/deprecations),
+   [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) or
+   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). If the shutdown date has passed or
+   is near, take the replacement that the list names. Compare the prices first. To change the model later, see
+   [Change a host setting later](first-deploy.md#change-a-host-setting-later).
 
 ### Local tools
 

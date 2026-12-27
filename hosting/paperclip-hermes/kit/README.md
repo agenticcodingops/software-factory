@@ -799,6 +799,8 @@ Azure OpenAI and Anthropic have offline tests only. No live call is recorded yet
 **Azure OpenAI.** Set `HERMES_AZURE_RESOURCE` to the `<name>` in the address, not to the address.
 Other forms of Azure addresses are not possible. Give the deployment the same name as its model.
 Hermes reads this name to choose the API: with another name, a GPT-5 deployment can fail.
+Use a GPT-5 model. For a name with `gpt-6`, Hermes v0.23.4 uses the Chat Completions API, and OpenAI says that tools
+do not work there with `gpt-6.1-terra`. This was not tried on Azure.
 The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
 (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this can be
 any Azure region. The region of the VM does not matter.
