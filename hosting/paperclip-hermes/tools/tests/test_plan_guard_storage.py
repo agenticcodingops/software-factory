@@ -35,6 +35,9 @@ class PlanGuardStorageTests(unittest.TestCase):
                 self.assert_findings(typ, before, before, actions=("no-op",))
                 self.assert_findings(typ, before, after, "immutability/lifecycle changed")
                 self.assert_findings(typ, before, before, "immutability/lifecycle changed", unknown={"body": True})
+                known = {"body": {"properties": {"policy": {"rules": [{"definition": {"filters": {"blobTypes": [False]}}}]}}}}
+                self.assert_findings(typ, before, before, unknown=known)
+                self.assert_findings(typ, before, before, "immutability/lifecycle changed", unknown={**known, "output": True})
 
     def test_azurerm_account_protection_must_stay_known_and_unchanged(self):
         typ = "azurerm_storage_account"
@@ -49,6 +52,8 @@ class PlanGuardStorageTests(unittest.TestCase):
                 self.assert_findings(typ, before, before)
                 self.assert_findings(typ, before, {"name": "fixture"}, finding)
                 self.assert_findings(typ, before, before, finding, unknown={key: True})
+                self.assert_findings(typ, before, before, unknown={key: [{"container_delete_retention_policy": [{}]}]})
+                self.assert_findings(typ, before, before, finding, unknown={key: [{"container_delete_retention_policy": [{"days": True}]}]})
 
     def test_arm_account_protection_must_stay_known_and_unchanged(self):
         for key, value in (("immutableStorageWithVersioning", {"enabled": True}), ("allowSharedKeyAccess", False)):
@@ -75,6 +80,8 @@ class PlanGuardStorageTests(unittest.TestCase):
                     self.assert_findings("azapi_resource", before, before)
                     self.assert_findings("azapi_resource", before, arm(kind, {}), finding)
                     self.assert_findings("azapi_resource", before, before, finding, unknown={"body": {"properties": {key: True}}})
+                    self.assert_findings("azapi_resource", before, before, unknown={"body": {"properties": {key: {"allowed": [False]}}}})
+                    self.assert_findings("azapi_resource", before, before, finding, unknown={"body": {"properties": {key: {"days": True}}}})
 
     def test_unchanged_omitted_arm_storage_settings_are_allowed(self):
         for kind in (ACCOUNT, BLOB_SERVICE, CONTAINER):
@@ -90,6 +97,7 @@ class PlanGuardStorageTests(unittest.TestCase):
                 child = arm(kind, {})
                 self.assert_findings("azapi_resource", None, child, actions=("create",), unknown={"id": True})
                 self.assert_findings("azapi_resource", None, child, "storage retention is unknown", actions=("create",), unknown={"body": True})
+                self.assert_findings("azapi_resource", None, child, actions=("create",), unknown={"body": {"properties": {"deleteRetentionPolicy": {}}}})
                 self.assert_findings("azapi_update_resource", child, None, actions=("delete",), unknown={"body": True})
 
     def test_new_arm_account_cannot_initialize_a_locked_policy(self):
