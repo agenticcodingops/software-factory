@@ -342,8 +342,12 @@ def resolve_move():
         raise deploy.refused("invalid-input", "phase")
     inputs = read_inputs(phase)
     name = touched(inputs)
-    if _target_file(name, "target").get("status") not in STATUSES.get(phase, ("active",)):
-        raise deploy.refused("invalid-state", "target status")
+    status, allowed = _target_file(name, "target").get("status"), STATUSES.get(phase)
+    if allowed is None and status != "active":
+        raise config.inactive(name, status)
+    if allowed is not None and status not in allowed:
+        raise deploy.refused("invalid-state", "phase=" + phase + " needs the status " + " or ".join(allowed) + " in config/targets/"
+                             + name + ".json at the commit of this run. Merge that change to main first, then dispatch a new run")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
         stream.write("target=" + name + "\n")
     return name

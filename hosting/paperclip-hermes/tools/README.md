@@ -590,6 +590,20 @@ cancel during the deallocation or the start request writes no receipt, because t
 off, `ph-ops` can report a stop without a backup. All host
 workflows share one concurrency group, and the maintenance tag is renewed before the resize, before going back and after it.
 
+### Fenced target
+
+`"status": "fenced"` in `config/targets/<t>.json` means: the server of this target must stay off (docs/operator/restore.md, ph-move).
+
+- `resolve` refuses it with `target-fenced`. `ph-ops` and `ph-cost-guard` pass, and `ph-power` only with `action=stop`.
+- `resolve` reads the file at the commit of the run. So `azure.start`, the start of `ph-power` and the apply in `terraform.host_apply` read
+  it once more on the default branch (`config.refuse_fenced`), with the `contents: read` that each job already has. This stops a run that
+  waited for an approval, a re-run and `ph-restore phase=rebuild`. Only `ph-move phase=decommission` may start a fenced VM, for its last backup.
+- When GitHub does not give the file in three tries, a start goes on: a server in use must not stay off because of an outage, and the lock
+  in Azure still holds a fenced VM. An apply that creates a VM refuses with `main-unreadable`: no lock protects a new VM.
+- `ph-ops` sends no command to the host and does not stop it (`ops.fenced_ops`). It opens `fenced-running` when the VM is not off.
+- `ph-backup-verify` accepts that no backup is left only if `receipts/<t>/` has the receipt of a good data backup, of any age
+  (`backupcheck.backed_up_before`).
+
 ### Restore and teardown
 
 `ph-restore` is two separately dispatched and separately approved runs.
