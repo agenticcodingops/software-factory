@@ -611,7 +611,8 @@ if exe == 'az':
         action = args[2]
         if action == 'create':
             assignment = {'id': option('--scope') + '/providers/Microsoft.Authorization/roleAssignments/' + option('--name'),
-                          'principalId': option('--assignee-object-id'), 'roleDefinitionName': option('--role'), 'scope': option('--scope')}
+                          'principalId': option('--assignee-object-id'), 'roleDefinitionName': option('--role'), 'scope': option('--scope'),
+                          'roleDefinitionId': '/fixture/roleDefinitions/' + option('--role')}
             state['assignments'].append(assignment)
             write(DB, state)
             if os.environ.get('SIGNAL_GRANT'):
