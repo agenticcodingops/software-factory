@@ -723,27 +723,28 @@ correct for this night and does not mean that the backup of step 5 is bad.
 ## Run the self-tests
 
 **When.** After [C1](#c1-finalize-the-first-install), best 4 days or more after the last `ph-deploy` run, and **before you put real data on the
-server**. You can run it earlier. Then only test 8 fails, because `ph-ops` has not renewed the backup credential yet, and the other tests count.
-Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
+server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` does not have to renew the backup credential yet, and the
+other tests count. The line says from which time on you can run it again. Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
 
 **What it proves.** The workflow `ph-selftest` checks some things that the repository can only imitate
 ([ADR 0001](../adr/0001-azure-deployment.md#risks-and-open-questions), risks 3, 4 and 5). A run checks one server: start one for each server that you have.
 
 | Test | What it does | What it proves, and what not |
 | --- | --- | --- |
-| 1 | nothing | nothing yet. It always answers `unavailable`, because the server has no harmless command for it ([#275](https://github.com/agenticcodingops/software-factory/issues/275)). This is normal and does not make the run red |
+| 1 | sends a random value to a small script on the server, in the way in which the workflows send secrets, and looks for it in the answers of Azure, in the Activity Log and in `/var/lib/waagent` | Azure does not show such a value there as plain text. Real secrets are also encrypted |
 | 2 | writes a file of 11 bytes to `selftest/` in your backup storage | the kind of credential that the server uses can upload a backup |
 | 3 | reads the settings of the backup storage | the storage is set to keep each backup for 30 days. Step 5 looks at a real backup |
 | 4 | makes a Terraform plan of a Tailscale join key, and no key | the plan is right. Your first install has already made a real key |
-| 5, 6 | read the policy and the settings of your tailnet, and plan both | Tailscale lets the `plan` identity read what `ph-plan` needs |
+| 5, 6 | read the policy and the settings of your tailnet, and plan both | Tailscale lets the `plan` identity read what `ph-plan` needs. A setting that Tailscale leaves out without a refusal shows only if your value for it is not off, 0 or empty |
 | 7 | makes a Terraform plan of a budget, and no budget | only that the plan is right. **It does not ask Azure** if your subscription can have such a budget |
 | 8 | makes a credential for 5 minutes, and reads the record of the last one from `ph-ops` | `ph-ops` gave this server a new credential in the last 7 days, and a test upload with it worked |
 | 9 | scans the public address of the server from GitHub | no public port answers |
 
-**What it changes.** Only the small file of test 2. Azure keeps it for at least 30 days, and no rule deletes it later. No setting, no data and no
-application changes. If the server is on, it stays on. If it is off, the run starts it, takes a backup and turns it off again.
+**What it changes.** Only the small file of test 2, one for each run. It stays: the storage protects each file for 30 days, no workflow may delete
+files there, and the rule that removes old backups does not cover it. It costs practically nothing, and you do not have to do anything.
+The script of test 1 only reads. No setting, no data and no application changes. If the server is on, it stays on. If it is off, the run starts it, takes a backup and turns it off again.
 
-**What it costs.** Some GitHub Actions minutes, and the time that a server runs which was off.
+**What it costs.** Some GitHub Actions minutes, and the time that a server runs which was off. Test 1 can wait 20 minutes for the Activity Log of Azure.
 
 **Beside other runs.** The tests of the server wait until other runs of the same server end, and later runs wait for them. Do not start it during an
 upgrade that is not finalized, a restore, a move or a teardown.
@@ -771,14 +772,15 @@ upgrade that is not finalized, a restore, a move or a teardown.
 
 3. Open the run in the browser and approve `production` ([who](first-install.md#who-approves-a-review)). Two jobs need it, `run / production` and
    `run / host`, so GitHub can ask you two times. Approve at once: a run that waits longer than `approval_hold_minutes` can be cancelled.
-4. When the run ends, read the summary on its page. It has one part for each of three jobs. Do not use the `Status` issue for this: each job writes over the
-   part of the other two.
+4. When the run ends, read the summary on its page. It has one part for each of three jobs, and each part starts with the name of the job and the number of
+   the run. The [Status issue](alert-drills.md#before-you-start) has the same three parts. There, look at the numbers: a job that stopped early leaves the
+   part of an older run.
 
    Expected: the run is green, and the three parts together have these lines. Other lines, such as
    `maintenance cleared (60-second lapse)`, are normal:
 
    ```text
-   test 1: unavailable: needs a harmless protected-parameter run command (runcmd/kit follow-up)
+   test 1: pass: no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent
    test 2: pass: put block and put block list returned 201
    test 3: pass: container inherits 30-day version-level immutability
    test 4: pass: speculative plan of the tag:pcpilot key (not a live mint)
@@ -789,7 +791,8 @@ upgrade that is not finalized, a restore, a move or a teardown.
    test 9: pass: port scan: no open port
    ```
 
-   **Releases up to v0.11.0 are weaker.** Test 6 tests nothing there. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
+   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 days after a deployment. The Status issue
+   has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
    Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](first-deploy.md#2-allow-the-sizes-once).
 5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
 
@@ -811,7 +814,11 @@ upgrade that is not finalized, a restore, a move or a teardown.
 | --- | --- |
 | The run stops at a `login` step | Step 1 is not complete, or not merged |
 | `test 3: fail: ...`, or no `expiryTime` in step 5 | Put no real data on the server, and report it. Do not set `container_retention_fallback` before you have an answer |
-| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | Normal in the first 4 days after an install, and when the server was off for days. Leave the server on until a `ph-ops` run has ended, 4 days or more after the last `ph-deploy` run. Then run it again |
+| `test 1: unavailable: ...` | Azure was late with its Activity Log. The other two places are good. Run it again another day |
+| `test 1: fail: ...` with `shows a protected parameter` | Report it. The value was a random one, and your real secrets are encrypted, so you do not have to change them |
+| `test 5` or `test 6: fail: Tailscale left out, or has another value than your configuration: ...` | Compare the named settings with the Tailscale admin console. If one is different there, somebody changed it, or a merged change is not deployed yet. If they are the same, the `plan` identity cannot read them: do [A10](first-install.md#a10-federate-tailscale-tailscale) again |
+| `test 8: unavailable: ...` | Normal in the first 4 days after a deployment. Run it again after the time in the line, when a `ph-ops` run has ended |
+| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
 | `test 9: fail: port-scan-open` | Run `ph-power` with `action=stop`, and report it |
 | `test 9: fail: port-scan-incomplete` | Run it again once |
 | `error or malformed response` in any test | The test could not finish, and the log does not say why. In test 4, 5 or 6, first check the two names of step 1 in `federation.json` on `main`. Run it again once. If it comes back, report it |
