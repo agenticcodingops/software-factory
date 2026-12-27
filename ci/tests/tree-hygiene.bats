@@ -40,13 +40,16 @@ setup() {
 
 ```sh
 # Only code
+```still code
+[x](no.md)
 ```
 EOF
   cat > README.md <<'EOF'
-[a](docs/page.md#two-words-a_b) [b](docs/page.md#same-1) [c](docs) `[d](no.md)`
+[a](docs/page.md#two-words-a_b) [b](docs/page.md#same-1) [c](docs) `[d](no.md)` [g](docs/a%23b.md?plain=1)
 [e]: docs/page.md
 [f](https://example.com/no.md)
 EOF
+  echo '# A' > 'docs/a#b.md'
   git add .
   run python3 "$checker"
   [ "$status" -eq 0 ]

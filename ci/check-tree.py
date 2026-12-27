@@ -23,7 +23,7 @@ def prose(path):
         inside = bool(fence)
         if mark and not fence:
             fence = mark[1]
-        elif mark and mark[1].startswith(fence):
+        elif mark and mark[1].startswith(fence) and not line[mark.end():].strip():
             fence = ""
         lines.append("" if inside or mark else line)
     return lines
@@ -48,7 +48,8 @@ def broken_links(path):
         for link in re.findall(r"\]\(<?([^)\s>]+)", line) + re.findall(r"^\s*\[[^\]]+\]:\s*<?([^\s>]+)", line):
             if re.match(r"[a-z]+:", link):
                 continue
-            name, _, anchor = unquote(link).partition("#")
+            name, _, anchor = link.partition("#")
+            name, anchor = unquote(name.partition("?")[0]), unquote(anchor)
             target = path.parent / name if name else path
             if not target.exists() or (anchor and target.suffix == ".md" and anchor not in anchors(target.resolve())):
                 yield number, link
