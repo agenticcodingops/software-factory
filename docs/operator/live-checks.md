@@ -629,6 +629,97 @@ If a run stops with `resize-failed`, do [what the text says](first-deploy.md#if-
 > **Report back (size):** the URLs and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
 > cost lines, and for how long the apps were away in each run.
 
+## Miss one nightly backup on purpose
+
+**When.** Only for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day), after it has made its nightly backup by
+itself for some nights. Nobody has run this check yet.
+
+**What it proves.** When the nightly backup does not run, `ph-ops` sees it and takes the backup itself. There is no alert if the first
+`ph-ops` run after the 26 hours in the table below starts between 07:00 and 23:00 in the server's `timezone`. You stop the timer of the
+nightly backup for one night. This changes no data and no setting, and a restart of the server also brings the timer back.
+
+**How long.** About 20 minutes of work, spread over one night. The apps pause two more times for a backup: once when `ph-ops` takes it, at a
+time that you do not choose, and once in step 6.
+
+The times, in the server's `timezone`:
+
+| | Time | Example with `shutdown_time` 19:00 |
+| --- | --- | --- |
+| The nightly backup | 45 minutes before `shutdown_time` | 18:15 |
+| `ph-ops` may take a missed one | more than 26 hours after the last backup: about 2 hours after the missed one | from about 20:20 |
+| `ph-ops` takes it | in its first run after that which starts between 07:00 and 23:00. The runs are every 2 hours from 07:00 to 23:00 **UTC**, and GitHub can start them late | `Europe/London`: the same evening, without an alert. `America/New_York`: the next morning, after an alert |
+
+Do not start this check during an upgrade that is not finalized, a restore or a move, and approve no `ph-deploy` run until step 7 is done.
+
+1. In the daytime, check the last backup and the timer:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> sudo /opt/software-factory/current/sfctl status \
+     | jq '."last-backup" | {completed_at, reason, success, data_backup}'
+   tailscale ssh admin@<host-dns-name> -t systemctl list-timers paperclip-hermes-backup.timer
+   ```
+
+   Expected: both flags are `true`, `reason` is `nightly`, and `completed_at` (UTC) is a few minutes after the start of the last nightly
+   backup. The timer shows tonight's backup under `NEXT`. Write down `completed_at`. If something is different, do not go on.
+2. Check that no issue `dead-man: <target>` or `backup-failed: <target>` is open, and that the `ph-ops` section of the
+   [Status issue](alert-drills.md#before-you-start) starts with `mode: normal`.
+3. Before the nightly backup starts, stop its timer:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo systemctl stop paperclip-hermes-backup.timer
+   tailscale ssh admin@<host-dns-name> -t systemctl list-timers paperclip-hermes-backup.timer
+   ```
+
+   Expected: `0 timers listed.`
+4. **Do not start the timer again yet.** Starting it takes a backup at once, and then this check proves nothing. Wait for `ph-ops`. It can be the
+   next day.
+
+   If you want to give up the check, do step 6. The apps then pause for a backup at once, also before tonight's time. Only if the server
+   restarted after its last nightly backup, and it is still before tonight's time, no backup starts.
+5. Do both commands of step 1 again. Expected: a new `completed_at`, more than 26 hours after the one that you wrote down, and still
+   `0 timers listed.` While the timer is off, only `ph-ops` takes this backup. Write down the new `completed_at` too.
+
+   **If the timer is listed, the server restarted.** Then the timer itself can have taken the backup, and the check proves nothing. The timer
+   is on again, so leave out step 6. Report it, and start again on another day if you want.
+
+   If you look at the Status issue before the next `ph-ops` run, its `ph-ops` section has the line
+   `catch-up backup: the last data backup is too old; taking one now`. The issues of step 2 are not open.
+
+   **If a `ph-ops` run comes after the 26 hours, but outside 07:00 to 23:00 in the server's `timezone`,** it takes no backup. It is red and
+   opens the issue `dead-man` with the text `Runtime since latest successful data backup exceeds threshold.` That is expected with a late
+   `shutdown_time`. It is also expected with an earlier one in a timezone west of UTC, such as America, because no run starts between 23:00
+   and 07:00 UTC. The first run after 07:00 in the server's `timezone` takes the backup and closes the issue.
+6. Start the timer again:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo systemctl start paperclip-hermes-backup.timer
+   ```
+
+   Expected: a backup starts at once. If you also want to know how long the apps are away, start the loop of
+   [Change the size](#change-the-size-and-go-back), step 3, before this command.
+7. After some minutes, do both commands of step 1 again. Expected: `completed_at` is a few minutes ago, and the timer shows tonight's backup under
+   `NEXT`. Open the apps. The next morning, check once more that the nightly backup came at its normal time.
+
+   If the server restarted after step 5, the timer was on again already, and step 6 started no backup. Then the `completed_at` of step 5 is
+   still the last one. That is good: only check that the timer shows the next backup, and that it comes.
+
+| If you see | Do this |
+| --- | --- |
+| No new backup in the afternoon of the next day | Read the lines in the `ph-ops` section of the Status issue. `catch-up backup: skipped: an operation on the host is not finished`, or `catch-up backup: deferred: per-run budget`: the next run tries again. With any other text, do step 6 and report it |
+| The issue `backup-failed: <target>` | The backup by `ph-ops` failed. Do step 6, then what [Alert issues](alerts.md#do-something-soon) says |
+| The issue `dead-man: <target>` is still open in the afternoon of the next day | Do step 6. The next `ph-ops` run closes the issue when the backup is good. If not, report it |
+| No new backup some minutes after step 6, and the server did not restart | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) with `action=start`, which takes a backup and starts the apps, and report it |
+
+Do step 6 in every case. While the timer is off, no nightly backup runs, and `ph-ops` takes one only every 26 hours or later.
+
+The weekly `ph-backup-verify` run looks at the days, not at this check. If one whole day (UTC) has no backup, and the two backups around it are at
+most 44 hours apart, its section of the Status issue has a line that starts with `missed backup: none is dated`. If they are further apart, for
+example because `ph-ops` had to try more than once, it opens an issue `backup-verify-failed` with `No data backup for a day the VM ran`. That is
+correct for this night and does not mean that the backup of step 5 is bad.
+
+> **Report back (missed backup):** `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the URL of
+> the `ph-ops` run that took the backup, each issue that opened and if it closed by itself, and how long the apps were away if you measured it.
+
 ## Live checks that can wait
 
 The [tools README](../../hosting/paperclip-hermes/tools/README.md) and ADR 0001 name more live checks. This is why they
