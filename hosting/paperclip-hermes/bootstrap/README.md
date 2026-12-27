@@ -108,6 +108,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    the operator and every reviewer. With read or triage its approval would not count,
    so init stays operator-only and names the role in its `MERGE MODE` line. The login
    is saved in private bootstrap.json.
+   When init is operator-only, a `NOTICE` names each open bootstrap pull request of an
+   earlier run that still removes the code owner of the callers. Do not merge it: close
+   it, or correct the reason in the `MERGE MODE` line and rerun init. Init does not close
+   it, because a failed read also gives operator-only.
    [CODEOWNERS uses the last matching pattern, including an empty owner list](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
    Init first sets [Actions workflow permissions](https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository)
    to read and can_approve_pull_request_reviews false and verifies the readback;
@@ -1043,20 +1047,30 @@ Real move, in order:
 6. `dispatch ph-move phase=release-source from_target=OLD to_target=NEW`
    (production), about 30 minutes after the fence: inside the Activity Log's lag
    it refuses `source-state-unknown`, and so it does for 30 minutes after any VM
-   tag write on the old host; a later retry passes. It deletes only the single
-   device the old target owns, by node ID, and refuses `device-ambiguous`
-   otherwise. It prints the RELEASE manifest
-   (`config/receipts/move-release-OLD.json`): commit it through review before
-   cutover. While no device helper exists it records `operator-pending` and prints
-   no manifest; re-run release-source once the helper exists.
+   tag write on the old host; a later retry passes. Dispatch it two times:
+   - The first run proves that the old host did not start and prints the RELEASE
+     manifest (`config/receipts/move-release-OLD.json`). It deletes nothing.
+     Commit the manifest through review.
+   - The second run finds the manifest on main, checks everything again and
+     deletes the single device the old target owns, by node ID. It refuses
+     `device-ambiguous` when that is not clear. If this run stops after the
+     deletion, go on with cutover: nothing is lost.
+
+   Follow the `next:` line of each run. When the old target has no device, it
+   sends you to cutover after the first run. Do not delete the device by hand:
+   that skips the second check. A run more than 89 days after the fence refuses
+   `source-state-unknown`, because the Activity Log no longer covers it. While
+   no device helper exists it records `operator-pending` and prints no manifest;
+   re-run release-source once the helper exists.
 7. `dispatch ph-move phase=cutover from_target=OLD to_target=NEW` (production). It
    refuses `move-manifest-missing` until the RELEASE manifest is committed, and
    `move-release-invalid` when it names another fence, backup or source release
    than the committed fence manifest, or comes from the fence's own run: commit
    the manifest release-source printed for this fence. It also refuses
    `tailnet-device-list-unavailable` until a Tailscale device helper
-   exists, `old-device-present` when another device, or more than one device,
-   holds the configured hostname, and `cutover-host-commands-unavailable` while
+   exists, `old-device-present` when the old target still has its device (do the
+   second run of step 6), or when another device, or more than one device, holds
+   the configured hostname, and `cutover-host-commands-unavailable` while
    `move.CUTOVER_HOST_COMMANDS` is False: the kit's journal completion exists, but
    the move's wiring to it and the node rename command do not yet (the flag-flip
    follow-up; issues 97, 98 and 99 must close first). A resumed cutover whose new
@@ -1113,7 +1127,8 @@ host is running or a start is logged. To retry:
 
 Only trusted receipts count: one whose oldest blob version is a complete fence
 record of the old target and whose run GitHub shows as a successful ph-move
-fence job. Hosts can write receipts (the backups SAS), so a receipt that is
+fence for the same two targets. GitHub writes the targets in the name of a job
+of that run (`run / resolve OLD to NEW`), so a host cannot forge them. Hosts can write receipts (the backups SAS), so a receipt that is
 shown to be false or out of date is ignored, stays in the vault and raises a
 `deploy-failed` alert keyed `fence-receipt-untrusted-<name>`: investigate it as
 a possible host compromise. A receipt for another destination refuses
@@ -1201,7 +1216,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
-| Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
+| Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init names an open carve-out pull request when its conditions no longer hold`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
 | Actions settings and no receipt | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and names step A11 without a rulesets receipt` |
 | Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear works without a machine user in operator-only mode alone`, `gate-clear writes the exact clearance and reads it back`, `gate-clear lists every touching commit since the old anchor and refuses an incomplete list`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
 | Interrupted and concurrent clearance writes | `init interrupted while it reads the merge mode stages no operator-only CODEOWNERS`, `init never repeats an interrupted first clearance or replaces one written meanwhile`, `rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh` |

@@ -962,6 +962,25 @@ class Bootstrap:
             require(not self.interrupted, "Interrupted while reading the merge mode; no CODEOWNERS was staged")
             return "operator-only", reason
 
+    def pending_carve_out(self):
+        """Name each open bootstrap pull request of an earlier run that still removes the code owner of the callers."""
+        # The operator decides: merge_mode also fails on a read error, so init never closes a pull request itself.
+        # https://docs.github.com/en/rest/pulls/pulls#list-pull-requests (without a state it lists the open ones)
+        endpoint = f"repos/{self.repo()}"
+        for pull in self.gh_pages(f"{endpoint}/pulls"):
+            head = pull["head"]
+            # The branch of a fork can have the same name.
+            if (not re.fullmatch(r"sf-bootstrap-[0-9a-f]{20}", head["ref"])
+                    or (head.get("repo") or {}).get("id") != pull["base"]["repo"]["id"]):
+                continue
+            # Only a change relative to the merge base counts: an inherited CODEOWNERS changes nothing on main.
+            changed = self.gh(f"{endpoint}/compare/main...{head['ref']}").get("files")
+            require(isinstance(changed, list) and len(changed) < 300, "Bootstrap PR comparison incomplete")
+            if (any(f["filename"] == ".github/CODEOWNERS" and f["status"] in ("added", "modified") for f in changed)
+                    and gate.codeowners_mode(self.head_file(head["ref"], ".github/CODEOWNERS")) == "carve-out"):
+                progress(f"NOTICE do not merge pull request {pull['number']} ({head['ref']}): it removes the code owner of the ph-* callers, "
+                         "but the MERGE MODE line above says why that is not allowed now. Close it, or correct the reason and rerun init")
+
     def head_sha(self):
         # https://docs.github.com/en/rest/git/refs#get-a-reference
         head = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
@@ -1359,6 +1378,8 @@ class Bootstrap:
             raise Refusal("Actions workflow permissions readback mismatch: set default_workflow_permissions read and can_approve_pull_request_reviews false (an organization or enterprise policy may prevent it)") from None
         merge_mode, reason = self.merge_mode(machine)
         progress("MERGE MODE " + merge_mode + (": " + reason if reason else ""))
+        if merge_mode == "operator-only":
+            self.pending_carve_out()
         if self.config.get("solo_operator") is True and self.cfg("reviewer").casefold() != self.cfg("operator_login").casefold():
             progress("NOTICE the operator can still merge without an approval: merge the bootstrap pull request that changes CODEOWNERS, then run rulesets --no-solo-operator --apply")
         if self.a.apply:

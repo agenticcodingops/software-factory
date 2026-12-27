@@ -184,6 +184,10 @@ class WorkflowGitTests(unittest.TestCase):
         allowlist = __import__("json").loads((ROOT / "hosting/paperclip-hermes/terraform/modules/trust/federation-allowlist.json").read_text())
         self.assertIn("ph-move.yml", __import__("json").dumps(allowlist))
         self.assertEqual(TABLE["release-source"][:2], ("production", "deploy"))
+        # Issue 139: GitHub makes the resolve job's name from the inputs, and move.py reads the targets from it.
+        self.assertEqual([job for job in jobs if "name" in jobs[job]], ["resolve"])
+        name = "run / " + jobs["resolve"]["name"].replace("${{ inputs.from_target }}", "old-1").replace("${{ inputs.to_target }}", "new-2")
+        self.assertEqual(re.fullmatch(move.RESOLVE_JOB, name).groups(), ("old-1", "new-2"))
         for name, (rule, helper, args) in VARIANTS.items():
             with self.subTest(variant=name):
                 found = policy.check(WORKFLOW, text=helper(text, *args) if helper is append_job else edit(text, *args))
@@ -368,6 +372,8 @@ class MoveTestCase(World, unittest.TestCase):
         self.power = "deallocated"
         self.tags["sf-approved-sha"] = S
         self.commit(move.fence_path("demo"), mw.fence_manifest("demo", "sample", vm_id=w.vm_id(), tailnet_node_id="n1"))
+        # Issue 139: an earlier release-source run printed the record, so this run may delete the device.
+        self.commit(move.release_path("demo"), mw.release_manifest("demo", "sample"))
         self.main_entries["sample"] = {caller: S for caller in mw.callers.CALLERS}
         self.holders = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")]
 
@@ -1245,8 +1251,14 @@ class FenceTests(MoveTestCase):
     def assert_reprinted(self, short=OLD, value=None):
         self.assertEqual(self.printed(), self.expected(short, value))
         self.assertIn("fence receipt " + short + " found; re-printing its manifest", self.stdout)
-        self.assertFalse([e for e in self.log if e[0] in ("start", "sas", "command", "write", "deallocate")], self.log)
+        self.assertFalse([e for e in self.log if e[0] in ("start", "sas", "command", "deallocate")], self.log)
+        self.assert_claimed()
         self.assertFalse(self.tag_writes())
+
+    def assert_claimed(self):
+        """Issue 139: a fence run that fences nothing takes its own receipt name, so no host can fill it."""
+        self.assertEqual(self.writes(), ["move-fence-" + KEY + ".json"])
+        self.assertEqual(self.records["move-fence-" + KEY + ".json"], move._no_fence("demo", "sample", w.RUN, w.ATTEMPT))
 
     def assert_fresh(self):
         self.assertEqual(len([c for c in self.commands() if c[:3] == ("backup.sh", "--reason", "pre-stop")]), 1, self.log)
@@ -1426,6 +1438,8 @@ class FenceTests(MoveTestCase):
         for name, run in (("run attempt unknown to GitHub", {}),
                           ("fence job failed", {"conclusion": "failure"}),
                           ("not the fence job", {"name": "run / prepare"}),
+                          ("a fence of another source", {"targets": " primary to sample"}),
+                          ("a fence for another destination", {"targets": " demo to primary"}),
                           ("another workflow", {"path": ".github/workflows/ph-ops.yml"}),
                           ("the job did not run across fenced_at", {"fenced_at": "2026-11-30T08:00:00+00:00"})):
             for power in ("deallocated", "running"):
@@ -1475,6 +1489,40 @@ class FenceTests(MoveTestCase):
                 self.assert_fresh()
                 self.assertIn(short, self.records)
 
+    def test_a_fence_that_fences_nothing_takes_its_receipt_name(self):
+        """Issue 139: a run that skips or re-prints a fence succeeds without a fence record, so a host could write one for it."""
+        for name in ("re-printed", "skipped"):
+            for host_first in (False, True):
+                with self.subTest(name, host_first=host_first):
+                    self.setup_world()
+                    self.holders, self.deleted = None, []
+                    self.ready_fence()
+                    if name == "skipped":
+                        self.subscription = (200, {"state": "Disabled"})
+                        self.records[rw.BACKUP_ID + ".json"] = self.backup(w.NOW - timedelta(hours=2))
+                    else:
+                        self.old_receipt()
+                    self.power = "deallocated"
+                    if host_first:
+                        self.records["move-fence-" + KEY + ".json"] = {}
+                        self.assertIsNotNone(self.run_phase("fence"))
+                        self.assertNotIn("FENCE MANIFEST", self.stdout)
+                    else:
+                        self.assertIsNone(self.run_phase("fence"), self.stdout)
+                        self.assert_claimed()
+        with self.subTest("a later run reads past the claimed name"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_fence()
+            self.old_receipt()
+            self.records["move-fence-9-1.json"] = move._no_fence("demo", "sample", "9", "1")
+            self.receipt_versions["move-fence-9-1.json"] = [("2026-11-30T11:00:01Z", self.records["move-fence-9-1.json"])]
+            self.fence_run("9", "1", "2026-11-30T11:00:00+00:00")
+            self.power = "deallocated"
+            self.assertIsNone(self.run_phase("fence"), self.stdout)
+            self.assert_reprinted()
+            self.assertFalse(self.alerts)
+
     def test_overwritten_receipt_uses_oldest_version(self):
         self.ready_fence()
         self.old_receipt()
@@ -1511,6 +1559,8 @@ class FenceTests(MoveTestCase):
             versions(self.OLD, "2026-11-30T18:00:00Z", None)()
         for name, change, short in (
                 ("the GitHub run", lambda: self.failing.add("runs-unreadable"), self.OLD),
+                ("a run of an older release, which does not name its targets",
+                 lambda: self.fence_run("7", "1", mw.FENCED_AT, targets=""), self.OLD),
                 ("the blob", versions(self.OLD, "2026-11-30T10:30:01.5Z", None), self.OLD),
                 ("its versions", lambda: self.receipt_versions.update({self.OLD: []}), self.OLD),
                 ("its content", versions(self.OLD, "2026-11-30T10:30:01.5Z", b"not json"), self.OLD),
@@ -1543,6 +1593,7 @@ class FenceTests(MoveTestCase):
         """Issue 139: an unreadable blob is ignored when its run, the time of its write or a newer fence disproves it."""
         for name, written, run in (("no such run", "2026-11-30T11:00:01Z", None),
                                    ("a failed fence job", "2026-11-30T11:00:01Z", {"conclusion": "failure"}),
+                                   ("a fence of another source", "2026-11-30T11:00:01Z", {"targets": " primary to sample"}),
                                    ("written after a real fence job", "2026-11-30T11:30:00Z", {}),
                                    ("older than the newest trusted fence", "2026-11-30T10:20:00Z", {})):
             with self.subTest(name):
@@ -2235,6 +2286,14 @@ class ReleaseCutoverTests(MoveTestCase):
         self.refused(self.run_phase("cutover"), "old-device-present")
         self.assertFalse([e for e in self.log if e[0] in ("command", "tags", "start")])
         self.assertEqual(self.deleted, [])
+        with self.subTest("the source's device has another name"):
+            self.setup_world()
+            self.ready_cutover()
+            self.holders = [("n2", mw.HOSTNAME, "demo"), ("n1", mw.HOSTNAME + "-next", "primary")]
+            error = self.run_phase("cutover")
+            self.refused(error, "old-device-present")
+            self.assertIn("phase=release-source from_target=primary to_target=demo", error.guidance)
+            self.assertFalse([e for e in self.log if e[0] in ("command", "tags", "start")])
         with self.subTest("base seam"):
             self.setup_world()
             self.ready_cutover()
@@ -2393,21 +2452,20 @@ class ReleaseEvidenceTests(MoveTestCase):
 
     def test_release_source_prints_release_manifest(self):
         fence = mw.fence_manifest("demo", "sample", vm_id=w.vm_id(), tailnet_node_id="n1")
-        for outcome, holders in (("deleted", None), ("absent", [("n2", mw.HOSTNAME + "-next", "sample")])):
-            with self.subTest(outcome=outcome):
+        for following, holders in (("release-source", None), ("cutover", [("n2", mw.HOSTNAME + "-next", "sample")])):
+            with self.subTest(following=following):
                 self.setup_world()
                 self.holders, self.deleted = None, []
                 self.ready_release()
+                self.files.pop(move.release_path("demo"))
                 if holders is not None:
                     self.holders = holders
-                device_step = []
-                real = self.device_list
+                log_reads = []
 
-                def listing(hostname):
+                def read():
                     self.now += timedelta(minutes=1)
-                    device_step.append(self.now)
-                    return real(hostname)
-                self.patch(mock.patch.object(move, "device_holders", listing))
+                    log_reads.append(self.now)
+                self.hooks["activity-list"] = read
                 self.assertIsNone(self.run_phase("release_source"), self.stdout)
                 manifest = self.release()
                 self.assertTrue(move.release_manifest_valid(manifest, "demo", "sample"))
@@ -2416,13 +2474,57 @@ class ReleaseEvidenceTests(MoveTestCase):
                                   manifest["source_approved_sha"]),
                                  (fence["run_id"], fence["attempt"], fence["backup"]["backup_id"], fence["fenced_at"],
                                   fence["source_approved_sha"]))
-                self.assertEqual((manifest["device"], manifest["run_id"], manifest["attempt"], manifest["workflow_sha"]),
-                                 (outcome, w.RUN, w.ATTEMPT, S))
-                self.assertGreaterEqual(datetime_of(manifest["released_at"]), device_step[-1])
+                self.assertEqual((manifest["run_id"], manifest["attempt"], manifest["workflow_sha"]), (w.RUN, w.ATTEMPT, S))
+                # Never later than the last check: a start after it is not covered.
+                self.assertLess(datetime_of(manifest["checked_at"]), log_reads[-1])
+                self.assertEqual(self.deleted, [])
                 self.assertIn("NEXT commit config/receipts/move-release-demo.json with exactly this content through review",
                               self.stdout)
-                self.assertIn("next: dispatch ph-move phase=cutover from_target=demo to_target=sample", self.stdout)
+                self.assertIn("next: dispatch ph-move phase=" + following + " from_target=demo to_target=sample", self.stdout)
                 self.assertEqual(self.github_writes, [])
+
+    def test_the_device_is_deleted_only_after_the_record_is_committed(self):
+        """Issue 139: a run that dies after the deletion loses nothing that cutover needs."""
+        self.ready_release()
+        self.files.pop(move.release_path("demo"))
+        self.assertIsNone(self.run_phase("release_source"), self.stdout)
+        self.assertEqual(self.deleted, [])
+        record = self.release()
+        self.commit(move.release_path("demo"), record)
+
+        def dies(node):
+            self.deleted.append(node)
+            self.holders = [("n2", mw.HOSTNAME + "-next", "sample")]
+            raise RuntimeError("the runner is gone")
+        self.patch(mock.patch.object(move, "delete_device", dies))
+        self.assertIsNotNone(self.run_phase("release_source"))
+        self.assertEqual(self.deleted, ["n1"])
+        fence = self.files[move.fence_path("demo")]
+        self.assertEqual(move._release_evidence("demo", "sample", fence), record)
+        with self.subTest("a retry finds no device and prints no second record"):
+            self.stdout = ""
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            self.assertNotIn("RELEASE MANIFEST", self.stdout)
+            self.assertIn("tailnet device: already absent", self.stdout)
+            self.assertIn("next: dispatch ph-move phase=cutover", self.stdout)
+        for name, change in (("another fence", dict(fence_run_id="6")), ("the run of the fence", dict(run_id="7")),
+                             ("not valid", dict(extra=True))):
+            with self.subTest("a record that does not count: " + name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.patch(mock.patch.object(move, "delete_device", self.delete))
+                self.ready_release()
+                self.commit(move.release_path("demo"), mw.release_manifest("demo", "sample", **change))
+                self.assertIsNone(self.run_phase("release_source"), self.stdout)
+                self.assertEqual(self.deleted, [])
+                self.assertEqual(self.release()["fence_run_id"], "7")
+        with self.subTest("a record that cannot be read"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_release()
+            self.unreadable.add(move.release_path("demo"))
+            self.refused(self.run_phase("release_source"), "move-manifest-unreadable")
+            self.assertEqual(self.deleted, [])
 
     def test_release_source_no_manifest_while_operator_pending(self):
         self.ready_release()
@@ -2459,7 +2561,7 @@ class ReleaseEvidenceTests(MoveTestCase):
 
     def test_cutover_refuses_invalid_release_manifest(self):
         for name, change in (("extra key", dict(extra=True)), ("another destination", dict(to_target="sample")),
-                             ("device unknown", dict(device="pending")), ("malformed backup ID", dict(backup_id="x" * 32)),
+                             ("no time of the check", dict(checked_at=None)), ("malformed backup ID", dict(backup_id="x" * 32)),
                              ("source SHA null", dict(source_approved_sha=None)), ("malformed stamp", dict(run_id="0"))):
             with self.subTest(name):
                 self.setup_world()
@@ -2521,10 +2623,10 @@ class ReleaseEvidenceTests(MoveTestCase):
         fenced = datetime_of(mw.FENCED_AT)
         for minutes, valid in ((29, False), (30, True), (60, True)):
             with self.subTest(minutes=minutes):
-                value = mw.release_manifest(released_at=(fenced + timedelta(minutes=minutes)).isoformat())
+                value = mw.release_manifest(checked_at=(fenced + timedelta(minutes=minutes)).isoformat())
                 self.assertIs(move.release_manifest_valid(value, "primary", "demo"), valid)
         self.ready_cutover()
-        self.commit(move.release_path("primary"), mw.release_manifest(released_at=(fenced + timedelta(minutes=10)).isoformat()))
+        self.commit(move.release_path("primary"), mw.release_manifest(checked_at=(fenced + timedelta(minutes=10)).isoformat()))
         self.refused(self.run_phase("cutover"), "move-manifest-invalid")
         self.assert_no_host_change()
 

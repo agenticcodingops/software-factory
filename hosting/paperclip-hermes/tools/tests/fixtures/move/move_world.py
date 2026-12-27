@@ -89,7 +89,7 @@ def fence_receipt(f="primary", t="demo", **changes):
 def release_manifest(f="primary", t="demo", **changes):
     """PR15 (issue 97): release-source's RELEASE manifest for fence_manifest(f, t)'s fence (run 7, attempt 1)."""
     value = dict(from_target=f, to_target=t, fence_run_id="7", fence_attempt="1", backup_id=rw.BACKUP_ID, fenced_at=FENCED_AT,
-                 source_approved_sha=S, device="deleted", released_at="2026-11-30T11:30:00+00:00", run_id="8", attempt="1",
+                 source_approved_sha=S, checked_at="2026-11-30T11:30:00+00:00", run_id="8", attempt="1",
                  workflow_sha=S)
     value.update(changes)
     return value
@@ -184,12 +184,12 @@ class MoveMixin:
         self.files[path] = copy.deepcopy(value)
 
     def fence_run(self, run, attempt, fenced_at, *, name="run / fence", conclusion="success",
-                  path=".github/workflows/ph-move.yml"):
+                  path=".github/workflows/ph-move.yml", targets=" demo to sample"):
         """A ph-move run attempt whose fence job ran from 30 minutes before fenced_at to 5 minutes after it."""
         at = datetime.fromisoformat(fenced_at)
         self.fence_runs[(str(run), str(attempt))] = {
             "run": {"id": int(run), "run_attempt": int(attempt), "path": path, "status": "completed", "conclusion": conclusion},
-            "jobs": [{"name": "run / resolve", "conclusion": "success", "started_at": (at - timedelta(minutes=40)).isoformat(),
+            "jobs": [{"name": "run / resolve" + targets, "conclusion": "success", "started_at": (at - timedelta(minutes=40)).isoformat(),
                       "completed_at": (at - timedelta(minutes=35)).isoformat()},
                      {"name": name, "conclusion": conclusion, "started_at": (at - timedelta(minutes=30)).isoformat(),
                       "completed_at": (at + timedelta(minutes=5)).isoformat()}]}
@@ -199,7 +199,8 @@ class MoveMixin:
         value = fence_receipt(f, t, **changes)
         short = "move-fence-" + value["run_id"] + "-" + value["attempt"] + ".json"
         self.records[short] = value
-        self.fence_run(value["run_id"], value["attempt"], value["fenced_at"])
+        self.fence_run(value["run_id"], value["attempt"], value["fenced_at"],
+                       targets=" " + value["from_target"] + " to " + value["to_target"])
         return short
 
     def restored(self):
