@@ -167,6 +167,14 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.metadata["kit_modified"]=self.records[0][1]["kit_modified"]="true"
         self.assertIsNotNone(self.verify())
 
+    def test_a_fenced_target_checks_its_backups_until_the_lifecycle_deletes_them(self):
+        self.patch(mock.patch.object(config,"target",return_value={"status":"fenced"}))
+        self.header=b"plain";self.assertIsNone(self.verify())  # a backup that exists is still checked
+        self.log.clear();self.records=[];self.assertIsNotNone(self.verify())
+        self.assertFalse(self.alert_kinds());self.assertIn("fenced: no backup from the last 45 days is left",self.status_text())
+        self.assertNotIn("ops",[v[1][2] for v in self.log if v[0]=="resolve"])
+        self.log.clear();self.records=[("start-1.json",{"target":"other"})];self.assertIsNone(self.verify())  # not all receipts are read
+
     def test_each_metadata_key_required(self):
         for key in backupcheck.METADATA:
             with self.subTest(key=key):

@@ -136,7 +136,11 @@ def verify(target=None, *, clock=None):
         backups = [v for v in backups if v.get("blob") in names or
                    run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
         days, previous = set(), None
-        if not backups:
+        if not backups and run.receipts_valid and ops.fenced(target):
+            # Nothing makes a new backup of a server that stays off. An alert from before it was fenced stays open.
+            passed.discard("ops")
+            run.lines.append("fenced: no backup from the last 45 days is left; Azure deletes each backup 45 days after it was made")
+        elif not backups:
             finding("No successful data backup receipts found in the verification window.", "ops")
         for backup in backups:
             key = backup["backup_id"]
