@@ -403,6 +403,13 @@ def test_compose_mounts_only_the_key_of_the_chosen_provider(tmp_path, settings, 
     assert (environment['HERMES_PROVIDER'], environment['HERMES_AZURE_RESOURCE']) == (provider, resource)
 
 
+def test_compose_publishes_two_ports_and_only_on_the_loopback_address():
+    services = yaml.safe_load((KIT/'compose.yaml').read_text())['services']
+    assert {name: service['ports'] for name, service in services.items() if 'ports' in service} == {
+        'paperclip': ['127.0.0.1:3100:3100'], 'hermes': ['127.0.0.1:9119:9119']}
+    assert not any('network_mode' in service for service in services.values())  # the host network needs no published port
+
+
 def test_secret_to_service_isolation_and_capabilities():
     config=yaml.safe_load((KIT/'compose.yaml').read_text())
     services=config['services']
