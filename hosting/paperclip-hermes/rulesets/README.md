@@ -340,6 +340,14 @@ shared format_clearance, parse_clearance and latch_statuses. Publish the changed
 receipt through init's bootstrap PR promptly; until it merges the monitor may
 latch the anchor, and the Owner then needs gate-clear.
 
+One overlap stays: a latch job that got the old clearance before the refresh, and
+posts after the refresh read the statuses again, latches the old anchor only. The job
+cannot read the variable again, because GITHUB_TOKEN has no variables scope (see
+below). The effect is small. The refresh proved gate coverage up to the new anchor,
+decision 11 checks every later caller or CODEOWNERS change, and logins refuse while
+the gate is missing. If the gate is still missing, the next latch job that gets the new
+clearance latches the new anchor.
+
 GITHUB_TOKEN cannot write variables: its
 [permissions table](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
 has no variables scope, and
