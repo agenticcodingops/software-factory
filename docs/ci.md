@@ -151,7 +151,10 @@ So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), wh
 
 - ran no tests,
 - ran fewer tests than its `floor`, where a skipped test does not count,
-- wrote a TAP report without a passed or skipped result for each test of its plan, or
+- wrote a TAP report without an `ok` line for each test of its plan, whatever the name of a failed test holds, or
+  with a `not ok` line,
+- wrote a JUnit report with a failure, an error or a DOCTYPE, with fewer tests or skipped tests than it declares, or with
+  more tests than a suite without nested suites declares, or
 - skipped or no longer has a test on its `must_run` list.
 
 The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you
@@ -160,8 +163,24 @@ reviewer sees it. Raise the floors from time to time, with the counts from the C
 is a test id, or a class or module whose tests must all run. It holds tests that a wrong setup would skip,
 such as the kit tests that need root.
 
-The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
-tests, the `kit-e2e` and `kit-bootstrap` jobs, the archive test of the release workflow or `ci/renovate/check.cjs`.
+An entry can also hold `"ignore_totals": true`, which accepts a JUnit report whose `tests` and `skipped` totals do not
+match its test cases. It is needed when a suite that is read from pytest's JUnit report, such as `kit`, moves to pytest 9
+and uses `subTest` or the `subtests` fixture: pytest 9 counts each passed subtest in `tests`, but writes no `testcase`
+for it. Retried tests and todo tests need it too. It does not switch off the other checks.
+
+The script reads JUnit XML and the reports of `bats --tap`, and runs `unittest` itself. Each Terraform stack is a suite of its own.
+It does not cover the `kit-e2e` and `kit-bootstrap` jobs, the archive test of the release workflow or `ci/renovate/check.cjs`.
+Other repositories can use the same rules through an action: see [Test count guard](test-count-guard.md).
+
+### Red-green check
+
+On a pull request, the `red-green` job runs the changed tests against the base commit and against the head. It fails when none
+of them fails on the base, because such a test does not show that the change does anything. The job is advice: `checks` does
+not need it, and a red result blocks no merge. The operator decides whether it becomes required. That takes three changes in
+[ci.yml](../.github/workflows/ci.yml): remove the `if:` of the `red-green` job, add the job to `needs` of `checks`, and test its
+result there, as for `bootstrap-tests`. With the `if:`, the job is skipped on other events, and `checks` would then fail on
+`main`. Without it, the job reports `not-applicable` there and succeeds. See
+[Red, then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) for the verdicts and the limits.
 
 ### Coverage floors
 
