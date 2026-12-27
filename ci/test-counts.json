@@ -1,8 +1,8 @@
 {
-  "ci-tests": {"floor": 278, "must_run": []},
+  "ci-tests": {"floor": 320, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
-  "tools": {"floor": 1953, "must_run": []},
+  "tools": {"floor": 1970, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]

@@ -27,8 +27,11 @@ jobs:
         # Every scenario of ci/tests/fixtures/diff-mutation/scenarios.json. A unit test compares the two lists.
         scenario: [
           strong, weak, accepted, accepted-too-late, stale, t3-survivor, mixed, mixed-accepted,
-          timeout, port, order, leftovers, unclean, forged, removed, constant, csharp, typescript,
-          comment, docs,
+          timeout, port, order, leftovers, unclean, unclean-folder, forged, nested, nested-handler,
+          nested-accepted, nested-unchanged, isinstance, isinstance-swapped, isinstance-removed,
+          isinstance-unrelated, isinstance-accepted, isinstance-alone, isinstance-later, default, line-tested,
+          line-untested, line-unrecorded, untouched-lines, notes, snapshot, snapshot-committed, removed,
+          constant, csharp, typescript, comment, docs,
         ]
     permissions:
       contents: read
