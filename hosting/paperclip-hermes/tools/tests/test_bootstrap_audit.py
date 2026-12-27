@@ -182,18 +182,26 @@ class AuditTests(unittest.TestCase):
         cases = (({"sf-recovery-sha": "b" * 40, "sf-recovery-until": at(minutes=-1)}, "the recovery window ended", finish + " -f finalize_handoff=true"),
                  ({"sf-recovery-until": at(hours=1)}, "only the tag sf-recovery-until", finish + " -f finalize_handoff=true"),
                  ({"sf-recovery-sha": "b" * 40}, "only the tag sf-recovery-sha", finish + " -f finalize_handoff=true"),
-                 ({"sf-recovery-sha": "b" * 40, "sf-recovery-until": at(hours=25)}, "the tag sf-recovery-until has a value that no run writes", delete + "sf-recovery-until="),
+                 ({"sf-recovery-sha": "b" * 40, "sf-recovery-until": "soon"}, "the tag sf-recovery-until has a value that no run writes", delete + "sf-recovery-until=soon"),
                  ({"sf-recovery-sha": "main", "sf-recovery-until": at(hours=1)}, "the tag sf-recovery-sha has", delete + "sf-recovery-sha=main"),
                  ({"SF-Maintenance-Until": "2026-11-30T12:00:00"}, "the tag sf-maintenance-until has", delete + "sf-maintenance-until="),
-                 ({"sf-maintenance-until": at(hours=3)}, "the tag sf-maintenance-until has", delete),
                  ({"expires": "never"}, "the tag expires has", "Write a new date with: " + finish),
-                 ({"expires": at(days=31)}, "the tag expires has", finish),
                  ({"sf-approved-sha": "main"}, "the tag sf-approved-sha has", "stop and report"),
                  ({"sf-delivery-recipient": "x"}, "the tag sf-delivery-recipient has", "stop and report"))
         for tags, text, command in cases:
             with self.subTest(tags):
                 self.tags["rg-example"] = tags
                 self.found("Tags, target primary", text, command)
+
+    def test_a_date_that_is_too_late_asks_for_the_clock_and_deletes_nothing(self):
+        # With a clock that is 10 minutes late, an open window looks like this.
+        for tags, action in (({"sf-recovery-sha": "b" * 40, "sf-recovery-until": at(hours=24, minutes=10)}, "stop and report it"),
+                             ({"sf-maintenance-until": at(hours=2, minutes=10)}, "stop and report it"),
+                             ({"expires": at(days=30, minutes=10)}, "write a new date with: gh workflow run ph-deploy.yml")):
+            with self.subTest(tags):
+                self.tags["rg-example"] = tags
+                line = self.found("has a date that is too late", "Check the clock of this computer and run audit again", action)
+                self.assertNotIn("Delete", line)
 
     def test_the_drill_server_is_audited_too(self):
         self.world["private"]["config/targets/drill.json"] = {"is_drill": True, "status": "active", "resource_group_name": "rg-example-drill",

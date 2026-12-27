@@ -744,7 +744,7 @@ that has `audit`.
 | `CLEAN` | Nothing to do |
 | `FOUND: Roles, ...` | A role that the design does not have. It can be a temporary role that stayed, or a role that somebody gave by hand. If you know why it is there, keep it. If not, check that no bootstrap command works on another computer, then run the command in the line. If Azure answers `ScopeLocked`, a lock protects the storage: do not remove the lock, stop and report |
 | `FOUND: Interrupted bootstrap runs: ...` | An earlier run could not clean up. Run `"$B" cleanup --apply` |
-| `FOUND: Tags, ...` | A recovery window that ended, or a tag with a value that no run writes. The line says what to do. For a recovery tag, first look at step 7 of [the upgrade](upgrade.md#7-finalize). After a rollback, do [C3](#c3-roll-back-inside-the-recovery-window) to its end instead |
+| `FOUND: Tags, ...` | A recovery window that ended, or a tag with a value that no run writes. The line says what to do. If it says that a date is too late, first check the clock of your computer: a clock that is slow gives this line for a correct tag. For a recovery tag, first look at step 7 of [the upgrade](upgrade.md#7-finalize). After a rollback, do [C3](#c3-roll-back-inside-the-recovery-window) to its end instead |
 | `NOT KNOWN` | The point could not be read. **This does not mean that it is clean.** Do what the line says, and run `audit` again |
 | `Another bootstrap command works now` | Its temporary roles are normal. Wait until it ends |
 

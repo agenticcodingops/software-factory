@@ -4406,13 +4406,13 @@ class Bootstrap:
                         f"--tags {shlex.quote(key + '=' + live[key])} --subscription {entry['subscription_resource_id'].split('/')[2]}")
             bad = {key for key in ("sf-approved-sha", "sf-recovery-sha") if key in live and not RELEASE_SHA.fullmatch(live[key])}
             bad |= {key for key in ("sf-delivery-recipient",) if key in live and not envelope.parse_recipient_tag(live[key])}
-            ends = {}
+            ends, late = {}, set()
             for key, cap in (("sf-recovery-until", timeguard.RECOVERY_CAP), ("sf-maintenance-until", timeguard.MAINTENANCE_CAP),
                              ("expires", timeguard.EXPIRY)):
                 try:
                     ends[key] = timeguard.instant(live[key]) if key in live else None
                     if ends[key] and ends[key] > now + cap + timedelta(minutes=5):  # 5 minutes for a clock that is late
-                        bad.add(key)
+                        late.add(key)
                 except ValueError:
                     bad.add(key)
             for key in sorted(bad):
@@ -4420,9 +4420,13 @@ class Bootstrap:
                     f"Write a new date with: {finish}" if key == "expires" else
                     "Do not change it by hand: stop and report it" if key in ("sf-approved-sha", "sf-delivery-recipient") else
                     delete(key))
+            # A clock that is more than 5 minutes late gives the same result for a correct date, so no command that deletes the tag.
+            for key in sorted(late):
+                yield (f"the tag {key} has a date that is too late: {live[key]}. Check the clock of this computer and run audit again. If the "
+                       "line stays, " + (f"write a new date with: {finish}" if key == "expires" else "stop and report it"))
             # A date in the past is normal in sf-maintenance-until, which no run removes, and in expires, which ph-ops handles.
             recovery = [key for key in azure.RECOVERY_TAGS if key in live]
-            if recovery and not bad & set(recovery) and (len(recovery) == 1 or ends["sf-recovery-until"] <= now):
+            if recovery and not (bad | late) & set(recovery) and (len(recovery) == 1 or ends["sf-recovery-until"] <= now):
                 yield (("only the tag " + recovery[0] + " of the two recovery tags is there" if len(recovery) == 1 else
                         f"the recovery window ended at {live['sf-recovery-until']}, and the recovery tags are still there")
                        + f". Finish the upgrade as docs/operator/upgrade.md steps 6 and 7 say. Its last command removes the tags: {finish} -f finalize_handoff=true")
