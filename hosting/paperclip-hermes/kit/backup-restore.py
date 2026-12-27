@@ -1541,9 +1541,10 @@ def restore_config(archive, destination, commit='unknown', modified=False):
         write_private(destination / '.secrets' / name, data, 0o644 if name.endswith('.pub') else 0o600)
 
 
-def restore_target(path):
+def restore_target(path, create=True):
     # A new root-only directory, or an existing empty one, reached only through
     # root-owned parents that nobody else can write (no swap of the path).
+    # create=False makes the same checks and leaves the disk as it is.
     target = Path(path).absolute()
     if not target.name:
         fail('Restore target must be a new directory')
@@ -1552,11 +1553,14 @@ def restore_target(path):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             fail('Every parent of the restore target must be root-owned and not group/other-writable')
-    try:
-        target.mkdir(mode=0o700)
+    if create:
+        try:
+            target.mkdir(mode=0o700)
+            return target
+        except FileExistsError:
+            pass
+    elif not os.path.lexists(target):
         return target
-    except FileExistsError:
-        pass
     # Checked outside the handler, so a refusal carries no exception context.
     private_directory(target)
     if any(target.iterdir()):
@@ -1748,17 +1752,17 @@ def check_restore(args):
         if args.project != PROJECT:
             fail('--activate restores only the managed project ' + PROJECT)
     # Issue 199: a verify-only run must find this too, because the operator deletes the present data after it.
-    if (activate or verify_only) and (kit_commit() == 'unknown' or kit_modified() is not False):
-        fail('--activate requires an unmodified kit at a known commit')
-    if verify_only:
-        return
-    if activate:
+    if activate or verify_only:
+        if kit_commit() == 'unknown' or kit_modified() is not False:
+            fail('--activate requires an unmodified kit at a known commit')
         private_directory(KIT / '.secrets')
     # Restored files in .secrets-previous, for example, would pass for the secrets that a failed activation puts back.
     target, kit = Path(args.target).absolute(), KIT.resolve()
     target = target.parent.resolve() / target.name
     if target == kit or kit in target.parents:
         fail('Restore target must be outside the installed kit')
+    if verify_only:
+        return
     # Never restore into a project which has previous durable state.
     if project_exists(args.project):
         fail('Restore requires a fresh Compose project (no containers, volumes or networks)')
@@ -1790,9 +1794,9 @@ def restore(args):
     check_restore(args)
     activate = getattr(args, 'activate', False)
     if getattr(args, 'verify_only', False):
-        work = args.work_dir.resolve()
-        if work == KIT or KIT in work.parents:
-            fail('Verification staging must be outside the kit')
+        target, work = restore_target(args.target, create=False), args.work_dir.resolve()
+        if work == KIT or KIT in work.parents or work == target:
+            fail('Verification staging must be outside the kit and the target')
         with staging(work) as stage:
             # The same checks as a real restore, with a target that is deleted together with the stage.
             (stage / 'kit').mkdir(mode=0o700)

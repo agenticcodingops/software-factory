@@ -1063,13 +1063,16 @@ def test_join_valid_evidence_uses_file_key_and_serve(tmp_path):
     assert run.call_args.args[0] == ['tailscale', 'status', '--json']
 
 
-def verify_only(root, changed=(), without=(), manifest=None, **state):
+def verify_only(root, changed=(), without=(), manifest=None, prepare=None, target='restored', **state):
     """A real verify-only run of main() on a host with a project, records and the journal of a cut-off backup.
 
     Returns its error and its output, after the check that it left the host as it was."""
-    root.mkdir(mode=0o700)
-    payload = root / 'payload'
-    payload.mkdir()
+    kit, payload = root / 'kit', root / 'payload'
+    for path in (root, payload, kit, kit / '.secrets'):
+        path.mkdir(mode=0o700)
+    for name, path in r.kit_files(KIT, r.CONFIG).items():
+        (kit / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, kit / name)
     for name in r.PAYLOADS:
         (payload / name).write_text('data')
     with tarfile.open(payload / 'config.tar', 'w') as archive:
@@ -1094,6 +1097,8 @@ def verify_only(root, changed=(), without=(), manifest=None, **state):
     for path in (key, root / 'archive'):
         path.write_text('one use')
         path.chmod(0o600)
+    if prepare:
+        prepare(root)
 
     def run(args, **kwargs):
         assert args[0] == 'age', args  # above all no docker command
@@ -1105,9 +1110,9 @@ def verify_only(root, changed=(), without=(), manifest=None, **state):
 
     before, error, umask = files(), None, os.umask(0o077)
     argv = ['restore', '--fenced', '--staged', '--verify-only', '--archive', str(root / 'archive'), '--identity', str(key),
-            '--target', str(root / 'restored'), '--work-dir', str(work)]
+            '--target', str(root / target), '--work-dir', str(work)]
     try:
-        with patch.multiple(r, **{'STATE_DIR': records, 'STAGED_DIR': root, 'locked': contextlib.nullcontext, 'run': run,
+        with patch.multiple(r, **{'KIT': kit, 'STATE_DIR': records, 'STAGED_DIR': root, 'locked': contextlib.nullcontext, 'run': run,
                                   'kit_commit': lambda *args: 'a' * 40, 'validate_config': MagicMock(), **state}), \
              patch.object(r, 'Compose') as compose, patch.object(r.signal, 'signal'), \
              contextlib.redirect_stdout(io.StringIO()) as output:
@@ -1124,13 +1129,25 @@ def verify_only(root, changed=(), without=(), manifest=None, **state):
     return error, output.getvalue()
 
 
-def test_restore_verify_only_checks_without_creating_project(tmp_path):
-    error, output = verify_only(tmp_path / 'host')
-    assert error is None
-    assert output == 'Verified recovery bundle hashes and manifest\nThis kit can restore this backup\n'
+@pytest.fixture
+def root_home():
+    # /tmp is no safe parent for a restore target.
+    with tempfile.TemporaryDirectory(dir='/root') as directory:
+        yield Path(directory)
 
 
-def test_restore_verify_only_refuses_what_a_restore_would_refuse_later(tmp_path):
+def test_restore_verify_only_checks_without_creating_project(root_home):
+    for name, prepare in (('new', None), ('empty', lambda root: (root / 'restored').mkdir(mode=0o700))):
+        error, output = verify_only(root_home / name, prepare=prepare)
+        assert error is None
+        assert output == 'Verified recovery bundle hashes and manifest\nThis kit can restore this backup\n'
+
+
+def test_restore_verify_only_refuses_what_a_restore_would_refuse_later(root_home):
+    def used(root):  # an earlier restore without --activate
+        (root / 'restored/.secrets').mkdir(parents=True, mode=0o700)
+        (root / 'restored').chmod(0o700)
+
     for number, (options, message) in enumerate((
             # Issue 199: the same commit, but somebody changed the kit files on the host that made the backup.
             ({'changed': ['Caddyfile']}, 'different kit code (kit commit ' + 'a' * 40 + ', with local changes)'),
@@ -1139,8 +1156,13 @@ def test_restore_verify_only_refuses_what_a_restore_would_refuse_later(tmp_path)
             ({'manifest': {'images': {'hermes': {}}}}, 'profile selection differs'),
             ({'validate_config': MagicMock(side_effect=r.RecoveryError('invalid setting'))}, 'invalid setting'),
             ({'kit_modified': lambda: True}, 'unmodified kit'), ({'kit_modified': lambda: 'unknown'}, 'unmodified kit'),
-            ({'kit_commit': lambda *args: 'unknown'}, 'known commit'))):
-        error, output = verify_only(tmp_path / str(number), **options)
+            ({'kit_commit': lambda *args: 'unknown'}, 'known commit'),
+            ({'prepare': used}, 'new or empty directory'),
+            ({'prepare': lambda root: (root / 'restored').symlink_to(root / 'work')}, 'root-owned directory'),
+            ({'prepare': lambda root: root.chmod(0o777)}, 'Every parent of the restore target'),
+            ({'prepare': lambda root: (root / 'kit/.secrets').chmod(0o755)}, 'root-owned directory'),
+            ({'target': 'kit/restored'}, 'outside the installed kit'), ({'target': 'work'}, 'and the target'))):
+        error, output = verify_only(root_home / str(number), **options)
         assert error is not None and message in error and output == '', (number, error)
 
 
@@ -1262,8 +1284,8 @@ def test_sfctl_public_delivery_recipient_does_not_print_identity(tmp_path,capsys
 
 
 def test_verify_staging_refuses_kit_directory():
-    args=SimpleNamespace(fenced=True,identity=Path('/run/key'),verify_only=True,work_dir=KIT/'container')
-    with patch.object(r,'private_file'),patch.object(r,'kit_commit',return_value='a'*40),patch.object(r,'run') as run,pytest.raises(r.RecoveryError,match='outside the kit'):
+    args=SimpleNamespace(fenced=True,identity=Path('/run/key'),verify_only=True,work_dir=KIT/'container',target=Path('/run/restored'))
+    with patch.object(r,'private_file'),patch.object(r,'private_directory'),patch.object(r,'kit_commit',return_value='a'*40),patch.object(r,'run') as run,pytest.raises(r.RecoveryError,match='outside the kit'):
         r.restore(args)
     run.assert_not_called()
 

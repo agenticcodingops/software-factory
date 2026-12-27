@@ -211,6 +211,7 @@ def test_cross_version_restore(installation):
     times = {'backup': time.monotonic() - started}
     archive=next(uploads.glob('*.age'))
     candidate_control=load(candidate)
+    (candidate/'.secrets').mkdir(mode=0o700)  # as on a prepared host
     for extra in ([], ['--verify-only']):
         args=candidate_control.r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'wrong'),'--project','sf-e2e-wrong','--work-dir',str(root),*extra])
         with pytest.raises(candidate_control.r.RecoveryError,match='different kit code'):

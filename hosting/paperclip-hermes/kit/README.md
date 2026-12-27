@@ -1484,10 +1484,11 @@ sudo rm -f -- /run/paperclip-hermes/restore.key
 and with it an archive in `/data/restore-staged`, which only that identity opens.
 `--verify-only` decrypts the archive and makes every check that a restore makes before its
 import: the manifest, every payload hash, the archived kit code against this kit, the image
-pins and the settings. It also requires what `--activate` needs: an unmodified kit at a known
-commit. It creates no Compose project, starts no service, and leaves the target, the records
-and the one-use identity as they are, so you can run it beside the present project. It still
-requires `--fenced` and the target argument. Local offline drills use throwaway identities and may
+pins, the settings and the target directory. It also requires what `--activate` needs: an
+unmodified kit at a known commit with a private `.secrets`. It does not check that the Compose
+project is new, so you can run it beside the present one. It creates no project, starts no
+service, and leaves the target, the records and the one-use identity as they are. It still
+requires `--fenced`, and the target of the restore that follows. Local offline drills use throwaway identities and may
 omit `--staged`.
 
 `--activate` makes the installed kit run the restored system (issue 127). The kit
