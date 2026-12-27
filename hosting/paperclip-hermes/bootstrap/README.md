@@ -390,6 +390,10 @@ role. A failed point does not stop the other points. The exit code is 1 if a poi
 | Paired region, names | as in `trust` | Owner |
 | Budget | [Azure Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices), with the limits that `ph-plan` uses. With 24 hours it counts with `override_cost` true, as [the cost page](../../../docs/operator/cost.md#budget-for-a-server-that-runs-24-hours-a-day) says | everybody, no login |
 
+`--no-budget-webhook` adds a `NOTICE` that says which protection is missing. `trust` prints the same line for each active
+target whose host file has `budget_webhook` false. The bootstrap itself creates nothing in Entra for the webhook: that is
+`tools/alert-app.py`.
+
 Most `az` commands [register a missing provider](https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/core/azure-mgmt-core/azure/mgmt/core/policies/_base.py)
 by themselves, also when they only read; `az rest` does not. So `check` uses `az rest` for every provider that Azure does not
 [register by default](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-services-resource-providers).

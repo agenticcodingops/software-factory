@@ -49,7 +49,7 @@ RETRY = (6, 5)
 ROLE_WAIT = (49, 15)
 # A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
 FEATURE_WAIT = (61, 15)
-HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "budget_webhook", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Settings of the host file that only the workflows read. The private file keeps them, Terraform does not get them.
 HOST_SETTINGS = {"allowed_vm_sizes"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
@@ -1877,7 +1877,7 @@ class Bootstrap:
                 f"Host deallocator_role_id {role} is not an SF VM Deallocator custom role; refusing to let deploy assign it")
         return role
 
-    def backend(self, stack, value, migrate=False):
+    def backend(self, stack, value, migrate=False, options=()):
         for key in ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"):
             require(value.get(key), f"Missing backend {key}")
         # Backend config has only non-secret IDs, no access keys or SAS.
@@ -1886,7 +1886,7 @@ class Bootstrap:
         hcl = "\n".join(f"{key} = {json.dumps(val)}" for key, val in value.items() if key != "container_name")
         hcl += '\ncontainer_name = "tfstate"\nuse_oidc = false\nuse_azuread_auth = true\n'
         return self.tf(stack, "init", "-migrate-state" if migrate else "-reconfigure", "-force-copy" if migrate else "-input=false",
-                       "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
+                       "-lockfile=readonly", "-backend-config=/dev/stdin", *options, data=hcl.encode(), change=True)
 
     def check_region(self, subscription, location):
         """Refuse, before anything is created, a region without a paired region: the state and the backups use Standard_GRS."""
@@ -1991,6 +1991,7 @@ class Bootstrap:
                 "--hours: a server runs at most 14 hours a day, or 24 with always_on")
         # Any day does: only the answer counts here, not the amount. docs/operator/cost.md sets override_cost for a server with always_on.
         always_on = numbers["hours"] == 24
+        require(not (always_on and self.a.no_budget_webhook), "--no-budget-webhook: a server that runs 24 hours a day needs the budget webhook")
         settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on}
         start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
         results, sku = [], {}
@@ -2128,11 +2129,14 @@ class Bootstrap:
         point("Budget", budget_fits, f"no price for {size} in {location}. Compare --location and --currency with Azure's price list, or run check again")
         for status, label, text in results:
             progress(f"{status}: {label}: {text}")
+        if self.a.no_budget_webhook:
+            progress("NOTICE " + sfconfig.WEBHOOK_OFF)
         count = {status: sum(result[0] == status for result in results) for status in ("OK", "FAILED", "NOT KNOWN")}
         progress(f"CHECK: {count['OK']} OK, {count['FAILED']} FAILED, {count['NOT KNOWN']} NOT KNOWN. NOT KNOWN is not OK: read the line. Nothing was changed")
         require(not count["FAILED"], "At least one point of the check failed. Do what its line says, then run check again before you go on")
 
     def trust(self):
+        from sfwf import config as sfconfig
         private = self.load("config/instance.tfvars.json", {})
         # Drill targets are config only (6.11): never federated, never a foreign tenant. Refuse before any Azure call.
         name = self.a.target or self.config.get("target")
@@ -2283,9 +2287,13 @@ class Bootstrap:
         # the deallocator's permissions: a built-in Owner or User Access Administrator ID in a host input would
         # otherwise become assignable by the deploy identity. A decommissioned host has no guardrail assignment left
         # and is skipped, as the vault switch and the old-trust gate skip it: its role may already be deleted.
+        hosts = {name: self.load(f"config/host-{name}.tfvars.json", {}) for name in targets
+                 if self.load(f"config/targets/{name}.json", {}).get("status", "active") != "decommissioned"}
+        for name, values in hosts.items():
+            if values.get("budget_webhook") is False:
+                progress(f"NOTICE {name}: {sfconfig.WEBHOOK_OFF}")
         roles = sorted({self.deallocator_role(role, targets) for role in
-                        (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets
-                         if self.load(f"config/targets/{name}.json", {}).get("status", "active") != "decommissioned")
+                        (values.get("deallocator_role_id") for values in hosts.values())
                         if isinstance(role, str) and role.startswith("/subscriptions/")})
         if roles:
             variables["host_deallocator_role_ids"] = roles
@@ -2310,9 +2318,11 @@ class Bootstrap:
                     self.save(f"config/host-{target}.tfvars.json", host_vars)
                 else:
                     progress("DRY-RUN: record trust deallocator_role_id in private host inputs before host RG initialization")
-                self.backend("host", host_backend)
+                stack_vars = self.host_stack_vars(host_vars, target, private)
+                # This setting selects a module source, so init needs it too.
+                self.backend("host", host_backend, options=["-var=budget_webhook=false"] if stack_vars.get("budget_webhook") is False else [])
                 self.tf("host", "apply", "-input=false", "-auto-approve", "-target=module.host.module.workload_rg[0]",
-                        variables=self.host_stack_vars(host_vars, target, private), change=True)
+                        variables=stack_vars, change=True)
                 if self.a.apply:
                     require(self.az("group", "show", "--name", self.cfg("resource_group"), "--subscription", sub).get("name") == self.cfg("resource_group"),
                             "Host RG creation readback failed")
@@ -4185,6 +4195,8 @@ def parser():
         p.add_argument("--" + name)
     for name in CHECK_OPTIONS:
         p.add_argument("--" + name.replace("_", "-"), type=float if name in CHECK_NUMBERS else str, help="check mode")
+    p.add_argument("--no-budget-webhook", action="store_true",
+                   help="check mode: you plan budget_webhook false, because you cannot get the Entra role Application Administrator")
     p.add_argument("--drill", metavar="NAME", help="target mode: register the config-only drill target NAME")
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
@@ -4210,6 +4222,7 @@ def main():
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
     require(args.mode == "check" or all(getattr(args, name) is None for name in CHECK_OPTIONS),
             ", ".join("--" + name.replace("_", "-") for name in CHECK_OPTIONS) + " apply to check mode only")
+    require(args.mode == "check" or not args.no_budget_webhook, "--no-budget-webhook applies to check mode only")
     require(args.mode != "check" or not args.apply, "check only reads: leave out --apply")
     require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
     app = Bootstrap(args)
