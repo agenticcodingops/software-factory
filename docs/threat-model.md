@@ -245,8 +245,8 @@ there, but in the Paperclip container.
 | A pull request with red tests is merged (T) | One status, `checks`, covers all required jobs. GitHub must be told to require it | (text) [test_kit_e2e_scope.py][scope]: `test_ci_requires_the_suite_through_checks`. **Open**: nothing in CI reads if the [rule][ci-rules] is on, [issue 277][i277] |
 | Tests are removed or skipped without notice (T) | A minimum number of tests for each suite | [test_count_tests.py][count]: `test_must_run_tests_may_not_be_skipped_or_missing`, `test_no_suite_runs_without_the_count` |
 | A hostile text makes the review agent post or run something else (E) | A hook allows only listed commands, on this pull request only | [test_claude_review_workflow.py][review]: `test_the_other_rules_do_not_change_after_the_agents` |
-| A stranger starts the Claude workflow from an issue (E) | Only two named accounts can start it, on issues that they opened | (text) [test_public_workflows.py][public]: `test_only_the_named_accounts_start_it_and_only_on_what_they_opened` |
-| A secret or personal data is committed (I) | Gitleaks reads all commits, with the settings of the base branch. The deny-list finds IDs and mail addresses. Neither proves that a tree is clean | [test_deny_list.py][deny]: `test_each_kind_is_found_on_its_line_in_any_case`; [test_public_workflows.py][public]: `test_a_secret_is_found_also_when_a_later_commit_removes_it`, `test_a_pull_request_cannot_allow_its_own_secret` |
+| A stranger starts the Claude workflow from an issue (E) | Only two named accounts can start it, on issues that they opened | (text) [test_claude_workflow.py][claude-tests]: `test_only_the_named_accounts_start_it_and_only_on_what_they_opened` |
+| A secret or personal data is committed (I) | Gitleaks reads all commits, with the settings of the base branch. The deny-list finds IDs and mail addresses. Neither proves that a tree is clean | [test_deny_list.py][deny]: `test_each_kind_is_found_on_its_line_in_any_case`; [gitleaks.bats][gitleaks-tests]: `the scan finds a secret that a later commit removes`, `a pull request cannot allow its own secret with a configuration` |
 
 [actions]: ../hosting/paperclip-hermes/tools/tests/test_actions_policies.py
 [adr]: adr/0001-azure-deployment.md
@@ -285,7 +285,8 @@ there, but in the Paperclip container.
 [i278]: https://github.com/agenticcodingops/software-factory/issues/278
 [i279]: https://github.com/agenticcodingops/software-factory/issues/279
 [i280]: https://github.com/agenticcodingops/software-factory/issues/280
-[public]: ../ci/tests/test_public_workflows.py
+[claude-tests]: ../ci/tests/test_claude_workflow.py
+[gitleaks-tests]: ../ci/tests/gitleaks.bats
 [i213]: https://github.com/agenticcodingops/software-factory/issues/213
 [kit-readme]: ../hosting/paperclip-hermes/kit/README.md
 [kit-signin]: ../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in
