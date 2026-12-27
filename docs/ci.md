@@ -20,7 +20,7 @@ bash ci/check.sh
 
 The same entry point runs in CI on every PR, including fork PRs, and on every push to `main`, with
 read-only repository access and no secrets. A branch without a PR has no CI run; start one by hand with
-`gh workflow run ci.yml --ref <branch>`. It checks line endings and JSON, immutable action refs with
+`gh workflow run ci.yml --ref <branch>`. It checks line endings, JSON and the relative links in Markdown, immutable action refs with
 version comments, job permissions, [the deny-list](../deny-list/README.md) and its planted-value tests,
 the kit's unit tests, actionlint (including both existing Claude workflows), zizmor, gitleaks,
 Markdown, every shell script, Bats, Terraform formatting, TFLint, Checkov, the strict Renovate validator,
@@ -112,7 +112,7 @@ WP5 Bats tests replace every cloud CLI with a fail-closed local stub and exercis
 observed OIDC claims, custody, migration, secret handling and temporary-role cleanup.
 
 The **Guard mutation testing** workflow runs weekly and on manual dispatch. It tests the plan guard,
-`policy-lint.py` and `deny-list.py`, and writes one score for each to the job summary. To reproduce the
+`policy-lint.py`, `deny-list.py` and `check-mock-plans.py`, and writes one score for each to the job summary. To reproduce the
 scores locally with Python 3.11, install `ci/requirements-mutation.txt` in a virtual
 environment and run `bash ci/check.sh --mutation`. It runs the selected unit
 and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated directory for each guard.

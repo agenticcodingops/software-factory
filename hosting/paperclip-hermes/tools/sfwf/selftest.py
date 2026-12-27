@@ -5,33 +5,41 @@ job, 3, 5 and 6 in the hostless plan job (test 3 reads the backup account with
 the plan identity's Reader on the vault resource group; deploy has no read there). Each test is a function over an injected
 transport and returns (result, reason) with result pass, fail or unavailable and
 a fixed reason; any exception is fail. Tests 4-7 use the private saved-plan
-helpers plan.py uses (terraform._saved_plan(..., speculative=True) and
-terraform._guard): host_plan needs a host job and tailnet_plan applies. Test 4
-proves a speculative plan of the tag:pcpilot key, not a live mint (a recorded
-weakening).
+helpers plan.py uses (terraform._saved_plan and terraform._guard): host_plan
+needs a host job and tailnet_plan applies. Tests 5 and 6 plan as ph-plan does.
+Tests 4 and 7 make a speculative plan, without a refresh. Test 4 proves a plan
+of the tag:pcpilot key, not a live mint, and test 7 a plan of the BillingMonth
+budget, not that Azure accepts it (two recorded weakenings).
 
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list
 https://learn.microsoft.com/en-us/cli/azure/storage/account#az-storage-account-show
 https://learn.microsoft.com/en-us/cli/azure/storage/container-rm#az-storage-container-rm-show
+https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log-schema
 """
 
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import urllib.parse
 import urllib.request
+import uuid
 
-from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, selfref, status, terraform, timeguard
+from . import alerts, azure, backupcheck, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, runcmd, selfref, status, terraform, timeguard
 
 # {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
 FALLBACKS = {}
 HOST_TESTS, PRODUCTION_TESTS, PLAN_TESTS = (1, 8, 9), (2, 4, 7), (3, 5, 6)
 WORKFLOW = "ph-selftest.yml"
+# The Status section of each job. The jobs run side by side and an update replaces a whole section.
+SECTIONS = {"host": WORKFLOW, "production": "ph-selftest-production.yml", "plan": "ph-selftest-plan.yml"}
 KEY_ADDRESS = "module.tailnet.tailscale_tailnet_key.join[0]"
 X_MS_VERSION = "2023-11-03"
 
@@ -67,8 +75,9 @@ class Transport:
             (directory / "imports.tf").write_text(imports, encoding="ascii")
             if identity == "plan":
                 planmod.init(directory, "tailnet", self.target, "vault")
-            else:
-                deploy._init(directory, "tailnet", self.target, "vault")
+                # Not speculative: without a refresh the provider never reads the settings, so no scope for them is tested.
+                return _guarded(planmod.saved(directory, variables, self.target, "vault"))
+            deploy._init(directory, "tailnet", self.target, "vault")
             return _speculative(directory, variables, self.target, identity, "vault")
 
     def host_plan(self):
@@ -77,7 +86,9 @@ class Transport:
             vm = [r for r in terraform.state_resources(state) if terraform._vm_resource(r)]
             variables = config.load_host_variables(self.target)
             if "allowed_vm_sizes" in variables:
-                variables = deploy.sized(variables, azure.vm_show(self.target))
+                # The size in the state, not azure.vm_show: that needs a host job, and this job has none.
+                size = azure.live_size((vm[0]["values"].get("body") or {}).get("properties") or {}) if vm else None
+                variables = deploy.sized(variables, size)
             variables = dict(variables, billing_month_verified=True, allow_disk_destroy=False,
                              source_repository=selfref.verify()["workflow_repository"])
             if vm:
@@ -87,6 +98,16 @@ class Transport:
             else:
                 variables.update(bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={})
             return _speculative(directory, variables, self.target, "deploy", "target")
+
+    def echo_check(self, value, name):
+        """(what Azure answered, the result of the script) for a command with value as its protected parameter."""
+        answers = []
+        result = runcmd.RunCommand(self.target, name).run([runcmd.ECHO_CHECK], protected=envelope.Ciphertext(value), answers=answers)
+        return answers, result
+
+    def activity(self, start):
+        host = config.host(self.target)
+        return azure.activity_log(host["subscription_id"], host["resource_group_name"], start, now())
 
     def vm(self):
         return azure.vm_show(self.target)
@@ -100,7 +121,10 @@ class Transport:
 
 
 def _speculative(directory, variables, target, identity, side):
-    saved = terraform._saved_plan(directory, variables, target=target, identity=identity, side=side, speculative=True)
+    return _guarded(terraform._saved_plan(directory, variables, target=target, identity=identity, side=side, speculative=True))
+
+
+def _guarded(saved):
     try:
         terraform._guard(saved)
         return saved.data
@@ -115,7 +139,30 @@ def _changes(data, kind):
 # ---------------------------------------------------------------- tests
 
 def test1(transport):
-    return "unavailable", "needs a harmless protected-parameter run command (runcmd/kit follow-up)"
+    # A dummy, not a secret: random hex digits, so that JSON changes no character. The bytes before them are the form that
+    # runcmd accepts. dummy is what the parameter ends with after base64. No reason below may contain it.
+    dummy = secrets.token_hex(24)
+    value = base64.b64decode(base64.b64encode(b"age-encryption.org/v1\n--") + dummy.encode("ascii"))
+    name, start = runcmd.ECHO_CHECK + "-" + uuid.uuid4().hex, now() - timedelta(minutes=5)
+    answers, result = transport.echo_check(value, name)
+    if dummy in json.dumps(answers):
+        return "fail", "the answer of Azure shows a protected parameter"
+    output = result.stdout.split()
+    if result.exit_code or len(output) != 2 or output[0] != hashlib.sha256(dummy.encode("ascii")).hexdigest() or output[1] not in ("0", "1"):
+        return "fail", "the search on the server did not end"
+    if output[1] == "0":
+        return "fail", "/var/lib/waagent on the server shows a protected parameter"
+    # The log is late, so it proves something only when it shows that this command was created (as azure._read_watermarks).
+    for attempt in range(azure.WATERMARK_READS):
+        if attempt:
+            deploy.sleep(azure.WATERMARK_INTERVAL)
+        events = transport.activity(start)
+        if dummy in json.dumps(events):
+            return "fail", "the Activity Log shows a protected parameter"
+        if any(operation.endswith("/runcommands/write") and state == "succeeded" and resource.endswith("/runcommands/" + name)
+               for operation, state, _, resource, *_ in map(azure._event_fields, events)):
+            return "pass", "no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent"
+    return "unavailable", "no echo in the answer of Azure or on the server, but the Activity Log did not show the command within 20 minutes"
 
 
 def test2(transport):
@@ -156,8 +203,16 @@ def test4(transport):
 
 
 def _plan_identity(transport, kind):
-    data = transport.tailnet_plan(issue_join_key=False, environment="plan")
-    return ("pass", kind + " planned under the plan identity") if len(_changes(data, kind)) == 1 else ("fail", kind + " not planned")
+    changes = _changes(transport.tailnet_plan(issue_join_key=False, environment="plan"), kind)
+    if len(changes) != 1:
+        return "fail", kind + " not planned"
+    # The provider reads a setting that Tailscale leaves out as "", 0 or false. That shows only where another value is configured.
+    before, after = changes[0]["change"].get("before"), changes[0]["change"].get("after") or {}
+    # Only a mocked plan (check-mock-plans.py) has no live values: the import blocks always give them.
+    left_out = [] if before is None else sorted(key for key, value in after.items() if value and not before.get(key))
+    if left_out:
+        return "fail", "Tailscale left out, or has another value than your configuration: " + ", ".join(left_out)
+    return "pass", kind + " planned under the plan identity"
 
 
 def test5(transport):
@@ -172,8 +227,25 @@ def test7(transport):
     data = transport.host_plan()
     budgets = _changes(data, "azurerm_consumption_budget_subscription")
     if len(budgets) == 1 and (budgets[0]["change"].get("after") or {}).get("time_grain") == "BillingMonth":
-        return "pass", "subscription budget accepts BillingMonth"
-    return "fail", "BillingMonth not accepted"
+        return "pass", "speculative plan of the BillingMonth budget (Azure was not asked)"
+    return "fail", "BillingMonth budget not planned"
+
+
+def _renewal_due(target, vm, values):
+    """From when on ph-ops renews the credential of a deployment, until it had time for a run that may do it; else None.
+
+    The rule of ops.remint: it waits until the newest credential of this VM ends within REMINT_BELOW, but it replaces it at
+    once when a receipt of the last 7 days is not for this VM and recipient. It does so only from 07:00 to 23:00 local time,
+    like the catch-up backup, so it can need CATCH_UP longer.
+    """
+    try:
+        recent = [value for value in values if now() - timeguard.instant(value["minted_at"]) <= timedelta(days=7)]
+        times = [(*ops.sas_receipt_times(value, target, vm, now()), value) for value in recent]
+        _, expiry, newest = max(times, key=lambda entry: entry[0])
+    except (KeyError, TypeError, ValueError):
+        return None
+    due = expiry - ops.REMINT_BELOW
+    return due if newest.get("writer") != "ph-ops" and now() <= due + backupcheck.CATCH_UP else None
 
 
 def test8(transport):
@@ -183,9 +255,19 @@ def test8(transport):
         return "fail", "mint unavailable"
     del token
     vm = transport.vm()
+    values = [value for _, value in transport.receipts()]
+    result, reason = _ops_canary(transport.target, vm, values)
+    due = _renewal_due(transport.target, vm, values) if result == "fail" else None
+    if due is not None:
+        return "unavailable", ("the newest backup credential is from a deployment or a move; ph-ops renews it in its first run after "
+                               + due.strftime("%Y-%m-%d %H:%M") + " UTC that is between 07:00 and 23:00 server time; run this again after that run")
+    return result, reason
+
+
+def _ops_canary(target, vm, values):
     expected = envelope.fingerprint(vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
     newest = None
-    for _, value in transport.receipts():
+    for value in values:
         if value.get("writer") != "ph-ops":
             continue  # ph-deploy receipts and receipts without a writer are not ph-ops canary evidence
         minted = timeguard.instant(value["minted_at"])
@@ -196,7 +278,7 @@ def test8(transport):
     minted, value = newest
     if value.get("canary") is not True:
         return "fail", "latest ph-ops SAS receipt records no canary upload"
-    if (value.get("target") != transport.target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
+    if (value.get("target") != target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
             or value.get("recipient_fp") != expected or not timedelta(0) <= now() - minted <= timedelta(days=7)
             or not now() <= timeguard.instant(value["expires_at"]) <= minted + timedelta(days=7)):
         return "fail", "latest SAS receipt not bound to this VM and recipient within 7 days"
@@ -227,41 +309,43 @@ def evaluate(numbers, transport):
     return results
 
 
-def report(target, results, *, lines=None):
-    """Alerts per failed test; writes summary and Status unless lines is the host job's list."""
-    write = lines is None
-    lines = [] if lines is None else lines
+def report(target, results, job, *, lines=None):
+    """Alerts per failed test; prints the lines, and writes summary and Status unless lines is the host job's list."""
+    run, attempt, _ = context.stamp()
+    # The sections of the three jobs can come from different runs.
+    own = ["self-tests of the job " + job + ": run " + run + ", attempt " + attempt]
     for number, (result, reason) in sorted(results.items()):
-        lines.append("test " + str(number) + ": " + result + ": " + reason)
+        own.append("test " + str(number) + ": " + result + ": " + reason)
         if result == "fail":
             kind = "port-scan-open" if number == 9 and reason == "port-scan-open" else "selftest-failed"
             try:
                 alerts.open_or_update(kind, target, str(number), kind + ": " + target,
                                       "ph-selftest test " + str(number) + " failed: " + reason)
             except Exception:
-                lines.append("alert for test " + str(number) + " failed")
-    if not write:
-        return [number for number, (result, _) in results.items() if result == "fail"]
-    text = "\n".join(lines)
+                own.append("alert for test " + str(number) + " failed")
+    text = "\n".join(own)
     print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as stream:
-            stream.write(planmod.redact(text) + "\n")
-    try:
-        status.update(WORKFLOW, target, planmod.redact(text))
-    except Exception:
-        print("Status section write failed")
+    if lines is None:
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as stream:
+                stream.write(planmod.redact(text) + "\n")
+        try:
+            status.update(SECTIONS[job], target, planmod.redact(text))
+        except Exception:
+            print("Status section write failed")
+    else:
+        lines.extend(own)  # deploy.Job.finish writes them
     return [number for number, (result, _) in results.items() if result == "fail"]
 
 
-def _hostless(numbers, transport=None):
+def _hostless(numbers, job, transport=None):
     target = os.environ.get("SF_TARGET", "")
     target_status = config.target(target).get("status")
     if target_status != "active":  # these two jobs do not need the resolve job
         raise config.inactive(target, target_status)
     results = evaluate(numbers, transport or Transport(target))
-    failed = report(target, results)
+    failed = report(target, results, job)
     flips = [number for number in failed if number in FALLBACKS]
     mandatory = any(number not in FALLBACKS for number in failed)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
@@ -270,11 +354,11 @@ def _hostless(numbers, transport=None):
 
 
 def production(transport=None):
-    return _hostless(PRODUCTION_TESTS, transport)
+    return _hostless(PRODUCTION_TESTS, "production", transport)
 
 
 def plan(transport=None):
-    return _hostless(PLAN_TESTS, transport)
+    return _hostless(PLAN_TESTS, "plan", transport)
 
 
 def host(transport=None):
@@ -291,7 +375,7 @@ def host(transport=None):
         deploy.prepare(job, vm)
         deploy.host_guard(job, vm, allow_restore=False)
         outcome.update(evaluate(HOST_TESTS, transport or Transport(t)))
-        failed = report(t, outcome, lines=job.lines)
+        failed = report(t, outcome, "host", lines=job.lines)
         if failed:
             raise context.WorkflowError("selftest-failed", "host tests " + " ".join(str(n) for n in failed))
     deploy.run_job(job, body)

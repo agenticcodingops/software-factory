@@ -394,8 +394,8 @@ def prepare(job, vm):
     t = job.target
     job.vm = vm
     job.power = azure.power_state(t)
+    job.maintenance = True  # before the write: it can reach Azure and lose its answer, and cleanup must then end it
     azure.set_maintenance(t, now() + timeguard.MAINTENANCE_CAP, now=now())
-    job.maintenance = True
     if job.power in ("deallocated", "stopped"):
         try:
             azure.start(t)
@@ -2141,8 +2141,8 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")
     if not job.maintenance:
         job.vm, job.power = vm, "running"  # a fresh VM's previous power counts as running
+        job.maintenance = True  # before the write, as in prepare
         azure.set_maintenance(t, now() + timeguard.MAINTENANCE_CAP, now=now())
-        job.maintenance = True
     job.vm = vm
     guid = vm["vmId"]
     digest = result.rendered_agent_sha256 if result.custom_data_source == "fresh-render" else result.derived_agent_sha256

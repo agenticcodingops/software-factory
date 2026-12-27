@@ -5,7 +5,7 @@ fake. Do them during and after the [first install](first-install.md). Each check
 **Report back** box: send what it asks for, [without your names and IDs](README.md#how-to-report).
 
 Before you put real data on the server, do [P1](#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and
-the [restore drill](#restore-drill-can-you-open-a-real-backup).
+the [restore drill](#restore-drill-can-you-open-a-real-backup). Do the [self-tests](#run-the-self-tests) too: they are complete about 5 days after the install.
 
 When the host runs normally, do the [alert drills](alert-drills.md) too. They prove that the
 dead-man, token-expiry and cancelled-run alerts really fire.
@@ -719,6 +719,159 @@ correct for this night and does not mean that the backup of step 5 is bad.
 
 > **Report back (missed backup):** `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the URL of
 > the `ph-ops` run that took the backup, each issue that opened and if it closed by itself, and how long the apps were away if you measured it.
+
+## Run the self-tests
+
+**When.** After [C1](#c1-finalize-the-first-install), best 5 days or more after the last `ph-deploy` run, and **before you put real data on the
+server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` did not have to renew the backup credential yet, and the
+other tests count. The line says after which `ph-ops` run you can run it again. Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
+
+**What it proves.** The workflow `ph-selftest` checks some things that the repository can only imitate
+([ADR 0001](../adr/0001-azure-deployment.md#risks-and-open-questions), risks 3, 4 and 5). A run checks one server: start one for each server that you have.
+
+| Test | What it does | What it proves, and what not |
+| --- | --- | --- |
+| 1 | sends a random value to a small script on the server, in the way in which the workflows send secrets, and looks for it in the answers of Azure, in the Activity Log and in `/var/lib/waagent` | Azure does not show such a value there as plain text. Real secrets are also encrypted |
+| 2 | writes a file of 11 bytes to `selftest/` in your backup storage | the kind of credential that the server uses can upload a backup |
+| 3 | reads the settings of the backup storage | the storage is set to keep each backup for 30 days. Step 5 looks at a real backup |
+| 4 | makes a Terraform plan of a Tailscale join key, and no key | the plan is right. Your first install has already made a real key |
+| 5, 6 | read the policy and the settings of your tailnet, and plan both | Tailscale lets the `plan` identity read what `ph-plan` needs. A setting that Tailscale leaves out without a refusal shows only if your value for it is not off, 0 or empty |
+| 7 | makes a Terraform plan of a budget, and no budget | only that the plan is right. **It does not ask Azure** if your subscription can have such a budget |
+| 8 | makes a credential for 5 minutes, and reads the record of the last one from `ph-ops` | `ph-ops` gave this server a new credential in the last 7 days, and a test upload with it worked |
+| 9 | scans the public address of the server from GitHub | no public port answers |
+
+**What it changes.** Only the small file of test 2, one for each run. It stays: the storage protects each file for 30 days, no workflow may delete
+files there, and the rule that removes old backups does not cover it. It costs practically nothing, and you do not have to do anything.
+The script of test 1 only reads. No setting, no data and no application changes. If the server is on, it stays on. If it is off, the run starts it, takes a backup and turns it off again.
+
+**What it costs.** Some GitHub Actions minutes, and the time that a server runs which was off. Test 1 can wait 20 minutes for the Activity Log of Azure.
+
+**Beside other runs.** The tests of the server wait until other runs of the same server end, and later runs wait for them. Do not start it during an
+upgrade that is not finalized, a restore, a move or a teardown.
+
+1. **Once for each release**, let Azure and Tailscale trust the workflow. The install does not do this. First go to the public checkout
+   of the release that you have now, and set `SF_INSTANCE_DIR` and `B` again ([A2](first-install.md#a2-create-the-instance-directory)). Then do
+   [step 2 of the upgrade page](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) with these differences:
+   - the branch is `chore/refs-selftest`, and the release is the one that you have now;
+   - in its item 2, add only this entry to `workflow_refs`, under `plan`, `deploy` **and** `mint`. Use the same ending as your other
+     entries of this release, for example `R1`:
+
+     ```json
+     "phSelftestR1": "<source-repo>/.github/workflows/ph-selftest.yml@<release-sha>"
+     ```
+
+   - in its item 5, expect `sf-plan-phSelftestR1` and `sf-production-phSelftestR1` in `config/tailnet/federation.json`.
+
+   You can leave the entries there. [Step 8](upgrade.md#8-remove-the-old-release) of the next upgrade removes them.
+2. Start the run:
+
+   ```sh
+   gh workflow run ph-selftest.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   gh run list --repo <org>/<instance-repo> --workflow ph-selftest.yml --limit 1
+   ```
+
+3. Open the run in the browser and approve `production` ([who](first-install.md#who-approves-a-review)). Two jobs need it, `run / production` and
+   `run / host`, so GitHub can ask you two times. Approve at once: a run that waits longer than `approval_hold_minutes` can be cancelled.
+4. When the run ends, read the summary on its page. It has one part for each of three jobs, and each part starts with the name of the job and the number of
+   the run. The [Status issue](alert-drills.md#before-you-start) has the same three parts. There, look at the numbers: a job that stopped early leaves the
+   part of an older run.
+
+   Expected: the run is green, and the three parts together have these lines. Other lines, such as
+   `maintenance cleared (60-second lapse)`, are normal:
+
+   ```text
+   test 1: pass: no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent
+   test 2: pass: put block and put block list returned 201
+   test 3: pass: container inherits 30-day version-level immutability
+   test 4: pass: speculative plan of the tag:pcpilot key (not a live mint)
+   test 5: pass: tailscale_acl planned under the plan identity
+   test 6: pass: tailscale_tailnet_settings planned under the plan identity
+   test 7: pass: speculative plan of the BillingMonth budget (Azure was not asked)
+   test 8: pass: mint works; latest ph-ops SAS receipt binds a canary upload
+   test 9: pass: port scan: no open port
+   ```
+
+   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 to 5 days after a deployment. The Status issue
+   has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
+   Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](first-deploy.md#2-allow-the-sizes-once).
+5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
+
+   ```sh
+   az storage blob show --auth-mode login --subscription <vault-subscription-id> \
+     --account-name <prefix>backups --container-name backups --name "$BLOB" \
+     --query "{made:properties.creationTime, protection:immutabilityPolicy}" -o json
+   ```
+
+   Expected: `expiryTime` is about 30 days after `made`. `policyMode` is `unlocked` until `pilot_end_date` in `config/instance.tfvars.json`, and
+   `locked` for a backup made after the pilot was closed.
+6. No self-test checks if the workflows may read the cost. The daily `ph-cost-guard` run does. In the
+   [Status issue](alert-drills.md#before-you-start), find the part `writer=ph-cost-guard.yml` of this server.
+
+   Expected: a line that starts with `cost thresholds:`. It is there also while Azure has no forecast yet. If there is an issue
+   `cost-authz: <target>` instead, do [what the cost page says](cost.md#the-issue-cost-authz-target).
+
+| If you see | Do this |
+| --- | --- |
+| The run stops at a `login` step | Step 1 is not complete, or not merged |
+| `test 3: fail: ...`, or no `expiryTime` in step 5 | Put no real data on the server, and report it. Do not set `container_retention_fallback` before you have an answer |
+| `test 1: unavailable: ...` | Azure was late with its Activity Log. The other two places are good. Run it again another day |
+| `test 1: fail: ...` with `shows a protected parameter` | Report it. The value was a random one, and your real secrets are encrypted, so you do not have to change them |
+| `test 5` or `test 6: fail: Tailscale left out, or has another value than your configuration: ...` | Compare the named settings with the Tailscale admin console. If one is different there, somebody changed it, or a merged change is not deployed yet. If they are the same, the `plan` identity cannot read them: do [A10](first-install.md#a10-federate-tailscale-tailscale) again |
+| `test 8: unavailable: ...` | Normal in the first 4 to 5 days after a deployment. Run it again after the `ph-ops` run that the line describes. The server must be on during that run |
+| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had time to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
+| `test 9: fail: port-scan-open` | Run `ph-power` with `action=stop`, and report it |
+| `test 9: fail: port-scan-incomplete` | Run it again once |
+| `error or malformed response` in any test | The test could not finish, and the log does not say why. In test 4, 5 or 6, first check the two names of step 1 in `federation.json` on `main`. Run it again once. If it comes back, report it |
+| Any other `fail` | Report the line |
+| `refused: ...` and no line of test 8 and 9 | The run stopped before the tests of the server. Report the line |
+
+Each test that fails opens an issue `selftest-failed: <target>`, or `port-scan-open: <target>` for an open port. No workflow closes it: close it yourself after a good run.
+
+**After a good result, there is no setting to change.** Leave `billing_month_verified` in `config/host-<target>.tfvars.json` at `false`, also
+when test 7 passes. With `true`, the next `ph-deploy` run makes the budget of the subscription follow your billing month, and
+[Azure stops the server](cost.md#what-stops-the-vm) at 85 % and 100 % of `monthly_credit`, without a backup. To do that, Terraform deletes the old budget and
+then makes a new one. Microsoft says that
+[only "WD customers"](https://learn.microsoft.com/en-us/rest/api/consumption/budgets/create-or-update) can have such a budget. If Azure
+refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses your billing month in both cases.
+
+> **Report back (self-tests):** the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
+> step 5, and whether the `cost thresholds:` line was there.
+
+## Look for roles and tags that stayed behind
+
+**What it proves.** The bootstrap removes its temporary Azure roles, and each upgrade ends its recovery window. `audit` asks Azure if
+that is true. It changes nothing: it only reads, and it has no `--apply`. **Nobody has run it on a real installation yet.**
+
+**When.** After [C5](#c5-finalize-the-upgrade), and later when a bootstrap command or an upgrade was cut off. Releases up to v0.11.0 do
+not have this command. It compares Azure with the list of roles that `trust --apply` writes, so run `trust --apply` once with a release
+that has `audit`.
+
+1. Sign in with `az login`. The role `Reader` on the vault subscription and on the target subscription is enough.
+2. If your last `trust --apply` stopped early, run it again first. Until then, `audit` can report a new and correct role as `FOUND`.
+3. Set `B` and `SF_INSTANCE_DIR` as in [A2](first-install.md#a2-create-the-instance-directory), and run no other bootstrap command:
+
+   ```sh
+   "$B" audit
+   ```
+
+   Expected: `READ` lines, then one line for each point, then `AUDIT: <n> CLEAN, 0 FOUND, 0 NOT KNOWN. ...`.
+
+| If you see | What it means, and what to do |
+| --- | --- |
+| `CLEAN` | Nothing to do |
+| `FOUND: Roles, ...` | A role that the design does not have. It can be a temporary role that stayed, or a role that somebody gave by hand. If you know why it is there, keep it. If not, check that no bootstrap command works on another computer, then run the command in the line. If Azure answers `ScopeLocked`, a lock protects the storage: do not remove the lock, stop and report |
+| `FOUND: Interrupted bootstrap runs: ...` | An earlier run could not clean up. Run `"$B" cleanup --apply` |
+| `FOUND: Tags, ...` | A recovery window that ended, or a tag with a value that no run writes. The line says what to do. If it says that a date is too late, first check the clock of your computer: a clock that is slow gives this line for a correct tag. For a recovery tag, first look at step 7 of [the upgrade](upgrade.md#7-finalize). After a rollback, do [C3](#c3-roll-back-inside-the-recovery-window) to its end instead |
+| `NOT KNOWN` | The point could not be read. **This does not mean that it is clean.** Do what the line says, and run `audit` again |
+| `Another bootstrap command works now` | Its temporary roles are normal. Wait until it ends |
+
+The exit code is 0 only if every point is `CLEAN`. Run `audit` again after you removed something.
+
+These states are normal, so `audit` does not report them: a recovery window that is still open, an old date in `sf-maintenance-until`, a
+date in `expires` that has passed (the [alert](alerts.md#cost-and-dates) is for that), your own role `Owner`, roles of other people on
+the whole subscription, and roles from a management group. It does not say who changed a tag.
+
+> **Report back (audit):** the lines with `FOUND`, `NOT KNOWN` and `AUDIT`, without your IDs.
 
 ## Live checks that can wait
 

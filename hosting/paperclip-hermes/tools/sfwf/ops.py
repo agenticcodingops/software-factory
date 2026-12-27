@@ -624,6 +624,10 @@ def sas_receipt_times(value, target, vm, now):
     return minted, expiry
 
 
+# ph-ops replaces a backup credential of 7 days that ends sooner than this. Self-test 8 uses the same limit.
+REMINT_BELOW = timedelta(hours=72)
+
+
 def remint(run, *, force=False):
     if not host_initialized(run.state) or run.power != "running" or run.mode == "refuse":
         run.lines.append("re-mint: skipped: host state or mode")
@@ -647,7 +651,7 @@ def remint(run, *, force=False):
     if newest and not force and not invalid_receipt:
         try:
             value = max(newest, key=lambda pair: pair[0])[1]
-            if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= timedelta(hours=72):
+            if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= REMINT_BELOW:
                 run.lines.append("re-mint: not due")
                 return True
         except (KeyError, ValueError, TypeError):
@@ -1685,10 +1689,11 @@ def old_trust(run):
     if line is not None:
         run.lines.append(line)
         return
-    run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault. "
-                "Confirm a successful ph-deploy for each repointed active host (this alert reads only the committed host "
-                "input), run the post-switch source check, then destroy the old trust, as PH/bootstrap/README.md section "
-                "\"Vault migration\" describes; then set vault_move.old_trust_destroyed to true through review.", "vault-move")
+    run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault, but "
+                "this release cannot do it. Confirm a successful ph-deploy for each repointed active host (this alert reads "
+                "only the committed host input) and run the post-switch source check. Then stop: keep the old trust, leave "
+                "this issue open and do not set vault_move.old_trust_destroyed. PH/bootstrap/README.md section "
+                "\"Vault migration\", step 10, says why.", "vault-move")
 
 
 def handoff(run):

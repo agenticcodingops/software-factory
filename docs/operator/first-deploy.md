@@ -499,7 +499,8 @@ first step is the finalize of this install.
 
 Before you put real data on the server, do
 [P1](live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and the
-[restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup). If you ever need them:
+[restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup). About 4 days after the install, run the
+[self-tests](live-checks.md#run-the-self-tests). If you ever need them:
 [Restore](restore.md) and [Break glass](break-glass.md).
 
 ## Change a host setting later

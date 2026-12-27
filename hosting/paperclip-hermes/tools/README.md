@@ -356,6 +356,8 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Self-test 1 sends `sf-echo-check`: one fixed script (`runcmd.ECHO_SCRIPT`) that only searches `/var/lib/waagent` for its own
+protected parameter, a random dummy value. It prints a SHA-256 and a result code, never the value.
 Azure can end the operation minutes after the script, so the create call waits 10 minutes longer than the
 script may run (`runcmd.GRACE`). If the call still fails, the result is read once more, and a script that
 still runs is waited for until the same limit. A result that began before the call is refused.
@@ -997,7 +999,12 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
   `run / fence` concluded `success` across `fenced_at` (`move.FENCE_JOB`, a
   live-probe assumption). Untrusted receipts are logged and alerted
   (`deploy-failed`, key `fence-receipt-untrusted-<name>`) and ignored; two
-  trusted receipts that disagree refuse `fence-receipts-invalid`. The fence
+  trusted receipts that disagree refuse `fence-receipts-invalid`. A receipt
+  that cannot be checked (blob or run unreadable, or content invalid) refuses
+  `fence-receipts-invalid` too, because it may be the newest one (issue 139). It
+  is ignored when GitHub answers that its run is no successful fence (a 404
+  included), when Azure wrote the blob outside the time of that fence job, when
+  a trusted fence is newer, or, in the fence, when the source runs. The fence
   re-prints the newest trusted receipt only while the source is deallocated and
   `_logged_start` finds no start since its final backup; otherwise a fresh fence
   runs. Inside `ACTIVITY_LAG` of `fenced_at` it refuses `source-state-unknown`,
@@ -1013,7 +1020,8 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
   on every non-drill path (proof `restore` or `backup`, the re-emission of a
   published SHA, and the final pass) unless the record names the fence backup on
   this VM after its creation. The fence refuses `restore-evidence-unsupported`
-  before messaging off when the source's kit lacks the key.
+  before messaging off when the source's kit lacks the key, and
+  `restore-activate-unsupported` when that kit lacks `restore-activate` (issue 139).
 
 The run order is in the bootstrap README, under
 [Moving a target](../bootstrap/README.md#moving-a-target).
@@ -1065,7 +1073,7 @@ old. The last rule needs a VM that has run for 2 hours: before that, or when the
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
-Each writer/target owns a full section delimited by
+Each writer/target owns a full section. ph-selftest has three writers, one for each job (`selftest.SECTIONS`). A section is delimited by
 `<!-- sf-status writer=<workflow> target=<name|all> -->` and
 `<!-- /sf-status -->`. Outside text is dropped; pin refusal is recorded in the
 body. Another writer's section is preserved as display data only when updates

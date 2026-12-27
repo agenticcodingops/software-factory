@@ -36,7 +36,7 @@ import uuid
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from sfwf import config, context, deploy, plan, selfref, tailnet, terraform
+from sfwf import config, context, deploy, plan, selfref, selftest, tailnet, terraform
 
 OPERATOR = "operator@example.com"
 SHA = "a" * 40
@@ -298,6 +298,19 @@ class Check:
         deploy.verify_applied_policy(job)
         assert live.keys == {} and live.writes[3:] == [("production", "key deleted")], live.writes
         assert self.changes() == {}
+
+        self.step("self-tests 5 and 6: a plan with the scopes, and a refusal without them")
+        transport = selftest.Transport("a")
+        assert [selftest.evaluate([number], transport)[number][0] for number in (5, 6)] == ["pass", "pass"], self.failure
+        for text, scope in (("Failed to fetch tailnet settings", "feature_settings:read"), ("Failed to fetch ACL", "policy_file:read")):
+            self.refused(text, lambda: transport.tailnet_plan(issue_join_key=False, environment="plan"), without=scope)
+        live.leave_out, scopes = True, live.scopes["plan"]
+        for scope, setting in (("feature_settings:read", "devices_approval_on"), ("networking_settings:read", "https_enabled"),
+                               ("logs:network:read", "network_flow_logging_on")):
+            live.scopes["plan"] = [s for s in scopes if s != scope]
+            result, reason = selftest.evaluate([6], transport)[6]
+            assert result == "fail" and setting in reason, (scope, result, reason)
+        live.leave_out, live.scopes["plan"] = False, scopes
 
         self.step("least privilege: every scope is needed")
         for name, companions in COMPANIONS.items():

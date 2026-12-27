@@ -895,6 +895,25 @@ class UpgradeTests(DeployTestCase):
                 self.assertEqual("maintenance was cleared" in text, clears)
                 self.assertEqual("ends by itself within 2 hours" in text, not clears)
 
+    def test_a_lost_answer_of_the_maintenance_write_still_ends_maintenance(self):
+        for name, first_install in (("upgrade", False), ("first install", True)):
+            with self.subTest(name):
+                self.fresh()
+                if first_install:
+                    self.first_install_world()
+                with self.lose_the_answer():
+                    error = self.run_deploy()
+                self.assertIn("CLI request timed out", str(error))
+                self.assertEqual(len(self.maintenance_writes()), 2)
+                self.assert_lapse()
+        with self.subTest("nothing was written"):
+            self.fresh()
+            with self.lose_the_answer(written=False):
+                error = self.run_deploy()
+            self.assertIn("CLI request timed out", str(error))  # the first error, not that of the clean-up
+            self.assertEqual(self.tag_writes(), [])
+            self.assertIn("maintenance clear failed", self.stdout)
+
     def test_who_stops_a_vm_that_a_cancelled_run_leaves_on(self):
         for always_on in (False, True):
             with self.subTest(always_on=always_on):

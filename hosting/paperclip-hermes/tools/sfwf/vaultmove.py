@@ -7,6 +7,7 @@ https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list
 https://docs.github.com/en/rest/repos/contents#get-repository-content
 """
 
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import urllib.error
 import urllib.parse
 
 from . import alerts, azure, config, context, deploy, envelope, ops, receipts, restore, runcmd, selfref, timeguard
@@ -24,7 +26,6 @@ MIGRATED = r"backups/migrated/[0-9a-f]{64}\.age"
 RECEIPT_PATH = "config/receipts/vault-move.json"
 MAP_PATH = receipts.MAP_PATH
 SWITCH_BRANCH = "sf/vault-switch"
-TRUNCATED = 5000  # az storage blob list returns at most 5000 results without --num-results (P-F)
 RETENTION = timedelta(days=30)  # the backups container's retention period (ADR "Backups and key custody")
 RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply",
             "dispatch ph-vault-move phase=switch target={target}")
@@ -303,8 +304,6 @@ def source_listing(target, account):
             raise deploy.refused("source-listing-unavailable", "re-run ph-vault-move phase=switch") from None
         except Exception:
             raise deploy.refused("source-listing-unavailable", "re-run ph-vault-move phase=switch") from None
-        if len(items) >= TRUNCATED:
-            raise deploy.refused("source-listing-truncated", "the source listing may be truncated (follow-up: --num-results in blob_list)")
         for item in items:
             try:
                 name = item["name"]
@@ -388,9 +387,48 @@ def source_state_changes(target, receipt):
         raise invalid() from None
 
 
+KIT_CONTROL = "hosting/paperclip-hermes/kit/kit-control.py"
+NO_RESTORABLE = ("no copied backup with data comes from a kit that can activate a restore (restore-activate, v0.10.0 or later), so "
+                 "phase=verify could never finish; nothing was pushed (README Vault migration, step 7)")
+
+
+def activates(source, sha):
+    """True when the kit at this commit reports restore-activate, which restore._restore requires; 404 is an unknown commit.
+    https://docs.github.com/en/rest/repos/contents#get-repository-content
+    """
+    try:
+        value = context.github("/repos/" + source + "/contents/" + KIT_CONTROL + "?" + urllib.parse.urlencode({"ref": sha}))
+        return b"restore-activate" in base64.b64decode(value["content"])
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+
+
+def require_restorable(target, account, archives):
+    """phase=verify needs one copied archive that a restore accepts, and after the switch it is too late to make one."""
+    known = {}
+    try:
+        source = selfref.verify()["workflow_repository"]
+        for name in archives:
+            meta = azure.blob_properties(target, account, "backups", name, identity="mint")["metadata"] or {}
+            if meta.get("reason") == "canary":
+                continue  # it proves the credential and holds no data
+            sha = meta.get("kit_commit")
+            if not isinstance(sha, str) or not re.fullmatch(restore.SHA, sha):
+                continue  # the kit writes "unknown" when it does not know its commit
+            if sha not in known:
+                known[sha] = activates(source, sha)
+            if known[sha]:
+                return
+    except Exception:
+        raise deploy.refused("archive-kit-unavailable", "re-run ph-vault-move phase=switch") from None
+    raise deploy.refused("vault-move-no-restorable-archive", NO_RESTORABLE)
+
+
 def switch():
     """Job switch (production, mint and deploy, source selection): validate, re-list the source, compare the source
-    Terraform states with the verified copy, push nothing itself."""
+    Terraform states with the verified copy, require an archive that verify can restore, push nothing itself."""
     t = os.environ.get("SF_TARGET", "")
     config.target(t)
     read_inputs(t, "switch", drill=False)
@@ -413,6 +451,8 @@ def switch():
         for line in changed:
             print(line)
         raise deploy.refused("vault-move-state-changed", STATE_RECOVERY)
+    newest = sorted(objects, key=lambda item: item[1], reverse=True)
+    require_restorable(t, vault["account"], [name for name, _, _ in newest if name.startswith("backups/")])
     print("SWITCH VALIDATED barrier_at=" + barrier_at.isoformat() + " objects=" + str(len(objects)))
     return len(objects)
 
@@ -633,7 +673,8 @@ def destination_sha256(target, account, blob, version):
 
 def check_inventory(target, blob, block, receipt, mapping):
     """6.8 step 2 with the restore identity: the blob is a map destination of this target, present at the receipt's
-    version with the receipt's sha256, and every map destination of this target is in the destination listing."""
+    version with the receipt's sha256, and every map destination of this target is in the destination listing.
+    Returns that version."""
     account = block["destination"]["account"]
     try:
         entries = mapping["entries"]
@@ -654,6 +695,7 @@ def check_inventory(target, blob, block, receipt, mapping):
         own = [value for name, value in entries.items() if name.startswith("receipts/" + target + "/")] + [blob]
         if any(value not in names for value in own):
             raise ValueError("inventory")
+        return version
     except context.WorkflowError as exc:
         if exc.outcome == "invalid-request":
             raise
@@ -670,9 +712,9 @@ def _verify(job):
         raise deploy.refused("invalid-input", "blob")
     block = block_in("switched")
     receipt, mapping = load_move()
-    check_inventory(t, blob, block, receipt, mapping)
+    version = check_inventory(t, blob, block, receipt, mapping)
     job.stage = "restore"
-    restore._restore(job, dispatch_phase="verify", blob_pattern=MIGRATED)
+    restore._restore(job, dispatch_phase="verify", blob_pattern=MIGRATED, expected_version=version)
     run, attempt = job.stamp()
     manifest = dict(target=t, blob=blob, destination_account=block["destination"]["account"], verified_at=now().isoformat(),
                     run_id=run, attempt=attempt, workflow_sha=job.sha)

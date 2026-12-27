@@ -99,7 +99,7 @@
       "default": false
     },
     "billing_month_verified": {
-      "description": "Set to true only after self-test 7.",
+      "description": "Leave this at false, also when self-test 7 passes: that test does not ask Azure if your subscription can have a BillingMonth budget. With true, Azure stops the VM at 85 % of monthly_credit, without a backup.",
       "type": "boolean",
       "default": false
     },

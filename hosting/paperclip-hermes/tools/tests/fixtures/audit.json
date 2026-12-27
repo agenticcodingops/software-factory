@@ -1,0 +1,160 @@
+{
+ "private": {
+  "bootstrap.json": {
+   "org": "sample",
+   "instance_repo": "instance"
+  },
+  "config/instance.tfvars.json": {
+   "prefix": "example",
+   "state_account_name": "examplestate",
+   "vault_subscription_id": "vault-subscription",
+   "operator_object_id": "operator",
+   "targets": {
+    "primary": {
+     "subscription_resource_id": "/subscriptions/target-subscription",
+     "resource_group_name": "rg-example"
+    }
+   }
+  },
+  "config/receipts/trust-deallocator-roles.json": {
+   "examplestate": {
+    "accepted_role_ids": [
+     "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-example SF VM Deallocator"
+    ],
+    "role_assignment_ids": [
+     "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleAssignments/trust-4",
+     "/subscriptions/target-subscription/resourceGroups/rg-example/providers/Microsoft.Authorization/roleAssignments/trust-3",
+     "/subscriptions/vault-subscription/resourceGroups/rg-example-vault/providers/Microsoft.Authorization/roleAssignments/trust-1",
+     "/subscriptions/vault-subscription/resourceGroups/rg-example-vault/providers/Microsoft.Storage/storageAccounts/examplebackups/blobServices/default/containers/backups/providers/Microsoft.Authorization/roleAssignments/trust-2"
+    ]
+   }
+  }
+ },
+ "azure": {
+  "roles": {
+   "vault-subscription": [
+    {
+     "id": "/subscriptions/vault-subscription/resourcegroups/rg-example-vault/providers/Microsoft.Authorization/roleAssignments/trust-1",
+     "scope": "/subscriptions/vault-subscription/resourceGroups/rg-example-vault",
+     "principalId": "plan-identity",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/vault-subscription/resourceGroups/rg-example-vault/providers/Microsoft.Storage/storageAccounts/examplebackups/blobServices/default/containers/backups/providers/Microsoft.Authorization/roleAssignments/trust-2",
+     "scope": "/subscriptions/vault-subscription/resourceGroups/rg-example-vault/providers/Microsoft.Storage/storageAccounts/examplebackups/blobServices/default/containers/backups",
+     "principalId": "operator",
+     "principalType": "User",
+     "roleDefinitionName": "Storage Blob Data Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Storage Blob Data Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/vault-subscription/providers/Microsoft.Authorization/roleAssignments/owner-vault-subscription",
+     "scope": "/subscriptions/vault-subscription",
+     "principalId": "operator",
+     "principalType": "User",
+     "roleDefinitionName": "Owner",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Owner",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/vault-subscription/providers/Microsoft.Authorization/roleAssignments/other-vault-subscription",
+     "scope": "/subscriptions/vault-subscription",
+     "principalId": "stranger",
+     "principalType": "User",
+     "roleDefinitionName": "Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/providers/Microsoft.Management/managementGroups/example/providers/Microsoft.Authorization/roleAssignments/group",
+     "scope": "/providers/Microsoft.Management/managementGroups/example",
+     "principalId": "company-policy",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "Contributor",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Contributor",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    }
+   ],
+   "target-subscription": [
+    {
+     "id": "/subscriptions/target-subscription/resourceGroups/rg-example/providers/Microsoft.Authorization/roleAssignments/trust-3",
+     "scope": "/subscriptions/target-subscription/resourceGroups/rg-example",
+     "principalId": "plan-identity",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleAssignments/trust-4",
+     "scope": "/subscriptions/target-subscription",
+     "principalId": "plan-identity",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "Cost Management Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Cost Management Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleAssignments/owner-target-subscription",
+     "scope": "/subscriptions/target-subscription",
+     "principalId": "operator",
+     "principalType": "User",
+     "roleDefinitionName": "Owner",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Owner",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleAssignments/other-target-subscription",
+     "scope": "/subscriptions/target-subscription",
+     "principalId": "stranger",
+     "principalType": "User",
+     "roleDefinitionName": "Reader",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Reader",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/providers/Microsoft.Management/managementGroups/example/providers/Microsoft.Authorization/roleAssignments/group",
+     "scope": "/providers/Microsoft.Management/managementGroups/example",
+     "principalId": "company-policy",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "Contributor",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-Contributor",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    },
+    {
+     "id": "/subscriptions/target-subscription/resourceGroups/rg-example/providers/Microsoft.Authorization/roleAssignments/webhook",
+     "scope": "/subscriptions/target-subscription/resourceGroups/rg-example",
+     "principalId": "logic-app",
+     "principalType": "ServicePrincipal",
+     "roleDefinitionName": "example SF VM Deallocator",
+     "roleDefinitionId": "/subscriptions/target-subscription/providers/Microsoft.Authorization/roleDefinitions/role-example SF VM Deallocator",
+     "createdOn": "2026-11-01T08:00:00+00:00"
+    }
+   ]
+  },
+  "logic_apps": {
+   "value": [
+    {
+     "identity": {
+      "principalId": "logic-app"
+     }
+    },
+    {
+     "identity": null
+    }
+   ]
+  },
+  "tags": {
+   "rg-example": {
+    "sf-approved-sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sf-maintenance-until": "2026-11-29T08:00:00+00:00",
+    "Expires": "2026-12-20T08:00:00Z",
+    "team": "x"
+   }
+  }
+ }
+}
