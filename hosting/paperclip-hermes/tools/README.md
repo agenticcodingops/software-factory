@@ -1081,9 +1081,11 @@ old. The last rule needs a VM that has run for 2 hours: before that, or when the
 `port-scan-open` with the key `ops` comes from `ops.port_scan`, the last step of a `ph-ops` run while the VM is on. The runner installs
 nmap and scans only when the newest receipt `port-scan-<vmGuid>-<run>-<attempt>` is 7 days old or missing, and at most for 25 minutes.
 Only a complete scan without an open port writes that receipt and closes the alert, so after every other result the next run scans
-again. The address is the tag `sf-public-ip`, which only `ph-deploy` writes, after its own scan: the ops identity cannot read network
+again. `ph-deploy` does the same after its own scan. The address is the tag `sf-public-ip`, which only `ph-deploy` writes, after its own scan: the ops identity cannot read network
 resources, and an address from the host or from a receipt could be forged, because the backup credential of the host can create
-receipts. A forged receipt can only delay a scan. A scan that is not complete fails the run only when none was complete for 14 days.
+receipts. Forged receipts can stop this scan for as long as root on the host writes them, and Status then shows their date as the last
+scan. The scans of `ph-deploy` and `ph-selftest` read no receipt. A scan that is not complete fails the run only when no receipt of the
+last 14 days exists and the VM is older than that; when the receipts cannot be read, it does not.
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).

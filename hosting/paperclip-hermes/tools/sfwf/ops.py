@@ -1668,7 +1668,7 @@ SCAN_LIMIT = ("--host-timeout", "10m")  # for each scan; a scan that reaches it 
 
 
 def last_scan(run):
-    """When ph-ops last stored a scan of this VM without an open port, or None. The time is that of the storage service."""
+    """When ph-ops or ph-deploy last stored a scan of this VM without an open port, or None. The time is that of the storage service."""
     prefix = receipts.naming(run.target, "port-scan", run.vm["vmId"]).removesuffix(".json") + "-"
     with vault_session(run.target):
         return max(map(_listed_at, azure.blob_list(run.target, account(run.target), "backups", prefix, identity="ops")), default=None)
@@ -1683,7 +1683,7 @@ def port_scan(run):
     """
     if run.vm is None:
         return
-    address, last = run.vm["tags"].get("sf-public-ip"), None
+    address, since = run.vm["tags"].get("sf-public-ip"), None
     if run.power != "running":
         run.lines.append("port scan: did not run: the server is not on (Azure says: " + str(run.power) + ")")
         return
@@ -1692,6 +1692,7 @@ def port_scan(run):
         return
     try:
         last = last_scan(run)
+        since = last or timeguard.instant(run.vm["timeCreated"])
         if last is not None and run.now() - last < SCAN_EVERY:
             run.lines.append("port scan: not due; the last one, without an open port: " + last.date().isoformat())
             return
@@ -1716,9 +1717,9 @@ def port_scan(run):
         run.lines.append("port scan: no open port")
     except Exception:
         run.lines.append("port scan: NOT complete, so it says nothing about the ports; the next run tries again")
-        if run.now() - (last or timeguard.instant(run.vm["timeCreated"])) > SCAN_LATE:
+        if since is not None and run.now() - since > SCAN_LATE:  # None: the records could not be read
             run.failed = True
-            run.lines.append("port scan: none was complete for more than 14 days")
+            run.lines.append("port scan: there is no record of a complete scan in the last 14 days")
 
 
 def port_scan_text(target, ports):

@@ -1285,6 +1285,13 @@ class PortScanTests(Fixture, unittest.TestCase):
             with self.subTest(age=age):
                 self.scanned(age)
                 self.assertEqual(self.observe()[1], green)
+            with self.subTest(age=age, record=None):
+                self.writes.clear()
+                self.vm["timeCreated"] = (self.now - age).isoformat()
+                self.assertEqual(self.observe()[1], green)
+        with self.subTest("an old server, and the records cannot be read once"):
+            azure.blob_list.side_effect = RuntimeError
+            self.assertEqual(self.observe()[:2], (["port scan: NOT complete, so it says nothing about the ports; the next run tries again"], True))
 
     def test_a_scan_does_not_start_when_it_cannot_run_or_would_delay_a_stop(self):
         def tag():

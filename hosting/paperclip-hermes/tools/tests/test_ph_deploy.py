@@ -1070,6 +1070,25 @@ class UpgradeTests(DeployTestCase):
                 if written:
                     self.assertLess(self.at("nmap", SCAN_LISTED), writes[0])
 
+    def test_a_complete_scan_leaves_the_receipt_that_ph_ops_looks_for(self):
+        receipt = "port-scan-" + w.GUID + "-200-1.json"  # ops.last_scan: the prefix port-scan-<vmGuid>-
+        self.ok(self.run_deploy())
+        self.assertLess(self.at("nmap", SCAN_LISTED), self.at("resolve", "port-scan-open", "ops"))
+        self.assertLess(self.at("resolve", "port-scan-open", "ops"), self.at("write", receipt, "mint"))
+        self.assertEqual(self.records[receipt], {"target": w.TARGET, "vm_id": self.vm["id"], "scanned_at": self.records[receipt]["scanned_at"]})
+        with self.subTest("an open port leaves none"):
+            self.fresh()
+            self.open_ports.append(8080)
+            self.refused(self.run_deploy(), "port-scan-open")
+            self.absent("resolve", "port-scan-open", "ops")
+            self.absent("write", receipt)
+        with self.subTest("the issue stays open: no receipt, so ph-ops scans and closes it"):
+            self.fresh()
+            self.resolve_failures.add(("port-scan-open", "ops"))
+            self.ok(self.run_deploy())
+            self.absent("write", receipt)
+            self.assertIn("ph-ops scans again in its next run", self.stdout)
+
     def test_unresolved_handoff_ignores_issue_state(self):
         stale = {"sf-recovery-sha": w.OTHER, "sf-recovery-until": self.until(-1)}
         with self.subTest("upgrade to another SHA refused"):
@@ -3904,7 +3923,11 @@ class ReauthorizeTests(DeployTestCase):
         with self.subTest("stop between install-complete and the alert: the reapply tail resolves it, the record is kept"):
             self.fresh()
             self.restored_world()
-            with mock.patch.object(deploy.alerts, "resolve", side_effect=KeyboardInterrupt):
+
+            def interrupt(kind, *args):
+                if kind == "restore-pending":
+                    raise KeyboardInterrupt()
+            with mock.patch.object(deploy.alerts, "resolve", side_effect=interrupt):
                 with self.assertRaises(KeyboardInterrupt):
                     self.run_deploy()
             self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
@@ -4600,7 +4623,7 @@ class HandoffStateTests(DeployTestCase):
         self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # journal: the upgrade to OLD is complete
         self.ok(self.run_deploy())
         self.assertIn("mode: reapply", self.stdout)
-        self.assertEqual(self.resolved(), [("expires", "ops")])
+        self.assertEqual(self.resolved(), [("port-scan-open", "ops"), ("expires", "ops")])
 
     def test_rollback_guards_before_and_after_the_write(self):
         with self.subTest("unhealthy after sfctl rollback"):

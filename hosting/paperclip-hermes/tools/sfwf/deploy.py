@@ -1185,7 +1185,7 @@ def port_scan(ip, *options):
 
 
 def scan_host(job, vm):
-    """The port scan. The scanned address then goes to a tag, best effort, because ph-ops repeats the scan (ops.port_scan)."""
+    """The port scan. ph-ops repeats it (ops.port_scan), so the address then goes to a tag and the date to a receipt, best effort."""
     address = public_ip(job.target, vm)
     job.line(port_scan(address))
     if vm["tags"].get("sf-public-ip") != address:
@@ -1193,6 +1193,13 @@ def scan_host(job, vm):
             azure.set_public_ip(job.target, address)
         except Exception:
             job.line("port scan: the tag sf-public-ip was not written, so ph-ops cannot repeat the scan; the next ph-deploy run tries again")
+    try:
+        # First the issue that ph-ops opened: with the receipt, its next scan is 7 days away.
+        alerts.resolve("port-scan-open", job.target, "ops")
+        write_record(job.target, "port-scan", vm["vmId"] + "-" + "-".join(job.stamp()),
+                     dict(target=job.target, vm_id=vm["id"], scanned_at=now().isoformat()), create_only=True)
+    except Exception:
+        job.line("port scan: its date was not stored, so ph-ops scans again in its next run")
 
 
 def tag_readback(target, expected):
