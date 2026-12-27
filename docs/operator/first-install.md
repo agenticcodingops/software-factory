@@ -4,6 +4,14 @@ This guide takes you from an empty Azure subscription to one healthy host that h
 tailnet, and to your first sign-in in Paperclip and Hermes. Follow the steps in order. Each step does
 one thing, says what you should see and says what to do if you see something else.
 
+**You need an organization on GitHub Enterprise.** Your configuration goes into a private repository, and each
+deployment waits there for an approval. In a private repository, GitHub offers
+[required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
+only with Enterprise. The bootstrap stops with a Free, Pro or Team plan.
+
+**One Azure subscription is enough.** Two are recommended: then the backups and keys do not share a spending limit with the
+server. [A8](#a8-create-the-vault-and-identities-trust) says what is different with one.
+
 The guide has these parts:
 
 - This page: prerequisites and the bootstrap.
