@@ -422,7 +422,7 @@ class Mutmut(Adapter):
         if "unreadable" in answer:
             context.execute.show(name, text)
             return {}, f"the record of the lines that the tests run cannot be read ({answer['unreadable']})"
-        return {path: python_lines.run(sources[path].decode("utf-8"), set(rows["ran"]), set(rows["traced"]))
+        return {path: python_lines.run(sources[path].decode("utf-8"), *(set(rows[name]) for name in ("ran", "traced", "dropped")))
                 for path, rows in answer.items()}, None
 
     def _ask(self, context, name, **request):

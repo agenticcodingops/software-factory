@@ -341,7 +341,7 @@ class GapTests(GateTestCase):
     SHOP = "\n\nclass Shop:\n    def open(self):\n        return 1\n\n    def close(self):\n        return 2\n"
 
     def judge(self, after, tier="T2", before=None, config="", mutable=(6, 12), touched=range(1, 99), skipped=(),
-              ran=range(1, 99), status=0, gone=None, removed=()):
+              ran=range(1, 99), status=0, gone=None, removed=(), dropped=()):
         """Change price.py. The recording of the tool knows the mutants of discount() only. The tests ran the lines of ran."""
         self.repo = self.folder / f"repo{len(list(self.folder.glob('repo*')))}"
         listed = {path: {**answer, "mutable": list(mutable), "touched": list(touched), "skipped": list(skipped), "gone": gone or {},
@@ -350,7 +350,8 @@ class GapTests(GateTestCase):
         commits = self.change({"src/shop/price.py": after}, before={
             "src/shop/price.py": before or BASE["src/shop/price.py"], "ci/diff-mutation.toml": BASE["ci/diff-mutation.toml"] + config,
             **({"risk-map.json": self.T3} if tier == "T3" else {})})
-        record = {"unreadable": "planted"} if ran is None else {"src/shop/price.py": {"ran": list(ran), "traced": list(range(1, 99))}}
+        record = {"unreadable": "planted"} if ran is None else {"src/shop/price.py": {
+            "ran": list(ran), "traced": list(range(1, 99)), "dropped": list(dropped)}}
         return self.gate(commits, replay=Replay({
             **RECORDED["strong"], "mutant list": listed, "record of lines": record,
             "runs": {**RECORDED["strong"]["runs"], "tests for the record of lines": [status]}}))
@@ -411,6 +412,10 @@ class GapTests(GateTestCase):
         result = self.judge(CHANGED, "T3", touched=(), ran=(6, 7))
         self.assertEqual(self.rows(result), [("line 8 of function discount, which no test runs", True),
                                              ("line 7 of function discount, which the tests run", False)])
+
+    def test_a_line_with_code_that_python_drops_counts_as_not_run(self):
+        result = self.judge(CHANGED, "T3", touched=(8,), ran=(6, 7), dropped=(7,))
+        self.assertEqual((result["verdict"], self.rows(result)), ("fail", [("line 7 of function discount, which no test runs", True)]))
 
     def test_a_record_that_cannot_be_read_counts_as_not_run(self):
         for options, why in (({"ran": None}, "the record of the lines that the tests run cannot be read (planted)"),

@@ -5,8 +5,9 @@
                                    before the change: what it skipped there too is left out, and a skipped call that
                                    went from a function is named
   {"apply": {PATH: [NAME, ...]}}   the whole file with one mutant in it, for each name
-  {"record": FILE, "paths": [PATH, ...]}   what the coverage data in FILE says about these files: the lines that ran, and all
-                                   lines that Python can report. Or why it cannot be read
+  {"record": FILE, "paths": [PATH, ...]}   what the coverage data in FILE says about these files: the lines that ran, all
+                                   lines that Python can report, and those with code that Python leaves out. Or why it
+                                   cannot be read
 
 mutmut has no command for the first: "mutmut run" always starts the tests. The second is what "mutmut apply" does, for
 many mutants at once. Check the imported functions when the version in ci/requirements-mutation.txt changes.
@@ -240,8 +241,45 @@ def applied(path, names):
 
 def traced(code):
     """Return the lines of a code object, and of those in it, that Python can report."""
+    # From 3.14, Python keeps the type hints in code that runs only when something asks for them.
     return {line for _, _, line in code.co_lines() if line}.union(
-        *(traced(part) for part in code.co_consts if isinstance(part, type(code))))
+        *(traced(part) for part in code.co_consts if isinstance(part, type(code)) and part.co_name != "__annotate__"))
+
+
+def dropped(text):
+    """Return the lines with code that the compiler leaves out, such as b in "a if True else b". No test can run it.
+
+    The compiler itself decides: every expression gets a line number of its own, and the result has the numbers of those
+    that are left. A name or an attribute always has one. A plain value does not, because Python may join it with others.
+    """
+    tree = ast.parse(text)
+    parent, idle = {}, set()
+    for node in ast.walk(tree):
+        parent.update((child, node) for child in ast.iter_child_nodes(node))
+        # Python does not run a type hint, a name that only gets one ("a: int"), and the name of a type alias.
+        hints = [getattr(node, name, None) for name in ("annotation", "returns", "name")]
+        if isinstance(node, ast.AnnAssign) and not node.value:
+            hints.append(node.target)
+        idle.update(part for hint in hints if isinstance(hint, ast.expr) for part in ast.walk(hint))
+    places = {}
+    for number, node in enumerate(filter(lambda node: isinstance(node, ast.expr), parent), text.count(b"\n") + 2):
+        places[node] = range(node.lineno, node.end_lineno + 1)
+        node.lineno = node.end_lineno = number
+        node.col_offset = node.end_col_offset = 0
+    left = traced(compile(tree, "dropped", "exec", dont_inherit=True))
+
+    def is_gone(node):
+        return not any(part in places and part.lineno in left for part in ast.walk(node))
+
+    result = set()
+    for node in places:
+        if (isinstance(node, (ast.Name, ast.Attribute)) and node not in idle and getattr(node, "id", "") != "__debug__"
+                and node.lineno not in left):
+            # The rest of the branch went too, such as the "key=" of a call on a line of its own.
+            while not isinstance(node, ast.stmt) and is_gone(node):
+                result.update(places.get(node, ()))
+                node = parent[node]
+    return result
 
 
 def recorded(file, paths):
@@ -251,8 +289,10 @@ def recorded(file, paths):
         if not data.measured_files():
             return {"unreadable": "it is missing or empty"}
         # A file that no test imports has no lines.
+        texts = {path: Path(path).read_bytes() for path in paths}
         return {path: {"ran": sorted(data.lines(str(Path(path).resolve())) or ()),
-                       "traced": sorted(traced(compile(Path(path).read_bytes(), path, "exec", dont_inherit=True)))} for path in paths}
+                       "traced": sorted(traced(compile(text, path, "exec", dont_inherit=True))),
+                       "dropped": sorted(dropped(text))} for path, text in texts.items()}
     except (CoverageException, OSError) as error:
         return {"unreadable": f"{type(error).__name__}"}
 

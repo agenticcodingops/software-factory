@@ -39,7 +39,7 @@ def main(tool_env, data, *paths):
     answer = adapter._ask(context, "record of lines", record=str(Path(data).resolve()), paths=list(paths))
     if "unreadable" in answer:
         raise SystemExit(f"{data}: {answer['unreadable']}")
-    ran = {path: python_lines.run((ROOT / path).read_text(encoding="utf-8"), set(rows["ran"]), set(rows["traced"]))
+    ran = {path: python_lines.run((ROOT / path).read_text(encoding="utf-8"), *(set(rows[name]) for name in ("ran", "traced", "dropped")))
            for path, rows in answer.items()}
     with patch.object(adapter, "_lines_run", return_value=(ran, None)):
         settled = adapter.settle(context, [gap for gap in gaps if gap.lines])

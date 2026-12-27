@@ -20,6 +20,25 @@ from diff_mutation.adapters import MODULE, Mutant  # noqa: E402
 KEY = "shop.price.x_discount__mutmut_2#c52a4d96"
 
 
+def load_plan():
+    """Import mutmut_plan.py without mutmut, which the unit tests do not install. What they call in it needs none of it."""
+    class Stub(ModuleType):
+        def __getattr__(self, name):
+            return type(name, (), {})
+
+    names = ("coverage", "coverage.exceptions", "libcst", "libcst.metadata", "mutmut", "mutmut.mutation", "mutmut.mutation.diff_apply",
+             "mutmut.mutation.file_mutation", "mutmut.mutation.mutators", "mutmut.mutation.pragma_handling", "mutmut.utils",
+             "mutmut.utils.format_utils")
+    spec = importlib.util.spec_from_file_location("mutmut_plan", CI / "diff_mutation/mutmut_plan.py")
+    plan = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {name: Stub(name) for name in names}):
+        spec.loader.exec_module(plan)
+    return plan
+
+
+PLAN = load_plan()
+
+
 def counts(**numbers):
     return rules.count([name for name, number in numbers.items() for _ in range(number)])
 
@@ -415,7 +434,7 @@ class ChangedLineTests(unittest.TestCase):
 class LinesThatRanTests(unittest.TestCase):
     """What a real run records about a file, and what the gate makes of it."""
 
-    def ran(self, text, call=""):
+    def ran(self, text, call="", optimize=0):
         """Run a file as an import does, then call something in it. Return the lines that count as run."""
         recorded, scope = set(), {}
 
@@ -426,17 +445,15 @@ class LinesThatRanTests(unittest.TestCase):
                 recorded.add(frame.f_lineno)
             return trace
 
-        def lines(code):
-            return {line for _, _, line in code.co_lines() if line}.union(*(lines(part) for part in code.co_consts if hasattr(part, "co_lines")))
-
-        code, before = compile(text, "planted.py", "exec"), sys.gettrace()
+        code, before = compile(text, "planted.py", "exec", optimize=optimize), sys.gettrace()
         sys.settrace(trace)
         try:
             exec(code, scope)
             exec(call, scope)
         finally:
             sys.settrace(before)
-        return python_lines.run(text, recorded, lines(code))
+        # The gate asks Python without -O, also when the tests run with it.
+        return python_lines.run(text, recorded, PLAN.traced(compile(text, "planted.py", "exec")), PLAN.dropped(text.encode()))
 
     def test_a_line_runs_only_when_a_test_gets_there(self):
         text = "def f(a):\n    if a:\n        return 1\n    return 2\n"
@@ -468,6 +485,48 @@ class LinesThatRanTests(unittest.TestCase):
 
     def test_code_that_python_drops_did_not_run(self):
         self.assertNotIn(3, self.ran("def f():\n    if False:\n        raise PermissionError\n    return 1\n", "f()"))
+        self.assertNotIn(3, self.ran("def f(a):\n    while 0:\n        a.b\n    return 1\n", "f(1)"))
+        self.assertNotIn(3, self.ran("def f(a):\n    if __debug__:\n        a.real\n    return 1\n", "f(1)", optimize=1))
+        self.assertEqual(self.ran("def f(a):\n    assert (\n        a.b\n    )\n    return 1\n", "f(1)", optimize=1) & {2, 3}, set())
+
+    USER = "class user:\n    ok = True\n"
+
+    def lines_of(self, expression, statement="x = ({})"):
+        """Return the text of the lines of an expression that count as run, in a statement that runs."""
+        text = self.USER + statement.format(expression) + "\n"
+        source = text.split("\n")
+        return [source[line - 1].strip(" ()") for line in sorted(self.ran(text)) if line > 2]
+
+    def test_a_branch_that_python_drops_did_not_run(self):
+        for expression in ("\n user.gone\n if False else\n True\n", "\n user.ok\n if 1 else\n user.gone\n", "\n user.gone\n if not __debug__ else\n user.ok\n",
+                           "\n False and\n user.gone\n", "\n True or\n user.gone\n", "\n user.ok and 0 and\n user.gone\n", '\n "" and\n user.gone\n',
+                           "\n (user.ok if user.ok else\n user.gone\n if None else\n 1)\n", "\n user.ok if True else (1 or\n user.gone)\n",
+                           "\n user\n .gone\n if False else\n 1\n", "\n user.no(\n gone=\n 1)\n if False else\n 1\n",
+                           "\n dict(\n a=user.ok\n if True else\n user.gone)\n", "\n (lambda: (\n user.gone\n if False else\n 1))()\n",
+                           "\n [1 for a in [1] if True or\n user.gone]\n"):
+            with self.subTest(expression=expression):
+                self.assertIn("gone", expression)
+                self.assertFalse([line for line in self.lines_of(expression) if "gone" in line])
+        for statement in ("if ({}): pass", "while ({}): break", "assert ({})", "repr({})", "match 1:\n case a if ({}): pass"):
+            with self.subTest(statement=statement):
+                self.assertFalse([line for line in self.lines_of("\n True or\n user.gone\n", statement) if "gone" in line])
+
+    def test_a_dropped_branch_on_the_line_of_other_code_is_not_proven(self):
+        for expression in ("user.gone if False else True", "True or user.gone", "\n user.ok,\n False and user.gone\n"):
+            with self.subTest(expression=expression):
+                self.assertFalse([line for line in self.lines_of(expression) if "gone" in line])
+        self.assertIn("user.ok,", self.lines_of("\n user.ok,\n False and user.gone\n"))
+
+    def test_the_layout_of_code_that_ran_does_not_matter(self):
+        for expression in ("\n dict(\n end\n =\n ''\n)\n", "\n dict(\n key=\n user.ok\n,\n)\n", "\n 'one'\n 'two'\n", "\n 1,\n 2,\n None,\n",
+                           "\n user\n .ok\n", "\n not\n user.ok\n", "\n user.ok\n is\n not\n None\n", "\n user.ok\n and\n 1\n", "\n -\n 1\n +\n 2\n",
+                           "\n user.ok\n if __debug__ else\n 1\n", "\n [\n a\n for\n a\n in (\n 1,\n 2\n )\n if\n a\n ]\n", "\n (lambda a,\n b=1: 1\n)(0)\n",
+                           "\n f'''{user.ok}\n two {user.ok}'''\n", "\n 'abc'\n [\n 1\n :\n 2\n ]\n"):
+            with self.subTest(expression=expression):
+                self.assertEqual(self.lines_of(expression), [line.strip(" ()") for line in f"x = ({expression})".split("\n")])
+        for text in ("def f(a: int,\n      b: 'c' = None) -> int:\n    d: e\n    f: g = a\n    return f\n", "def f(a):\n    b = [\n        a]; c: int\n    return b\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.ran(text, "f(1)"), {line for line, code in enumerate(text.split("\n"), 1) if code.strip() not in ("", "d: e")})
 
 
 class MutmutTests(unittest.TestCase):
@@ -506,21 +565,6 @@ class MutmutTests(unittest.TestCase):
 class RemovedCallTests(unittest.TestCase):
     """Which isinstance() and len() calls went, from what mutmut skips before and after a change."""
 
-    @classmethod
-    def setUpClass(cls):
-        # The unit tests do not install mutmut, and fresh() needs none of it: watched() asks mutmut.
-        class Stub(ModuleType):
-            def __getattr__(self, name):
-                return type(name, (), {})
-
-        names = ("coverage", "coverage.exceptions", "libcst", "libcst.metadata", "mutmut", "mutmut.mutation", "mutmut.mutation.diff_apply",
-                 "mutmut.mutation.file_mutation", "mutmut.mutation.mutators", "mutmut.mutation.pragma_handling", "mutmut.utils",
-                 "mutmut.utils.format_utils")
-        spec = importlib.util.spec_from_file_location("mutmut_plan", CI / "diff_mutation/mutmut_plan.py")
-        cls.plan = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {name: Stub(name) for name in names}):
-            spec.loader.exec_module(cls.plan)
-
     def removed(self, before, after, names=("f", "f.g")):
         """Each part is the code of a call and the function around it, or the name of a function that mutmut skips.
 
@@ -531,8 +575,8 @@ class RemovedCallTests(unittest.TestCase):
                      "in": place, "content": code or "def", "call": None if code in ("", "default") else "same" if code.isupper() else code}
                     for line, (code, place) in enumerate((part if isinstance(part, tuple) else (part, "f") for part in row), 1)]
 
-        with patch.object(self.plan, "watched", side_effect=[([], parts(before), ["f", "f.g", "h"]), ([], parts(after), names)]):
-            return [(row["name"], row["before"], row["after"]) for row in self.plan.fresh("a.py", "", "")["removed"]]
+        with patch.object(PLAN, "watched", side_effect=[([], parts(before), ["f", "f.g", "h"]), ([], parts(after), names)]):
+            return [(row["name"], row["before"], row["after"]) for row in PLAN.fresh("a.py", "", "")["removed"]]
 
     def test_a_call_that_went_is_named_with_the_calls_before_and_after(self):
         for before, after in (("A", ""), ("AB", "A"), ("AB", "B"), ("AA", "A"), ("AB", "C"), ("ABC", "DB"), ("ABC", "CA"), (["A"], ["default"]),

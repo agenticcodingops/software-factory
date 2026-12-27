@@ -121,10 +121,11 @@ def changed(before, after):
     return result
 
 
-def run(text, recorded, traced):
+def run(text, recorded, traced, dropped):
     """Return the lines of a file that surely ran.
 
-    recorded holds the lines that ran, and traced all lines that Python can report. In doubt, a line did not run.
+    recorded holds the lines that ran, traced all lines that Python can report, and dropped those with code that Python
+    leaves out. In doubt, a line did not run.
     """
     tree, result = ast.parse(text), set()
     for statement in statements(text, tree):
@@ -145,4 +146,4 @@ def run(text, recorded, traced):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (joined or recorded.isdisjoint(range(first.lineno, last + 1))):
             # An import runs the first lines of a function, with its defaults. Only a call runs the function.
             result.difference_update(range(node.lineno, first.lineno))
-    return result
+    return result - dropped
