@@ -191,7 +191,7 @@ there, but in the Paperclip container.
 | Hermes or the sandbox reaches Paperclip through Caddy (E) | Caddy listens only on a network that they do not have | (container) [test_containers.py][e2e]: `test_caddy_sites_reject_hermes_and_sandbox_sni_host_requests` |
 | Another container pretends to be Caddy, the way from Paperclip to Hermes (S) | TLS with a private CA | (container) [test_containers.py][e2e]: `test_caddy_tls_probe_supports_private_ca_and_rejects_untrusted_ca`. It tests the health check, not the connection from Paperclip |
 | A changed setting takes Hermes out of the sandbox, or sends its key to another provider (T, I) | A fixed baseline is checked at each start | [test_runtime_scripts.py][runtime]: `test_policy_weakening_sandbox_or_provider_is_rejected` |
-| Sandbox code uses the API or the dashboard of Hermes (E) | Hermes asks for a key or a sign-in. The way to it is open, and this is accepted | **Open**: CI starts Hermes only as an idle container, [issue 276][i276] |
+| Sandbox code uses the API or the dashboard of Hermes (E) | Hermes asks for a key or a sign-in. The way to it is open, and this is accepted. Without a key it tells its version and status, by design | (container) [test_containers.py][e2e]: `test_caddy_sites_reject_hermes_and_sandbox_sni_host_requests`, from the sandbox to the real Hermes with fake keys |
 | An agent sends its token, its key or the data to a stranger (I) | None. Outbound traffic is open; only what a container holds is limited, see 11 | **Open**: accepted for the pilot, so there is nothing to test |
 | One application takes all memory of the server (D) | Memory limits for each application | (container) [test_containers.py][e2e]: `test_memory_limit_stops_a_process_of_the_same_application_only`. **Live: open**, [issue 213][i213] |
 
@@ -280,7 +280,6 @@ there, but in the Paperclip container.
 [i125]: https://github.com/agenticcodingops/software-factory/issues/125
 [i274]: https://github.com/agenticcodingops/software-factory/issues/274
 [i275]: https://github.com/agenticcodingops/software-factory/issues/275
-[i276]: https://github.com/agenticcodingops/software-factory/issues/276
 [i277]: https://github.com/agenticcodingops/software-factory/issues/277
 [i278]: https://github.com/agenticcodingops/software-factory/issues/278
 [i279]: https://github.com/agenticcodingops/software-factory/issues/279

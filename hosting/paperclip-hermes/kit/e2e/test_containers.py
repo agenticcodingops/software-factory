@@ -62,15 +62,71 @@ def test_caddy_tls_probe_supports_private_ca_and_rejects_untrusted_ca(installati
         compose(*probe)
 
 
+# Runs in the sandbox and prints the status of each answer. With the right key it sends only an empty task, so there is no model call.
+HERMES_PROBE = '''
+import http.client, json, sys
+key, password = sys.argv[1:]
+UPGRADE = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "A" * 22 + "=="}
+
+def ask(port, path, headers, body=None):
+    connection = http.client.HTTPConnection("hermes", port, timeout=10)
+    connection.request("GET" if body is None else "POST", path, body, {"Content-Type": "application/json", **headers})
+    response = connection.getresponse()
+    text = "" if response.status == 101 else response.read().decode()
+    return response.status, [line.split(";")[0] for line in response.headers.get_all("Set-Cookie") or []], text
+
+found = {}
+for case, word in (("no key", None), ("wrong key", "0" * 64), ("right key", key)):
+    headers = {"Authorization": "Bearer " + word} if word else {}
+    found[case] = {path: ask(8642, path, headers)[0] for path in ("/health", "/health/detailed", "/v1/models", "/api/sessions")}
+    found[case].update({path: ask(8642, path, headers, "{}")[0] for path in ("/v1/chat/completions", "/v1/runs")})
+for case, word in (("no sign-in", None), ("wrong password", "0" * 64), ("right password", password)):
+    found[case], cookies = {}, []
+    if word:
+        login = json.dumps({"provider": "basic", "username": "operator", "password": word})
+        found[case]["login"], cookies, _ = ask(9119, "/auth/password-login", {}, login)
+    session = {"Cookie": "; ".join(cookies)}
+    found[case].update({path: ask(9119, path, session)[0] for path in ("/api/health", "/", "/api/sessions", "/api/config")})
+    status, _, text = ask(9119, "/api/auth/ws-ticket", session, "{}")
+    ticket = json.loads(text)["ticket"] if status == 200 else "0"
+    found[case]["/api/ws"] = ask(9119, "/api/ws?ticket=" + ticket, {**session, **UPGRADE})[0]
+print(json.dumps(found))
+'''
+
+
+def check_hermes_asks_for_a_key_or_a_sign_in(clients):
+    # Issue 276: the sandbox reaches both ports of Hermes without Caddy, so the key and the sign-in are the only barrier.
+    key, password = ((clients.kit / '.secrets' / name).read_text().strip()
+                     for name in ('hermes-gateway-key', 'hermes-dashboard-basic-auth-password'))
+    found = json.loads(clients('exec', '-T', '--user', '10000:10000', 'sandbox', '/opt/hermes/.venv/bin/python', '-c',
+                               HERMES_PROBE, key, password))
+    # Hermes answers a few paths to everybody by design: /health of the API, and the paths in
+    # hermes_cli/dashboard_auth/public_paths.py of its source, for example /api/health.
+    no_key = {'/health': 200, '/health/detailed': 401, '/v1/models': 401, '/api/sessions': 401,
+              '/v1/chat/completions': 401, '/v1/runs': 401}
+    # The page redirects to the sign-in. /api/ws is the connection that controls the agent: 403 is a refusal, 101 opens it.
+    no_session = {'/api/health': 200, '/': 302, '/api/sessions': 401, '/api/config': 401, '/api/ws': 403}
+    assert found == {
+        'no key': no_key,
+        'wrong key': no_key,
+        # 400: the key is accepted, but the task is empty.
+        'right key': {**dict.fromkeys(no_key, 200), '/v1/chat/completions': 400, '/v1/runs': 400},
+        'no sign-in': no_session,
+        'wrong password': {'login': 401, **no_session},
+        'right password': {'login': 200, **dict.fromkeys(no_session, 200), '/api/ws': 101},
+    }
+
+
 def test_caddy_sites_reject_hermes_and_sandbox_sni_host_requests(installation):
     root,old,candidate,previous,candidate_sha,c,compose=installation
     # Build the real Hermes/sandbox images and retain their production networks,
-    # users and mounts. Idle entrypoints keep this network test off provider APIs.
+    # users and mounts. The sandbox is idle. Hermes runs with fake keys, and it
+    # finds only the names of containers, so it cannot call a provider API.
     override = root / 'containment.yaml'
     override.write_text(yaml.safe_dump({'services': {
-        service: {'init': True, 'entrypoint': ['/bin/sleep', 'infinity'], 'command': [],
-                  'healthcheck': {'test': ['CMD', '/bin/true'], 'interval': '1s'}}
-        for service in ('hermes', 'sandbox')
+        'hermes': {'dns': ['127.0.0.1']},
+        'sandbox': {'init': True, 'entrypoint': ['/bin/sleep', 'infinity'], 'command': [],
+                    'healthcheck': {'test': ['CMD', '/bin/true'], 'interval': '1s'}},
     }}))
     c.atomic_secret(old / '.secrets/openai-api-key', secrets.token_hex(32).encode())
     clients = c.r.Compose(old, compose.name)
@@ -117,6 +173,7 @@ else:
                                      '/opt/hermes/.venv/bin/python', '-c', attack,
                                      network['IPAddress'], sni, host).strip()
                     assert result == 'blocked', (service, network['IPAddress'], sni, host, result)
+    check_hermes_asks_for_a_key_or_a_sign_in(clients)
 
 
 def test_upgrade_rollback(installation):
