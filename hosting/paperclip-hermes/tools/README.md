@@ -1526,12 +1526,13 @@ red-green:
 | `risk-map` | Path of the [risk map](../../../risk-map/README.md). It is read from the merge base, never from the change |
 | `adapters` | JSON list. Each entry has `adapter` (`unittest`, `pytest` or `bats`) and `globs`. The first entry that matches a file wins. Optional: `args` (a list, for pytest and Bats) and `root` (`true` runs the tests with `sudo`). Default: unittest for `**/tests/test_*.py` and Bats for `**/*.bats` |
 | `timeout-minutes` | Limit for the tests of each side. Default 15, at most 45 |
+| `fail-on-not-judged` | `true` fails the job when a changed test file has no runner, or when no test was selected: see [strict mode](#strict-mode). Default `false` |
 | `setup` | Bash commands that install what the tests need. They run in a checkout of the head, on both sides. They must not install the calling project itself: see [the limits](#what-it-does-not-protect-against). Files that they create inside that checkout are not visible to the tests, which run in a clean worktree |
 | `python-version`, `node-version`, `terraform-version-file` | Tools for the tests. Node.js and Terraform are installed only when you set them |
 
 | Output | Content |
 | --- | --- |
-| `result` | `pass`, `fail`, `unproven` or `not-applicable`. Empty when the judge could not run: treat that as a failure |
+| `result` | `pass`, `fail`, `unproven`, `not-judged` or `not-applicable`. Empty when the judge could not run: treat that as a failure. `not-judged` is no proof |
 | `test_ids` | The tests that were red on the base, one on each line |
 | `summary_json` | The path of the JSON result in the artifact `red-green`, which GitHub keeps for 14 days |
 
@@ -1540,11 +1541,56 @@ red-green:
 | Result | When |
 | --- | --- |
 | `pass` | At least one selected test is red on the base, all pass on the head except those that are skipped on both sides, and nothing is unproven. For a [refactor](#one-test): every selected test passes on both sides |
-| `fail` | No test failed on the base; or a test failed on the head, or was skipped only there; or a test of a refactor failed on the base; or a T2 or T3 change has no new or changed test |
-| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; an attempt failed and a rerun of the same test did not; the runner has no result for a test, for example with `--setup-only`; a test of a refactor was skipped on the base; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; two Bats tests have the same name; a test has a result on one side only; the tool cannot read a result; or no adapter supports a changed test file |
+| `fail` | No test failed on the base; or a test failed on the head, or was skipped only there; or a test of a refactor failed on the base |
+| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; an attempt failed and a rerun of the same test did not; the runner has no result for a test, for example with `--setup-only`; a test of a refactor was skipped on the base; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; two Bats tests have the same name; a test has a result on one side only; the tool cannot read a result; or the caller's `adapters` give a changed test file to a runner that the tool does not know |
+| `not-judged` | No test was selected: the change adds or edits no test file, only deletes tests, or changes only test files that no adapter matches. The job is green, because it found nothing about a test. It is no proof. With `fail-on-not-judged: true`, the result is `unproven` instead |
 | `not-applicable` | The change is T0 or T1; or the risk map of the base excludes `red-green` for its paths; or the event is not `pull_request` |
 
-The job succeeds only for `pass` and `not-applicable`.
+The job succeeds only for `pass`, `not-judged` and `not-applicable`. When tests were selected and none of them ran, the result is
+`unproven`, and the job is red.
+
+#### Strict mode
+
+By default, the job is green when something was not judged. A required check cannot refuse that, because it sees whether the job
+passed, not its outputs. So a caller that requires the job sets the input `fail-on-not-judged: true`. Two kinds of change are then
+`unproven`, and the job is red:
+
+- **No test was selected.** By default this is `not-judged`.
+- **A changed test file has no runner,** also when other tests of the change are good. By default the good tests make it `pass`.
+
+A `fail` stays `fail`, and `not-applicable` stays green. Files that the base risk map excludes from `red-green` do not count, so add
+those exclusions before you turn strict mode on. Strict mode knows a test file only by its name. It does not fail for a file in the
+list of other files in a test folder. It also does not fail for a deleted, moved or renamed test when another test of the change is a
+proof: the summary names the old path, and a [test-count floor](../../../docs/test-count-guard.md) notices a lost test.
+
+#### Change for existing callers
+
+Since issue 263, some results that were red are green by default. A caller that moves to a newer commit of `sf-red-green.yml` gets this:
+
+| Change | Before | Now, by default | With `fail-on-not-judged: true` |
+| --- | --- | --- | --- |
+| It adds or edits no test, or only deletes tests | `fail`, red | `not-judged`, green | `unproven`, red |
+| All its test files have no runner | `unproven`, red | `not-judged`, green | `unproven`, red |
+| It has a good test, and a test file without a runner | `unproven`, red | `pass`, green. The summary lists the file | `unproven`, red |
+
+Tests that change the umask, the user or the folder of the report also made the job red. Now the job reads the report, and the
+result is what the tests show. `unproven` stays red when a selected test did not run or could not start.
+
+If the job is required, or if something reads its result, set `fail-on-not-judged: true` in the same change that moves the commit.
+
+#### What to do about a result
+
+| Result | What the author does |
+| --- | --- |
+| `pass` | Nothing. Look at "Not judged" in the summary, if it is there: these test files need other evidence |
+| `fail`: no test failed on the base | Make a test check what the change does, so that it fails without the change. If the change only adds tests for code that is already there, no test can fail on the base. Say so in the pull request |
+| `fail`: tests did not pass on the head | Fix the code or the test. A test must not be skipped only on the head |
+| `unproven`: tests share one reason outside the test body | The summary has one line with the reason, the place and the number of tests. Let the shared `setUp`, fixture or import work on the base: import or patch the new name inside the tests that need it, or patch it with `create=True` (`raising=False` for `monkeypatch`). Then each test shows on its own what it proves |
+| `unproven`: a report is empty or cannot be read | The message names the file, its mode and its owner. Look in the log of that side for what ended the run, such as `os._exit` |
+| `unproven`: another reason | Fix what the reason names. For an unknown runner, correct `adapters` in the calling workflow |
+| `unproven`: `fail-on-not-judged` is on | The same as for `not-judged`, but the job stays red until a test that it can run is there, or the risk map of the base excludes the file |
+| `not-judged` | Add a test that this job can run. When that is not possible, name the other evidence in the pull request, such as the job that runs a container test. The reviewer decides. [ADR 0002](../../../docs/adr/0002-change-risk-tiers.md#decision-3-evidence-items) still asks a T2 or T3 change for a test |
+| `not-applicable` | Nothing |
 
 #### One test
 
@@ -1572,9 +1618,14 @@ one "proof", and `fail` when there is none. The details:
 
 - **The tool selects files, not single tests.** All tests of a changed file run. Those that pass on both sides are listed as
   "not discriminating", which is allowed. Changed helpers and fixtures under a `test` or `tests` folder also go to the base.
-  The summary and `support_files` in the JSON result list them.
-- **Test files of other languages are unproven.** The tool knows the usual names, such as `FooTest.java`, `FooTests.cs` and
-  `foo_test.rs`. It cannot know every name, so look at the list of copied files too.
+  The summary and `support_files` in the JSON result always list them, also when no test was selected.
+- **A test that is deleted, moved or renamed is named.** The summary and `deleted_tests` in the JSON result list each deleted path
+  that an adapter matches or that has a usual test name. A renamed test can get a name that the tool does not know as a test. Then
+  it no longer runs, and this list is the trace of it.
+- **A test file that no adapter matches is not judged.** It can be in another language, or need containers. The summary names it
+  and says why, and `not_judged` in the JSON result lists it. It makes the job red only in [strict mode](#strict-mode), and it
+  hides nothing about the tests that did run. The tool knows the usual names, such as `FooTest.java`, `FooTests.cs` and `foo_test.rs`. It cannot know
+  every name, so look at the list of copied files too.
 - **An exception in the test body is red,** for example an `AttributeError` for a function that the change adds. It is
   labelled `error`, and `counts.red_by_assertion` leaves it out. An import error, a syntax error or a timeout is unproven, and
   so is every class that inherits from one of them.
@@ -1582,6 +1633,12 @@ one "proof", and `fail` when there is none. The details:
   `patch` in `setUp`, or as a decorator, that fails on the base says nothing about the test. Patch a name that the change adds
   inside the test body instead. A decorator without `functools.wraps` hides the test function, so its errors count as the test's.
   A failed doctest has no test function, so it is unproven.
+- **Tests that share such a reason are one line,** with the exception, the place in the code, the message and the number of
+  tests. When the reason is shared by several files, the line names the first 10 of them and the number of the others. `tests` in the
+  JSON result has every file. Tests share a reason when the same class of exception comes from the same line of the change. An import error counts
+  for the whole file. The group stays `unproven`. It is not "new with the code under test": the tests did not run on the base,
+  so nobody knows what they would have said, and tests that check nothing could hide among them. ADR 0002 decides the same for
+  an import error. The grouping changes the summary and `problems`, never a verdict.
 - **With Bats,** a command that ends with status 124, 126 or 127 is unproven. So is a failed `load`, `bats_load_library`,
   `source` or `.`, and a file that the shell of the test file cannot open. The tool reads this from the line of the failed
   command and from the messages. So a line such as `source lib.sh; [ "$x" = 1 ]` is unproven whichever part fails:
@@ -1598,14 +1655,16 @@ one "proof", and `fail` when there is none. The details:
 - **A skipped test did not pass,** unless it is skipped on both sides. Then it counts for nothing: it is no proof, and the
   summary lists it. In a refactor, a test that is skipped on the base is always unproven.
 - **A path with no rule is T3.** Without a usable risk map on the base, every path is T3.
+- **The job owns the report of a run.** It creates the file and keeps it open, and the runner opens it before it loads a test. So
+  tests that change the umask or the user, or delete the folder, do not hide the report, and they get no more rights for it.
 - **Refactor.** When the pull request title starts with `refactor:` or `refactor(scope):`, and the base map has
   `refactor_allowed` for every changed path, the tests must pass on both sides. A title that GitHub changes later counts from
-  the next push. A refactor with no new or changed test fails, because nothing checks the claim.
+  the next push. A refactor with no new or changed test is `not-judged`, because nothing checks the claim.
 - **Dependency updates and comment-only edits** are not recognised. ADR 0002 lets them skip this check, but only when CI can
-  prove what they are. Until then they fail without a test.
+  prove what they are. Until then they are `not-judged` without a test.
 
 The JSON result has `schema_version` 1, `subject_sha`, `baseline_sha`, `mode`, `tier`, `result`, `reason`, `self_modified`,
-`counts`, `problems`, `notes`, `support_files`, and one entry in `tests` for each test: `test_id`, `file`, `runner_adapter`, `verdict`,
+`counts`, `problems`, `not_judged`, `deleted_tests`, `notes`, `support_files`, and one entry in `tests` for each test: `test_id`, `file`, `runner_adapter`, `verdict`,
 `baseline_outcome`, `baseline_detail`, `head_outcome`, `baseline_assertion_failed` and `fixed_assertion_passed`. Null means
 unknown, never success.
 
@@ -1615,8 +1674,9 @@ unknown, never success.
   that calls the gate. Code or settings under review then made the verdict: treat it as advice.
 - **A test that lies.** Tests run code of the change, and that code reports its own outcome. It can find out which side it runs
   on and fail there on purpose. The two sides and the judge run on three machines. So the tested code cannot write
-  the verdict, the summary or the artifact, but it can forge the result of its own side. The gate finds weak tests, not
-  hostile ones. A reviewer still has to read the tests.
+  the verdict, the summary or the artifact, but it can forge the result of its own side. The judge takes the
+  list of tests, `not-judged` and the mode from Git and the caller's settings, never from a result. So a forged result of one
+  side cannot undo what the other side shows. The gate finds weak tests, not hostile ones. A reviewer still has to read the tests.
 - **A missing file.** An exception in the test body is red, also a `FileNotFoundError` for a file that the change adds. So a
   test that only opens a new file, or loads a new script by its path, is red on the base even when it asserts nothing. The
   same is true when a test starts a new script and looks at its exit status, for example `run bash new.sh` in Bats.
@@ -1637,7 +1697,9 @@ unknown, never success.
 - **In a worker report,** link the check run `red-green / red-green` and quote its counts, such as "red 3 / selected 5". The
   summary lists every red test. Name the artifact `red-green` of the same run for the JSON file.
 - **As a required check.** It is advice until you require it. With [sf-required](../../../gates/required/README.md), add
-  `red-green` to `needs` and to `expected`, and remove its `if:`. Other events then report `not-applicable`.
+  `red-green` to `needs` and to `expected`, remove its `if:`, and set `fail-on-not-judged: true`. Other events then report
+  `not-applicable`. Without that input the job is also green for what was not judged, which ADR 0002 does not accept as proof, and
+  the required check cannot see it.
 - **In this repository** `checks` does not need the job. The operator decides that.
 
 On one machine, for a first look and not as proof:

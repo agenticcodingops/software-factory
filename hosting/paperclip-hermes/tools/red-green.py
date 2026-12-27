@@ -9,7 +9,8 @@ BASE, and again against the head. The risk map comes from BASE, so a change cann
 "head" run code of the change. The steps "plan" and "judge" only read git and the two results, and the workflow gives
 them machines of their own. README.md in this folder documents the inputs, the verdicts and the limits.
 
-Exit status of a judged run: 0 for pass and not-applicable, else 1. 2 is a usage error.
+Exit status of a judged run: 0 for pass, not-judged and not-applicable, else 1. 2 is a usage error. With
+"--fail-on-not-judged true", a change of which something was not judged is unproven.
 """
 
 import argparse
@@ -22,13 +23,16 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 import zlib
 
@@ -37,6 +41,10 @@ EVIDENCE = "red-green"
 SIDES = ("base", "head")
 RED = ("failed", "error")
 OUTCOMES = ("passed", *RED, "skipped", "unproven")
+# "not-judged" is no proof. It is green because the job found nothing about a test. Only make_plan may give it, from Git and
+# the settings of the caller, never from what a test run reports.
+GREEN = ("pass", "not-judged", "not-applicable")
+NO_RUNNER = "no adapter of the calling workflow matches this file, so this job has no runner for it"
 # The verdict for one selected test, by its outcome on the base (rows) and on the head (columns). "red" is failed or error.
 # A test without a result counts as unproven. "proof": the test shows what the mode asks for. "neutral": allowed, but
 # it shows nothing. A run passes with one proof or more, and with no "fail" and no "unproven" (see judge).
@@ -58,9 +66,10 @@ DEFAULT_ADAPTERS = '[{"adapter":"unittest","globs":["**/tests/test_*.py"]},{"ada
 MAX_MINUTES = 45  # the jobs that run the tests stop after 60
 # Linux refuses an environment variable of 128 KiB or more, and the judge gets each result in one.
 MAX_RESULT = 120_000
+MAX_PATHS = 10  # the files that one line of the summary names. The JSON result has every file in "tests"
 # The verdict comes from these files. A change of one of them is judged by its own version of the gate.
 SELF = ("hosting/paperclip-hermes/tools/red-green.py", ".github/workflows/sf-red-green.yml", "risk-map/risk_map.py")
-# Names that usually hold tests. When no adapter takes such a file, nothing is proved about it.
+# Names that usually hold tests. When no adapter takes such a file, the job lists it as not judged.
 TEST_NAME = re.compile(r"(test_[^/]*|[^/]*_test)\.(py|sh|cjs|mjs|js|ts|go|rb|rs|c|cc|cpp|exs|dart)|[^/]*_spec\.rb|(.*_)?tests?\.rs"
                        r"|(Test[A-Z0-9_][^/]*|[^/]*(Tests?|TestCase|Spec|[a-z0-9]IT))\.(java|kt|scala|groovy|cs|fs|vb|php|swift)"
                        r"|[^/]*\.(test|spec)\.[cm]?[jt]sx?|[^/]*\.Tests\.ps1|[^/]*\.tftest\.(hcl|json)|[^/]*\.bats")
@@ -77,6 +86,9 @@ NOT_LOADED = re.compile(r"^# (bats_load_safe: Could not find|Could not find libr
                         "|" + FAILED_COMMAND + r"(source|\.)\s", re.MULTILINE)
 # Bats reports a test that calls "exit 0" as failed, but no check failed.
 EXITED = re.compile(FAILED_COMMAND + r"exit\b(?!\s+[1-9])", re.MULTILINE)
+# The details of a test that was spoiled outside its body. Many tests can share the cause.
+OUTSIDE = " outside the test body"
+BATS_SETUP = "setup or teardown failed"
 # What a test process may see. No token, no secret, and no path of a GitHub command file.
 KEEP_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "CI", "LD_LIBRARY_PATH", "pythonLocation",
                     "RUNNER_OS", "RUNNER_ARCH", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY")
@@ -85,6 +97,7 @@ KEEP_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"
 # cleanups, fixtures and decorators such as patch are not the test.
 DESCRIBE = """
 import inspect, json, os, sys
+TREE = os.getcwd()
 
 def describe(function, error):
     # The error is (type, value, traceback). Return whether it comes from the test, and the names of its classes.
@@ -95,11 +108,34 @@ def describe(function, error):
     for member in getattr(error[1], "exceptions", ()):
         names += describe(None, (type(member), member, None))[1]
     return [trace is not None, names]
+
+def origin(error):
+    # Where an error outside the test comes from: the first function of the tested tree, such as setUp, and the message.
+    trace, place = error[2], ""
+    while trace and not place:
+        path = trace.tb_frame.f_code.co_filename
+        if path.startswith(TREE + os.sep):
+            place = f"{trace.tb_frame.f_code.co_name} at {os.path.relpath(path, TREE)}:{trace.tb_lineno}"
+        trace = trace.tb_next
+    try:
+        message = str(error[1]).strip().partition("\\n")[0].replace(TREE, ".")
+    except Exception:
+        message = ""
+    return [place, message[:200]]
+
+def save(report, data):
+    # The caller opened the report before any test code ran. So it does not matter what the tests did to the umask, to the
+    # user of this process or to the folder.
+    os.lseek(report, 0, os.SEEK_SET)
+    os.ftruncate(report, 0)
+    with os.fdopen(report, "w", encoding="utf-8") as stream:
+        json.dump(data, stream)
 """
 # Runs one test file in a process of its own and writes what happened. The outcome is decided in grade().
 UNITTEST_DRIVER = DESCRIBE + """
 import unittest
 report, top, start, name = sys.argv[1:]
+report = os.open(report, os.O_WRONLY)
 del sys.argv[1:]
 events, problems = {}, []
 
@@ -108,9 +144,9 @@ class Result(unittest.TextTestResult):
         function = getattr(test, getattr(test, "_testMethodName", ""), None)
         in_body, names = describe(function, error) if error else (True, [])
         if test.id() not in events and kind != "skipped":
-            problems.append(test.id() + " failed: " + "".join(names[:1]))
+            problems.append(test.id() + " failed: " + "".join(names[:1]) + "".join(", " + text for text in origin(error) if text))
         else:
-            events.setdefault(test.id(), []).append([kind, in_body, names])
+            events.setdefault(test.id(), []).append([kind, in_body, names, ["", ""] if in_body else origin(error)])
 
     def startTest(self, test):
         super().startTest(test)
@@ -151,8 +187,7 @@ if loader.errors:
     problems += ["import failed: " + error.strip().splitlines()[-1] for error in loader.errors]
 else:
     unittest.TextTestRunner(resultclass=Result, verbosity=2).run(suite)
-with open(report, "w", encoding="utf-8") as stream:
-    json.dump({"events": events, "problems": problems}, stream)
+save(report, {"events": events, "problems": problems})
 """
 # "python -m pytest", but it also finds the plugin. A worker of pytest-xdist gets this sys.path, and loads the plugin too.
 PYTEST_DRIVER = """
@@ -165,7 +200,13 @@ raise SystemExit(pytest.main())
 # A JUnit report has only the text of an exception. It does not say where it comes from, or what its parent classes are.
 PYTEST_PLUGIN = DESCRIBE + """
 import pytest
-tests, finished, again = {}, set(), set()
+tests, finished, again, problems = {}, set(), set(), []
+target = os.open(os.path.join(os.path.dirname(__file__), "report"), os.O_WRONLY)
+
+def pytest_collectreport(report):
+    if report.failed:
+        # The last line has the exception, after an "E" of pytest.
+        problems.append("import failed: " + str(report.longrepr).strip().split("\\n")[-1].removeprefix("E ").strip())
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
@@ -177,7 +218,7 @@ def pytest_runtest_makereport(item, call):
             names = ["TimeoutError"]  # from pytest-timeout
         elif issubclass(error.type, (AssertionError, pytest.fail.Exception)) and not issubclass(error.type, pytest.xfail.Exception):
             kind = "failed"
-        report.red_green = [kind, in_body, names]
+        report.red_green = [kind, in_body, names, ["", ""] if in_body else origin((error.type, error.value, error.tb))]
 
 def pytest_runtest_logreport(report):
     events, text = tests.setdefault(report.nodeid, []), str(report.longrepr)
@@ -205,8 +246,7 @@ def pytest_runtest_logreport(report):
 def pytest_sessionfinish(session):
     # A worker of pytest-xdist sends its reports to the main process.
     if not hasattr(session.config, "workerinput"):
-        with open(os.path.join(os.path.dirname(__file__), "report"), "w", encoding="utf-8") as stream:
-            json.dump({"events": tests, "missing": session.testscollected - len(finished)}, stream)
+        save(target, {"events": tests, "missing": session.testscollected - len(finished), "problems": problems})
 """
 
 
@@ -214,10 +254,21 @@ class Problem(Exception):
     """Why a run, or a file of it, proves nothing."""
 
 
+class Report(NamedTuple):
+    """What a runner wrote, and the name, mode and owner of the file, for a message about it."""
+
+    text: str
+    state: str
+
+
 def shown(text, limit=300):
     """Keep text from the tested code on one line, so that it cannot imitate a line of the report."""
     text = text if text.isprintable() else ascii(text)
     return text if len(text) <= limit else text[:limit] + "..."
+
+
+def plural(count, noun):
+    return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def load_risk_map():
@@ -278,7 +329,8 @@ def is_support(path):
 def make_plan(options):
     """Decide everything that does not need a test run. The judge does it again, and does not trust the runners."""
     plan = {"base": None, "head": None, "tier": None, "mode": None, "result": None, "reason": None, "self_modified": False,
-            "files": [], "support": [], "unknown": [], "notes": []}
+            "files": [], "support": [], "unknown": [], "not_judged": [], "deleted_tests": [], "notes": [],
+            "strict": options.fail_on_not_judged == "true"}
     if options.event != "pull_request":
         if options.event == "pull_request_target":
             raise Problem("pull_request_target gives the code of a change more rights than it may have: use pull_request")
@@ -289,6 +341,8 @@ def make_plan(options):
             raise Problem(f"{name} must be a commit SHA of 40 hexadecimal digits")
     if not (math.isfinite(options.timeout) and 0 < options.timeout <= MAX_MINUTES):
         raise Problem(f"the timeout must be more than 0 and at most {MAX_MINUTES} minutes")
+    if options.fail_on_not_judged not in ("true", "false"):
+        raise Problem("fail-on-not-judged must be true or false")
     adapters = read_adapters(options.adapters)
     repository = options.repo
     head = plan["head"] = git(repository, "rev-parse", "--verify", options.head_sha + "^{commit}").strip()
@@ -334,13 +388,32 @@ def make_plan(options):
         adapter = next((item for item in adapters if risk_map.matches_any(item["globs"], path)), None)
         if adapter and adapter["adapter"] in RUNNERS:
             plan["files"].append({**adapter, "path": path})
-        elif adapter or TEST_NAME.fullmatch(PurePosixPath(path).name) and "fixtures" not in path.split("/"):
+        elif adapter:
+            # The caller asks for this file, so the job should be able to run it.
             if path in no_rule or not risk_map.matches_any(excluded, path):
-                plan["unknown"].append(f"{shown(path)}: unknown runner{' ' + shown(adapter['adapter']) if adapter else ''}")
+                plan["unknown"].append(f"{shown(path)}: unknown runner {shown(adapter['adapter'])}")
+        elif TEST_NAME.fullmatch(PurePosixPath(path).name) and "fixtures" not in path.split("/"):
+            if path in no_rule or not risk_map.matches_any(excluded, path):
+                plan["not_judged"].append({"path": path, "reason": NO_RUNNER})
         elif is_support(path):
             plan["support"].append(path)
+    # A renamed or moved test is a deleted path and a new one. The new one can have a name that nothing here knows as a test.
+    plan["deleted_tests"] = sorted(
+        path for path, status in changed.items() if status == "D"
+        and (any(risk_map.matches_any(item["globs"], path) for item in adapters) or TEST_NAME.fullmatch(PurePosixPath(path).name)))
     if not plan["files"] and not plan["unknown"]:
-        plan.update(result="fail", reason="behaviour change without a new or changed test")
+        if plan["not_judged"]:
+            why = f"the job has no runner for the {plural(len(plan['not_judged']), 'test file')} of this change"
+        elif plan["deleted_tests"] or plan["support"]:
+            why = "this change adds or edits no file that the job knows as a test"
+        else:
+            why = "this change adds or edits no test file"
+        if plan["deleted_tests"]:
+            why += f", and it deletes, moves or renames {plural(len(plan['deleted_tests']), 'test file')}: see the list"
+        if plan["support"]:
+            why += f". It also changes {plural(len(plan['support']), 'other file')} in a test folder: see the list"
+        plan.update(result="not-judged", reason=f"no test was selected: {why}. This is no proof. The change is {tier}, and a "
+                                                "reviewer must decide whether it needs a test that this job can run")
     return plan
 
 
@@ -356,10 +429,10 @@ def grade(events):
     A test passes only when its runner says so. No event at all is unproven, too.
     """
     found = {}
-    for kind, in_body, names in events:
+    for kind, in_body, names, *_ in events:
         detail = names[0] if names else ""
         if kind in RED and not in_body:
-            kind, detail = "unproven", f"{detail} outside the test body"
+            kind, detail = "unproven", detail + OUTSIDE
         elif kind == "error" and not names:
             kind, detail = "unproven", "unknown error"
         elif kind == "error" and NOT_AN_ANSWER & set(names):
@@ -371,6 +444,19 @@ def grade(events):
     return ["unproven", "the test did not run"]
 
 
+def find_causes(outcomes, report):
+    """Return {test: [place, message]} for the tests that were spoiled outside their body. Only the summary uses this."""
+    events = json.loads(report.text)["events"] if report.text else {}
+    causes = {}
+    for name, (outcome, detail) in outcomes.items():
+        if outcome == "unproven" and detail.endswith(OUTSIDE):
+            origin = next(event[3] for event in events[name] if event[0] in RED and not event[1])
+            causes[name] = [shown(origin[0]), shown(origin[1])]
+        elif outcome == "unproven" and detail == BATS_SETUP:
+            causes[name] = ["", ""]
+    return causes
+
+
 def unittest_command(item, tree, report):
     # Discovery needs the first folder above the file that is not a package.
     start = top = (tree / item["path"]).parent
@@ -380,9 +466,9 @@ def unittest_command(item, tree, report):
 
 
 def unittest_outcomes(item, status, output, report):
-    if status or not report.is_file():
-        raise Problem(f"the run ended early (exit status {status})")
-    data = json.loads(report.read_text(encoding="utf-8"))
+    if status or not report.text:
+        raise Problem(f"the run ended early (exit status {status}). {report.state}")
+    data = json.loads(report.text)
     if data["problems"]:
         raise Problem("; ".join(data["problems"]))
     return {name: grade(events) for name, events in data["events"].items()}
@@ -396,9 +482,11 @@ def pytest_command(item, tree, report):
 
 
 def pytest_outcomes(item, status, output, report):
-    if status not in (0, 1) or not report.is_file():
-        raise Problem(f"pytest exit status {status}")
-    data = json.loads(report.read_text(encoding="utf-8"))
+    if not report.text:
+        raise Problem(f"pytest exit status {status}. {report.state}")
+    data = json.loads(report.text)
+    if status not in (0, 1):
+        raise Problem(f"pytest exit status {status}" + "".join(": " + text for text in data["problems"][:1]))
     if data["missing"] > 0:
         raise Problem(f"{data['missing']} of the collected tests did not finish")
     return finished(status, {name: grade(events) for name, events in data["events"].items()})
@@ -439,7 +527,7 @@ def bats_outcomes(item, status, output, report):
         elif mark == "timeout":
             outcome = ["unproven", "timeout"]
         elif re.search(r"from function `(setup|teardown)\w*' in", notes):
-            outcome = ["unproven", "setup or teardown failed"]
+            outcome = ["unproven", BATS_SETUP]
         elif re.search(r"' failed with status (124|126|127)$", notes, re.MULTILINE):
             outcome = ["unproven", "a command timed out or could not start"]
         elif NOT_LOADED.search(notes):
@@ -495,13 +583,38 @@ def execute(command, tree, as_root, seconds, folder):
     return status, texts
 
 
+def file_state(path, stream):
+    """Describe the report for a message: its name, mode and owner."""
+    info = os.fstat(stream.fileno())
+    try:
+        owner = pwd.getpwuid(info.st_uid).pw_name
+    except KeyError:
+        owner = "unknown"
+    try:
+        gone = "" if os.path.samestat(info, path.stat()) else ", and another file has its name now"
+    except OSError as error:
+        gone = f", and its name cannot be read now: {error.strerror}"
+    return (f"The report {path} has {plural(info.st_size, 'byte')}, mode {stat.S_IMODE(info.st_mode):04o} and owner {owner} "
+            f"(uid {info.st_uid}){gone}")
+
+
 def run_file(item, tree, seconds):
+    """Return the outcome of each test of one file, and the causes for the summary."""
     command, outcomes = RUNNERS[item["adapter"]]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         folder = Path(temporary)
         folder.chmod(0o755)
-        report = folder / "report"
-        status, (out, err) = execute(command(item, tree, report), tree, item.get("root", False), seconds, folder)
+        path = folder / "report"
+        # This process creates the report, and reads it through its own handle. Tests that run as root can leave a umask of 077
+        # behind (kit-control.py does), and a file that they create is then closed to this process.
+        with path.open("x+b") as stream:
+            path.chmod(0o644)
+            status, (out, err) = execute(command(item, tree, path), tree, item.get("root", False), seconds, folder)
+            state = file_state(path, stream)
+            try:
+                text = stream.read()
+            except OSError as error:
+                raise Problem(f"cannot read the report: {error.strerror}. {state}") from None
         for line in (out + err).splitlines()[-300:]:
             # The prefix stops GitHub from reading a line of a test as a workflow command.
             print("  | " + shown(line).replace("##[", "## ["), file=sys.stderr)
@@ -510,12 +623,14 @@ def run_file(item, tree, seconds):
         if status < 0:
             raise Problem(f"the run was stopped by signal {-status}")
         try:
+            report = Report(text.decode("utf-8"), state)
             found = outcomes(item, status, out, report)
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
-            raise Problem(f"cannot read the report of {item['adapter']}: {type(error).__name__}") from None
+            causes = find_causes(found, report)
+        except (ValueError, LookupError, TypeError, AttributeError, StopIteration) as error:
+            raise Problem(f"cannot read the report of {item['adapter']}: {type(error).__name__}. {state}") from None
         if not found:
             raise Problem("no test ran")
-        return found
+        return found, causes
 
 
 def run_side(plan, side, options):
@@ -532,13 +647,14 @@ def run_side(plan, side, options):
             git(tree, "checkout", "--quiet", plan["head"], "--", *overlay)
         for item in plan["files"]:
             print(f"{side}: {item['adapter']} {shown(item['path'])}", file=sys.stderr, flush=True)
-            entry = {"problem": None, "tests": {}}
+            entry = {"problem": None, "tests": {}, "causes": {}}
             try:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise Problem("the time limit was used up before this file")
-                entry["tests"] = run_file(item, tree, left)
-            except Problem as error:
+                entry["tests"], entry["causes"] = run_file(item, tree, left)
+            except (Problem, OSError) as error:
+                # An OSError, too: one file must not take the results of the others with it.
                 entry["problem"] = shown(str(error))
             result["files"][item["path"]] = entry
     finally:
@@ -572,11 +688,11 @@ def unpack(text):
 
 
 def read_side(result, plan, side):
-    """Return {path: (problem, tests)} for exactly the planned files. A result that is not complete proves nothing."""
+    """Return {path: (problem, tests, causes)} for exactly the planned files. A result that is not complete proves nothing."""
     expected = {"schema_version": 1, "side": side, "baseline_sha": plan["base"], "subject_sha": plan["head"]}
     files = result.get("files") if isinstance(result, dict) else None
     if not isinstance(files, dict) or any(result.get(key) != value for key, value in expected.items()):
-        return {item["path"]: (f"the {side} run gave no usable result", {}) for item in plan["files"]}
+        return {item["path"]: (f"the {side} run gave no usable result", {}, {}) for item in plan["files"]}
     sides = {}
     for item in plan["files"]:
         entry = files.get(item["path"])
@@ -586,9 +702,13 @@ def read_side(result, plan, side):
             isinstance(value, list) and len(value) == 2 and value[0] in OUTCOMES and isinstance(value[1], str)
             for value in tests.values())
         if problem is not None or not good or not tests:
-            sides[item["path"]] = (problem if isinstance(problem, str) else "no usable result for this file", {})
+            sides[item["path"]] = (problem if isinstance(problem, str) else "no usable result for this file", {}, {})
         else:
-            sides[item["path"]] = (None, tests)
+            # The causes only group the lines of the summary. A wrong one is left out, and changes no verdict.
+            causes = entry.get("causes") if isinstance(entry.get("causes"), dict) else {}
+            sides[item["path"]] = (None, tests, {
+                name: tuple(cause) for name, cause in causes.items()
+                if isinstance(cause, list) and len(cause) == 2 and all(isinstance(text, str) for text in cause)})
     return sides
 
 
@@ -597,32 +717,77 @@ def judge_test(mode, old, new):
     return VERDICTS[mode][old][COLUMNS.index(new)]
 
 
+class Problems:
+    """The reasons for "unproven", in order. Tests or files with the same reason share one line. No verdict depends on it."""
+
+    def __init__(self, unknown):
+        self.lines, self.groups = list(unknown), {}
+
+    def add_file(self, side, path, problem, tests):
+        self.group((side, problem), side, shown(path), shown(problem), path, tests)
+
+    def add_test(self, side, path, name, detail, cause):
+        if cause is None:
+            self.lines.append(f"{shown(name)} on {side}: {shown(detail)}")
+            return
+        place, message = cause
+        text = shown(detail) + (f", in {shown(place)}" if place else "") + (f": {shown(message)}" if message else "")
+        # A message can differ from test to test, for example by a temporary folder. The place in the code does not.
+        self.group((side, detail, place or message or path, "test"), side, shown(name), text, path, 1)
+
+    def group(self, key, side, first, cause, path, tests):
+        if key not in self.groups:
+            self.groups[key] = {"side": side, "first": first, "cause": cause, "files": {}}
+            self.lines.append(self.groups[key])
+        files = self.groups[key]["files"]
+        files[path] = files.get(path, 0) + tests
+
+    def text(self):
+        lines = []
+        for line in self.lines:
+            if isinstance(line, dict):
+                files, tests = line["files"], sum(line["files"].values())
+                first = line["first"]
+                if tests > 1 or len(files) > 1:
+                    first = shown(next(iter(files))) if len(files) == 1 else f"{len(files)} files"
+                line = f"{first} on {line['side']}: {line['cause']}" + (f" ({tests} tests, one reason)" if tests > 1 else "")
+                if len(files) > 1:
+                    line += ". The files: " + ", ".join(map(shown, list(files)[:MAX_PATHS]))
+                    if len(files) > MAX_PATHS:
+                        line += f" and {len(files) - MAX_PATHS} more, in the JSON file"
+            lines.append(line)
+        return lines
+
+
 def judge(plan, results):
     """Return the test rows, the problems, the result and its reason."""
     base, head = (read_side(results.get(side), plan, side) for side in SIDES)
-    rows, problems = [], list(plan["unknown"])
+    rows, reasons = [], Problems(plan["unknown"])
     for item in plan["files"]:
         path = item["path"]
-        (base_problem, before), (head_problem, after) = base[path], head[path]
-        problems += [f"{shown(path)} on {side}: {shown(problem)}"
-                     for side, problem in (("base", base_problem), ("head", head_problem)) if problem]
+        (base_problem, before, base_causes), (head_problem, after, head_causes) = base[path], head[path]
+        for side, problem, others in (("base", base_problem, after), ("head", head_problem, before)):
+            if problem:
+                # The other side knows how many tests the file has.
+                reasons.add_file(side, path, problem, len(others))
         # A file with no result on either side still counts as one selected and unproven entry.
         for name in sorted({*before, *after}) or [path]:
             old, old_detail = before.get(name, ("unproven" if base_problem else None, ""))
             new, new_detail = after.get(name, ("unproven" if head_problem else None, ""))
-            for side, outcome, detail, known in (("base", old, old_detail, base_problem), ("head", new, new_detail, head_problem)):
+            for side, outcome, detail, known, causes in (("base", old, old_detail, base_problem, base_causes),
+                                                         ("head", new, new_detail, head_problem, head_causes)):
                 if outcome is None:
-                    problems.append(f"{shown(name)} has no result on {side}")
+                    reasons.lines.append(f"{shown(name)} has no result on {side}")
                 elif outcome == "unproven" and not known:
-                    problems.append(f"{shown(name)} on {side}: {shown(detail)}")
+                    reasons.add_test(side, path, name, detail, causes.get(name))
             verdict = judge_test(plan["mode"], old, new)
             if verdict == "unproven" and not {old, new} & {"unproven", None}:
-                problems.append(f"{shown(name)} was {old} on base, so nothing shows that the refactor keeps what it tests")
+                reasons.lines.append(f"{shown(name)} was {old} on base, so nothing shows that the refactor keeps what it tests")
             rows.append({"test_id": name, "file": path, "runner_adapter": item["adapter"], "verdict": verdict,
                          "baseline_outcome": old, "baseline_detail": old_detail or None, "head_outcome": new,
                          "baseline_assertion_failed": {"failed": True, "error": False, "passed": False}.get(old),
                          "fixed_assertion_passed": {"passed": True, "failed": False, "error": False}.get(new)})
-    selected = len(rows)
+    selected, problems = len(rows), reasons.text()
     verdicts = [row["verdict"] for row in rows]
     red = sum(row["baseline_outcome"] in RED for row in rows)
     skipped = sum(row["baseline_outcome"] == row["head_outcome"] == "skipped" for row in rows)
@@ -631,7 +796,7 @@ def judge(plan, results):
             return rows, problems, "fail", f"the change claims to be a refactor, but {red} of {selected} selected tests failed on base"
         return rows, problems, "fail", f"{verdicts.count('fail')} of {selected} selected tests did not pass on head"
     if problems or "unproven" in verdicts:
-        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        more = f" (and {plural(len(problems) - 1, 'more reason')})" if len(problems) > 1 else ""
         return rows, problems, "unproven", (problems or ["a test has no usable result"])[0] + more
     if "proof" not in verdicts:
         return rows, problems, "fail", "no test failed on base: the selected tests also pass without the change"
@@ -642,6 +807,14 @@ def judge(plan, results):
 
 
 def report(plan, rows, problems, result, reason):
+    if result != "not-judged":  # else the reason names them already
+        if plan["not_judged"]:
+            reason += f". {plural(len(plan['not_judged']), 'changed test file')} not judged: see the list"
+        if plan["deleted_tests"]:
+            reason += f". {plural(len(plan['deleted_tests']), 'test file')} deleted, moved or renamed: see the list"
+    if plan["strict"] and (result == "not-judged" or result == "pass" and plan["not_judged"]):
+        result, reason = "unproven", f"fail-on-not-judged is on, and something was not judged: {reason}"
+        problems = [f"{shown(item['path'])}: {item['reason']}" for item in plan["not_judged"]] or ["no test was selected"]
     def count(test):
         return sum(1 for row in rows if test(row))
     return {
@@ -655,15 +828,16 @@ def report(plan, rows, problems, result, reason):
                               or {row["baseline_outcome"], row["head_outcome"]} & {"unproven", None}),
             "not_discriminating": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "passed"),
             "skipped": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "skipped")},
-        "tests": rows, "problems": problems, "notes": plan["notes"], "support_files": plan["support"]}
+        "tests": rows, "problems": problems, "not_judged": plan["not_judged"], "deleted_tests": plan["deleted_tests"], "notes": plan["notes"],
+        "support_files": plan["support"]}
 
 
 def markdown(document):
     def plain(text):
         return re.sub(r"([<\[`])", r"\\\1", text)
 
-    def code(text):
-        return "`" + shown(text, 1000).replace("`", "'") + "`"
+    def code(text, limit=1000):
+        return "`" + shown(text, limit).replace("`", "'") + "`"
 
     def section(title, rows, side=None):
         lines = []
@@ -672,7 +846,7 @@ def markdown(document):
             lines.append(f"- {code(row['test_id'])}" + (f" ({row[side]}{': ' + code(detail) if detail else ''})" if side else ""))
         return ["", f"### {title}: {len(rows)}", "", *lines] if rows else []
 
-    counts, tests = document["counts"], document["tests"]
+    counts, tests, problems = document["counts"], document["tests"], document["problems"]
     lines = [f"## Red-green: {document['result']}", "", plain(document["reason"]), ""]
     lines += [f"> **Warning:** {plain(note)}\n" for note in document["notes"]]
     lines += [f"- red {counts['red']} / selected {counts['selected']} ({counts['red_by_assertion']} by assertion)",
@@ -682,14 +856,24 @@ def markdown(document):
               f"- tier {document['tier'] or 'not computed'}, mode {document['mode'] or 'none'}, self_modified "
               f"{str(document['self_modified']).lower()}",
               f"- base {document['baseline_sha'] or 'unknown'}, head {document['subject_sha'] or 'unknown'}"]
+    if skipped := document["not_judged"]:
+        lines += ["", f"### Not judged: {len(skipped)}", "",
+                  *(f"- {code(item['path'])}: {item['reason']}" for item in skipped[:200])]
+    if deleted := document["deleted_tests"]:
+        lines += ["", f"### Test files that are gone (deleted, moved or renamed): {len(deleted)}", "",
+                  *(f"- {code(path)}" for path in deleted[:200])]
     lines += section("Red on base", [row for row in tests if row["baseline_outcome"] in RED], "baseline_outcome")
-    lines += section("Not green on head", [row for row in tests if row["head_outcome"] != "passed"
+    # A test that is unproven on the head is in the list of reasons, where one line can stand for many tests.
+    lines += section("Not green on head", [row for row in tests if row["head_outcome"] in (*RED, "skipped")
                                            and not row["baseline_outcome"] == row["head_outcome"] == "skipped"], "head_outcome")
     lines += section("Skipped on both sides", [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "skipped"][:200])
-    if document["problems"]:
-        lines += ["", f"### Unproven: {len(document['problems'])}", "", *(f"- {code(text)}" for text in document["problems"][:200])]
+    if problems:
+        lines += ["", f"### Unproven: {plural(counts['unproven'], 'test')}, {plural(len(problems), 'reason')}", "",
+                  *(f"- {code(text, 5000)}" for text in problems[:200])]  # room for MAX_PATHS paths
     if support := document["support_files"]:
-        lines += ["", f"### Copied to the base, but not run as tests: {len(support)}", "", *(f"- {code(path)}" for path in support[:200])]
+        # Without a selected test, nothing was copied. The list matters then, too: one of them can be a renamed test.
+        title = "Copied to the base, but not run as tests" if tests else "Changed in a test folder, but not run as tests"
+        lines += ["", f"### {title}: {len(support)}", "", *(f"- {code(path)}" for path in support[:200])]
     quiet = [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "passed"]
     # GitHub drops a summary of more than 1 MiB. The JSON file always has the whole list.
     lines += section("Not discriminating (passed on both sides)", quiet[:200])
@@ -717,6 +901,8 @@ def parse_arguments(argv):
     add("--map", "SF_RISK_MAP", risk_map.DEFAULT_MAP, "risk map, read from the base commit")
     add("--adapters", "SF_ADAPTERS", DEFAULT_ADAPTERS, "JSON list of adapters; the first match wins")
     add("--timeout", "SF_TIMEOUT", "15", "minutes for each side", type=float)
+    add("--fail-on-not-judged", "SF_FAIL_ON_NOT_JUDGED", "false", "true or false: whether a change fails when a changed test "
+        "file has no runner, or when no test was selected")
     add("--title", "SF_TITLE", None, "title of the pull request")
     add("--event", "SF_EVENT", "pull_request", "name of the GitHub event")
     add("--workflow-ref", "SF_CALLER", None, "github.workflow_ref of the calling workflow")
@@ -733,7 +919,8 @@ def main(argv=None):
         rows, problems, result, reason = [], [], plan["result"], plan["reason"]
     except Problem as error:
         sha = options.head_sha if re.fullmatch(r"[0-9a-f]{40}", options.head_sha or "") else None
-        plan = {"base": None, "head": sha, "mode": None, "tier": None, "self_modified": False, "notes": [], "support": []}
+        plan = {"base": None, "head": sha, "mode": None, "tier": None, "self_modified": False, "notes": [], "support": [],
+                "not_judged": [], "deleted_tests": [], "strict": False}
         rows, problems, result, reason = [], [str(error)], "unproven", str(error)
     if options.step == "plan":
         # The judge makes the same plan, and reports it. So a change that needs no run is no failure here.
@@ -769,6 +956,7 @@ def main(argv=None):
                     print(f"{side}: {error}", file=sys.stderr)
         rows, problems, result, reason = judge(plan, results)
     document = report(plan, rows, problems, result, reason)
+    result = document["result"]
     if options.output:
         Path(options.output).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if options.github_output:
@@ -776,7 +964,7 @@ def main(argv=None):
         # GitHub refuses an output of more than 1 MiB.
         write_output(options.github_output, {"result": result, "test_ids": "\n".join(red)[:500_000]})
     print(markdown(document))
-    return int(result not in ("pass", "not-applicable"))
+    return int(result not in GREEN)
 
 
 if __name__ == "__main__":
