@@ -192,6 +192,11 @@ the same release, but Azure refuses them at each release until you add them to `
 If the run stops, look for the reason in [When the run stops](first-deploy.md#b4-when-the-run-stops). A new dispatch at the same
 release goes on where the last one stopped. Do not remove the server: that advice is only for a first install.
 
+**If the run stopped after the `tags:` line but before the `SF_HANDOFF_MANIFEST=` line**, the new release is approved, but step 6
+has nothing to read. Repeat item 3. Expected: `mode: resume`, `tags already published` and the `SF_HANDOFF_MANIFEST=` line. In step 6, use
+the ID of this new run. The 24 hours still count from the first `tags:` line. This also works after the 24 hours: the log then says
+`the recovery deadline <time> has passed: finish the handoff; a rollback is refused`, so go on with steps 6 and 7.
+
 ## 5. Check the applications
 
 Open Paperclip and Hermes, sign in, and look at your data. Then choose:
