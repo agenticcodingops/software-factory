@@ -200,6 +200,12 @@ class PowerTests(Fixture, unittest.TestCase):
                 self.assertNotIn(("start",), self.log)
                 self.assertFalse(self.commands())
 
+    def test_stop_works_for_a_fenced_target(self):
+        self.action("stop")
+        with mock.patch.object(config, "status_on_main", return_value="fenced"), mock.patch.object(config, "target", return_value={"status": "fenced"}):
+            self.assertIsNotNone(self.power())
+        self.assertEqual(self.power_state, "deallocated")
+
     def test_restored_catch_up_without_canary(self):
         self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
         self.power()

@@ -1,5 +1,6 @@
 """Target resolution never accepts a path or inactive configuration."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -25,6 +26,18 @@ class ResolveTests(unittest.TestCase):
             with self.assertRaisesRegex(context.WorkflowError, "^refused: target-fenced: .*must stay off.*ph-power action=stop"):
                 resolve.resolve("demo")
             self.assertEqual(Path(directory + "/output").read_text(), "target=demo\n")
+            # ph-ops and ph-cost-guard look at a fenced target, and ph-power may only stop it.
+            for workflow, action, allowed in (("ph-ops.yml", None, True), ("ph-cost-guard.yml", None, True), ("ph-power.yml", "stop", True),
+                                              ("ph-power.yml", "start", False), ("ph-power.yml", None, False), ("ph-deploy.yml", "stop", False)):
+                event = Path(directory + "/event")
+                event.write_text(json.dumps({"inputs": {"action": action}}))
+                with self.subTest(workflow=workflow, action=action), mock.patch.dict(os.environ, SF_WORKFLOW=workflow,
+                        GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(event)):
+                    if allowed:
+                        self.assertEqual(resolve.resolve("demo"), "demo")
+                    else:
+                        with self.assertRaisesRegex(context.WorkflowError, "target-fenced"):
+                            resolve.resolve("demo")
         resolve.register_push_resolver(lambda: "push-result")
         self.assertEqual(resolve.push(), "push-result")
         resolve.register_push_resolver(None)

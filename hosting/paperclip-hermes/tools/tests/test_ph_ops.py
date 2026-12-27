@@ -833,6 +833,50 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual("one week after the first charges" in self.forecast_alerts()[0][4],case in short)
                 self.assertFalse(any(v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz") for v in self.log))
 
+    def fence(self):
+        self.patch(mock.patch.object(config, "target", return_value={"status": "fenced"}))
+        self.vm["tags"].update({"sf-recovery-sha": "b"*40, "expires": (self.now-timedelta(days=9)).isoformat()})  # nothing of this matters any more
+        self.sha, self.forecast = "e"*40, 951
+
+    def test_a_fenced_server_that_is_off_is_green_and_closes_its_alerts(self):
+        self.fence();self.power_state="deallocated"
+        self.records=[("start-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(days=9)).isoformat(),stop_due_at=self.now.isoformat()))]
+        self.assertIsNotNone(self.run_ops())
+        self.assertFalse(self.alert_kinds());self.assertFalse(self.commands())
+        closed={v[1][0] for v in self.log if v[0]=="resolve"}
+        self.assertLessEqual({"expires","host-off","token-expiry","handoff-expired","stop-outstanding","sha-mismatch","fenced-running"},closed)
+        self.assertEqual([v[1][2] for v in self.log if v[0]=="resolve" and v[1][0]=="dead-man"],["receipts"])
+        self.assertFalse(closed&{"backup-failed","host-first-backup-failed"})  # the newest data can be only on this disk
+        self.assertIn("fenced: the server is off",self.status_text())
+        [(name,value)]=self.writes  # someone stopped it in the portal: its last start does not count as running for ever
+        self.assertTrue(value["stop_operation_id"].startswith("observed-"))
+        with mock.patch.object(azure,"vm_show",return_value=None):self.assertIsNotNone(self.run_ops())
+        self.assertIn("fenced: the server is gone",self.status_text())
+
+    def test_a_fenced_server_that_runs_opens_an_alert_and_is_not_stopped(self):
+        self.fence()
+        for state in ("running","stopped"):
+            with self.subTest(state):
+                self.log.clear();self.power_state=state
+                self.assertIsNotNone(self.run_ops())  # green: the alert tells it
+                [(kind,target,key,_,text)]=[v[1] for v in self.log if v[0]=="alert"]
+                self.assertEqual((kind,target,key),("fenced-running","primary","ops"))
+                self.assertIn("ph-power.yml --repo example-org/example-instance --ref main -f target=primary -f action=stop",text)
+                self.assertNotIn("action=start",text)
+                self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.commands());self.assertFalse(self.writes)
+                self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","cost-forecast","fenced-running"})
+
+    def test_an_unreadable_fenced_server_changes_no_alert_about_its_power(self):
+        self.fence()
+        with mock.patch.object(azure,"power_state",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
+        self.assertFalse(self.alert_kinds())
+        self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","fenced-running"})
+
+    def test_an_unreadable_status_keeps_the_stop_that_is_due(self):
+        self.started=self.now-timedelta(hours=15)
+        with mock.patch.object(config,"target",side_effect=config.ConfigError):self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+
     def test_decommission_alert(self):
         ops.ops_decommission("primary");self.assertNotIn("status",[v[0] for v in self.log])
         with mock.patch.object(config,"target",return_value={"status":"decommissioning"}):ops.ops_decommission("primary")
