@@ -270,10 +270,10 @@ hosting/paperclip-hermes/
   bootstrap/sf-bootstrap.sh  bootstrap/sf      # sf = operator-device helper (restore-assist, age-key)
   bootstrap/key-file.py                        # keeps the backup key in a file that a passphrase opens (age-key adapter)
   bootstrap/tests/*.bats
-  docs/{quickstart,architecture,threat-model,cost,upgrade,restore,move,vault-move,teardown,break-glass,runbooks/*}.md
-  docs/adr/0001-azure-deployment.md  docs/adr/0002-change-risk-tiers.md
   rulesets/{public-repo,instance-repo,org-merge-gate,org-release-notes-gate,public-release-tags}.json
   rulesets/org-release-notes-gate.pin.json
+docs/operator/*.md                             # install, live checks, cost, upgrade, restore, teardown, break-glass; the moves are in bootstrap/README.md
+docs/adr/0001-azure-deployment.md  docs/adr/0002-change-risk-tiers.md
 .github/workflows/ph-{plan,deploy,power,ops,host-monitor,cost-guard,backup-verify,restore,move,vault-move,teardown,tailnet-import,rotate-age,selftest}.yml
 .github/workflows/{ci,release,release-notes-gate,sf-merge-gate}.yml  # ci.yml holds the kit-e2e job
 renovate/{default,instance}.json
@@ -794,7 +794,7 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 
 ## Risks and open questions
 
-1. **Protected parameters.** Only ciphertext travels this way; self-test 1 is defence in depth.
+1. **Protected parameters.** Only ciphertext travels this way; self-test 1 is defence in depth. Tracked in [#275](https://github.com/agenticcodingops/software-factory/issues/275).
 2. **Uploads with `sp=c` alone** require a newer upload API version; the kit requires `cw`.
 3. **Retention inheritance** is untested; the `azapi` fallback is ready.
 4. **Tailscale.** Three items are unverified:
@@ -806,10 +806,10 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 5. **Budgets.** Whether forecast alerts drive action groups, and whether `BillingMonth` works for this offer, are unverified. `ph-cost-guard` is authoritative regardless, with read-only Cost Management Reader for `id-sf-ops` on every queried target subscription; successful usage/forecast queries gate deployment, and authorization failures alert rather than report a safe cost result.
 6. **`ops` has unattended root through run command** at each target's `sf-approved-sha`, plus that target's bounded previous-SHA recovery exception during handoff. Per-target pinned caller entries, the shared check against that target's tags, the merge gate and Renovate exclusion of all ops-plane entries enforce this protocol. Flexible federated credentials that bind `job_workflow_ref` stay off until that preview reaches GA.
 7. **Vault custody** puts the long-term key in runner memory during a restore. It is opt-in and gated twice.
-8. **Paperclip image provenance** and tag immutability are unconfirmed. The mitigations are digest pins and `minimumReleaseAge`.
+8. **Paperclip image provenance** and tag immutability are unconfirmed: upstream signs its `master` images, not its release images (checked 2026-12-27). The mitigations are digest pins and `minimumReleaseAge`. Tracked in [#278](https://github.com/agenticcodingops/software-factory/issues/278).
 9. **Approval fatigue** at upstream cadence. Renovate groups releases on a weekly schedule; deployment and handoff finalization each need production approval.
 10. **Open versions.** The exact patches of `azapi` and `azurerm`, and whether an AVM disk module is Available, are fixed at implementation time.
-11. **Org required-workflow capability** is checked separately within the supported Enterprise setup. If unavailable, `init` requires operator merges; required deployment reviewers remain mandatory.
+11. **Org required-workflow capability** is checked separately within the supported Enterprise setup. If unavailable, `init` requires operator merges; required deployment reviewers remain mandatory. Tracked in [#279](https://github.com/agenticcodingops/software-factory/issues/279).
 12. **The `trust` stack is applied only by the operator**, so AVM bumps in it are not automated. That is deliberate.
 13. **Implementation is absent.** The six kit controls, initial-install path, per-target recovery handoff, stop-correlated backup check, gated disk destruction and vault migration remain Open until the acceptance evidence specified above exists. Stable creation-time `custom_data` and the writer-stop → live PostgreSQL dump → PostgreSQL-stop → volume-archive sequence are mandatory upgrade gates, covered by plan-guard and upgrade-rollback tests. This ADR alone supplies no operational protection.
 

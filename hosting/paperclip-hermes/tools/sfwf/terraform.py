@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import azure, context, selfref
+from . import azure, config, context, selfref
 
 TOOLS = Path(__file__).resolve().parents[1]
 ROOT = TOOLS.parents[2]
@@ -370,6 +370,7 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
                 raise context.WorkflowError("refused", "no accepted custom_data candidate", "resume from the interrupted run's SHA (Re-run failed jobs) or rebuild")
         derived = azure.agent_digest(accepted)
         creates = _creates_vm(plan.data)
+        config.refuse_fenced(target, creates=creates)
         tf(directory, "apply", "-input=false", str(plan.path), **auth)
         post = azure.vm_show(target)
         if not post:

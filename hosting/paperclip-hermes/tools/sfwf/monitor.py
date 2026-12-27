@@ -94,10 +94,10 @@ def mapped(run, job, targets):
     if not match or not name:
         return set(targets)
     if match[1].startswith("target-"):
-        target = match[1][7:]
-    else:
-        target = name[1]
-    return {target} if target in targets else set(targets)
+        # A caller job names its target. One that is not active, such as a fenced one, says nothing about the others:
+        # its green stop is no stop of them, and its cancelled stop is no reason to stop them (issue 200).
+        return {match[1][7:]} & set(targets)
+    return {name[1]} if name[1] in targets else set(targets)
 
 
 def resolved(run, job, targets):

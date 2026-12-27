@@ -163,6 +163,7 @@ def write_receipt(target, kind, key, record):
 # A hung download costs 120 s and a horizon can hold over 200 receipts, but the host job has 285 minutes and
 # ph-backup-verify has 30. After this many seconds, the receipts not read yet count as unreadable.
 RECEIPT_SECONDS = 20 * 60
+RECEIPT_BYTES = 65536
 
 # deallocate() reads the power state ten times, 30 s apart. A hung read costs minutes instead, so after this many
 # seconds no further read begins and the stop receipt or the alert is still written within the job.
@@ -179,6 +180,21 @@ def _newest_first(item):
         return _listed_at(item)
     except (KeyError, ValueError, TypeError, AttributeError):
         return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def download_receipt(target, storage_account, name):
+    """One receipt as a dictionary. ValueError when it is too large or no JSON object."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt.json"
+        azure.az("storage", "blob", "download", "--account-name", storage_account,
+                 "--container-name", "backups", "--name", name, "--file", str(path),
+                 "--auth-mode", "login", target=target, identity="ops", side="vault")
+        if path.stat().st_size > RECEIPT_BYTES:
+            raise ValueError("oversized receipt")
+        value = json.loads(path.read_bytes())
+    if not isinstance(value, dict):
+        raise ValueError("invalid receipt")
+    return value
 
 
 def read_receipts(target, *, now=None, days=47):
@@ -222,21 +238,11 @@ def read_receipts(target, *, now=None, days=47):
                 if created < now - horizon:
                     continue
                 size = props["contentLength"]
-                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
+                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= RECEIPT_BYTES:
                     raise ValueError("invalid listing")
                 if time.monotonic() >= end:
                     raise ValueError("receipt download time used up")
-                with tempfile.TemporaryDirectory() as directory:
-                    path = Path(directory) / "receipt.json"
-                    azure.az("storage", "blob", "download", "--account-name", storage_account,
-                             "--container-name", "backups", "--name", stored, "--file", str(path),
-                             "--auth-mode", "login", target=target, identity="ops", side="vault")
-                    if path.stat().st_size > 65536:
-                        raise ValueError("oversized receipt")
-                    value = json.loads(path.read_bytes())
-                if not isinstance(value, dict):
-                    raise ValueError("invalid receipt")
-                result.append((short, value))
+                result.append((short, download_receipt(target, storage_account, stored)))
             except Exception:
                 # Preserve unreadable start/stop/backup evidence as an invalid record;
                 # one corrupt WORM object must not disable the rest of the duty.
@@ -987,6 +993,15 @@ def runtime_threshold(run):
     return max(26, hours) if run.always_on else hours
 
 
+def observe_stop(run, starts, stops):
+    """Record that the VM is off when no workflow recorded the stop. Else its last start would count as running for ever."""
+    if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
+        observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
+                        stopped_at=run.now().isoformat(), initialized=False, mode=run.mode)
+        run.save_receipt("stop", observed["stop_operation_id"], observed)
+        stops.append(observed)
+
+
 def dead_man(run, *, may_catch_up=False):
     if run.vm is None:
         run.failed = True
@@ -999,11 +1014,7 @@ def dead_man(run, *, may_catch_up=False):
         backups = [dict(b, blob=receipts.resolve(b["blob"], mapping)) if isinstance(b.get("blob"), str) and _resolvable(b["blob"]) else b
                    for b in backups]
     now = run.now()
-    if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
-        observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
-                        stopped_at=now.isoformat(), initialized=False, mode=run.mode)
-        run.save_receipt("stop", observed["stop_operation_id"], observed)
-        stops.append(observed)
+    observe_stop(run, starts, stops)
     current = running_start(run, starts, stops) if run.power == "running" else None
     running = intervals(starts, stops, now, current)
     window = configured(run.target, "pre_stop_backup_window_minutes", 15)
@@ -1719,10 +1730,75 @@ def ignored_setting(run):
         pass  # The duties that need this file report it.
 
 
+def fenced(target):
+    """False also when the configuration cannot be read: a server in use must not lose the stop that is due."""
+    try:
+        return config.target(target).get("status") == "fenced"
+    except config.ConfigError:
+        return False
+
+
+# The alerts that ask for a server in use. For a fenced target nothing checks them any more.
+FENCED_CLOSES = (("expires", "ops"), ("host-off", "ops"), ("token-expiry", "ops"), ("handoff-pending", "ops"),
+                 ("handoff-expiring", "ops"), ("handoff-expired", "ops"))
+# These can still say something about a server that runs, so they close only when it is off or gone.
+FENCED_OFF_CLOSES = (("stop-outstanding", "ops"), ("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
+                     ("cost-authz", "ph-ops"), ("memory-kill", "ops"), ("host-update", "ops"), ("agent-unavailable", "ops"),
+                     ("host-uninitialized", "ops"), ("sha-mismatch", "ops-ph-ops"), ("sha-mismatch", "ops-ph-power"),
+                     ("sha-mismatch", "ops-ph-cost-guard"))
+
+
+def fenced_ops(run):
+    """A fenced server must stay off. This run only looks: it sends no command to the host, and it does not stop the VM.
+
+    dead-man, backup-failed and host-first-backup-failed stay open: the newest data can be only on the disk of this server.
+    """
+    run.mode = "fenced"
+
+    def observe():
+        run.vm = azure.vm_show(run.target)
+        run.power = azure.power_state(run.target) if run.vm else None
+        run.vm_observed = True
+
+    def close(kinds):
+        for kind, key in kinds:
+            run.clear(kind, key, text="Closed: this target is fenced, so its server must stay off and nothing checks this any more.")
+
+    def record_stop():
+        _, starts, stops = run.groups()
+        observe_stop(run, starts, stops)
+        if run.receipts_valid:
+            run.clear("dead-man", "receipts")
+
+    run.duty("VM observation", observe)
+    run.duty("alerts of a server in use", lambda: close(FENCED_CLOSES))
+    if run.vm_observed and (run.vm is None or run.power == "deallocated"):
+        run.lines.append("fenced: the server is " + ("off" if run.vm else "gone") + ", as it must be")
+        run.duty("alerts of a server that runs", lambda: close(FENCED_OFF_CLOSES))
+        run.duty("fenced alert", lambda: run.clear("fenced-running"))
+        if run.vm:
+            run.duty("stop observation", record_stop)
+    elif run.vm_observed and run.power != "deallocating":
+        run.duty("fenced alert", lambda: run.finding("fenced-running",
+            "This server is fenced: its status in config/targets/" + run.target + ".json is fenced, so another server does its work, or "
+            "will do it. But it is not off (Azure says: " + str(run.power) + "). Both servers can then do the same jobs and answer the same "
+            "messages, and you pay for it. ph-ops does not stop it by itself. NEXT: stop it with this command:\n\n"
+            "gh workflow run ph-power.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + run.target
+            + " -f action=stop\n\nIf the run is red and the VM already has a lock, delete the lock first: it can also block the stop. Afterwards "
+            "lock the VM again, because only a lock stops a start in the Azure portal: docs/operator/restore.md, \"Cases 1 and 2: "
+            "make a replacement server\", step 2. The next ph-ops run closes this issue when the server is off."))
+    for name, callback in (("WORM", worm), ("old trust", old_trust)):
+        run.duty(name, lambda callback=callback: callback(run))
+    run.finish()
+    return run
+
+
 def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
     run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
+    if fenced(target):
+        return fenced_ops(run)
     try:
         run.begin()
         ignored_setting(run)
@@ -1829,6 +1905,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             return run
         raise context.WorkflowError("invalid-request", "no VM")
     if action == "start":
+        config.refuse_fenced(target)  # before the first host command: a fenced VM can already run
         run.duty("authorization", run.decide)
         if not opscheck.allowed(run.mode, "start"):
             run.failed = True
@@ -2083,6 +2160,11 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     run = Run(target, "ph-cost-guard.yml", clock or _utcnow, sleep, deadline)
     if config.is_drill(target):
         run.lines.append("drill: cost checks skipped")
+        run.finish()
+        return run
+    if fenced(target):
+        run.mode = "fenced"
+        run.lines.append("fenced: cost checks skipped: ph-ops reports a fenced server that is not off")
         run.finish()
         return run
     park = []
