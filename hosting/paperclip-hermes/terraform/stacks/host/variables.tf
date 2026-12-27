@@ -170,6 +170,6 @@ variable "monthly_credit" {
 
 variable "billing_month_verified" {
   type        = bool
-  description = "Enable BillingMonth and subscription deallocation only after self-test 7."
+  description = "Use a BillingMonth budget that also stops the VM. Leave false until Azure has accepted such a budget; self-test 7 does not ask Azure."
   default     = false
 }

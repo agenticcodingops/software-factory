@@ -372,7 +372,7 @@ class ToolReaderTests(unittest.TestCase):
         def entry(address, actions, after=None, typ="azapi_resource"):
             return {"address": address, "type": typ, "change": {"actions": actions, "before": after, "after": None if actions == ["delete"] else after}}
         disk = {"address": host_state.DATA_DISK, "type": "azurerm_managed_disk", "values": {"id": "/subscriptions/fixture"}}
-        vm = host_state.vm(CUSTOM, id="/subscriptions/fixture", tags={})
+        vm = host_state.vm(CUSTOM, id="/subscriptions/fixture", tags={}, body={"properties": {"hardwareProfile": {"vmSize": "Standard_B2as_v2"}}})
         accepted = {"custom_data": CUSTOM, "agent_sha256": DIGEST}
         budget = entry("module.guardrails.azurerm_consumption_budget_subscription.credit", ["create"], {"time_grain": "BillingMonth"},
                        "azurerm_consumption_budget_subscription")
@@ -475,6 +475,7 @@ class ToolReaderTests(unittest.TestCase):
                 "first plan: custom_data": lambda: values(first, host_state.INVARIANTS, input="other"),
                 "first plan: agent digest": lambda: self.runs[first]["output_changes"]["invariants"]["after"].update(agent_sha256="other"),
                 "host state: the VM's ID, type and tags": lambda: values(host, host_state.VM, tags=None),
+                "host state: the VM's size": lambda: values(host, host_state.VM, body={"properties": {}}),
                 "host state: the data disk's ID": lambda: values(host, host_state.DATA_DISK, id="other"),
                 "host state: the VM holds no custom_data": lambda: values(host, host_state.VM, custom_data=CUSTOM),
                 "host state: the accepted custom_data": lambda: self.runs[host]["outputs"]["invariants"]["value"].update(custom_data="other"),

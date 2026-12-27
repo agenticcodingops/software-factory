@@ -282,8 +282,8 @@ def prepare(job, vm):
 def set_maintenance(job):
     azure_set = deploy.azure.set_maintenance
     until = now() + timeguard.MAINTENANCE_CAP
+    job.maintenance = True  # before the write, as in deploy.prepare
     azure_set(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
-    job.maintenance = True
     job.until = until
 
 

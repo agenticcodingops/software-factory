@@ -2511,7 +2511,9 @@ class Bootstrap:
             require(isinstance(own, str) and own.startswith("/subscriptions/"), "Invalid deallocator role ID")
             accepted = self.load(TRUST_DEALLOCATOR_ROLES, {})
             accepted[state] = {"vault_subscription_id": vault, "deallocator_role_id": own,
-                               "accepted_role_ids": sorted({own, *variables.get("host_deallocator_role_ids", [])})}
+                               "accepted_role_ids": sorted({own, *variables.get("host_deallocator_role_ids", [])}),
+                               # Every role assignment of this trust, for audit. The provider can add "|" and a tenant to an ID.
+                               "role_assignment_ids": sorted(r["values"]["id"].split("|")[0] for r in self.trust_roles())}
             self.save(TRUST_DEALLOCATOR_ROLES, accepted)
             clients = {"vault": {}, "target": {}}
             for identity in ENV:
@@ -2627,6 +2629,10 @@ class Bootstrap:
                     "A VM exists in the target's resource group; destroy it before --remove-target")
 
     def live_target_tags(self, target):
+        vm = self.live_target_vm(target)
+        return None if vm is None else vm.get("tags", {})
+
+    def live_target_vm(self, target):
         subscription = target["subscription_resource_id"].split("/")[2]
         # Protocol tags belong to the VM, never to alert text or local receipts.
         # https://learn.microsoft.com/en-us/cli/azure/group#az-group-exists
@@ -2639,7 +2645,7 @@ class Bootstrap:
         if not vms:
             return None
         require(len(vms) == 1, "Expected exactly one live target VM for approval tags")
-        return self.az("vm", "show", "--ids", vms[0]["id"], "--subscription", subscription).get("tags", {})
+        return self.az("vm", "show", "--ids", vms[0]["id"], "--subscription", subscription)
 
     def release_for_sha(self, source, sha):
         # https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name
@@ -4283,6 +4289,169 @@ class Bootstrap:
         require(not findings, "Source objects after the barrier or not copied; see the lines above")
         progress(f"SOURCE QUIESCENT barrier_at={mapping['barrier_at']} objects={len(items)}")
 
+    def trust_roles(self):
+        """Every role assignment in the state of the trust stack."""
+        def resources(module):
+            yield from module.get("resources", [])
+            for child in module.get("child_modules", []):
+                yield from resources(child)
+        state = json.loads(self.tf("trust", "show", "-json"))
+        return [r for r in resources(state["values"]["root_module"]) if r["type"] == "azurerm_role_assignment"]
+
+    def audit(self):
+        """Find temporary roles, storage locks and protocol tags that stayed behind. This command only reads.
+
+        A point that could not be read is NOT KNOWN, never CLEAN.
+        """
+        self.ledger, self.lock_ledger = [], []  # in memory only: the cleanup in main has nothing to do for a command that reads
+        with contextlib.ExitStack() as stack:
+            path = self.home / ".bootstrap.lock"
+            if path.exists():
+                try:
+                    fcntl.flock(stack.enter_context(open(path, encoding="utf-8")), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise Refusal("Another bootstrap command works now, and its temporary roles are normal. Wait until it ends, "
+                                  "then run audit again") from exc
+            self.find_leftovers()
+
+    def find_leftovers(self):
+        from datetime import timedelta
+        from sfwf import azure, envelope, timeguard
+        ledger, locks = self.load("assignments.json", []), self.load("locks.json", [])
+        variables = self.load("config/instance.tfvars.json", {})
+        trusts, current = self.load(TRUST_DEALLOCATOR_ROLES, {}), variables.get("state_account_name")
+        # During a vault move both trusts exist, and their roles are normal.
+        if (variables.get("vault_move") or {}).get("old_trust_destroyed") is True:
+            trusts = {key: trust for key, trust in trusts.items() if key == current}
+        require(current in trusts and all(trust.get("role_assignment_ids") for trust in trusts.values()), "audit compares Azure with the "
+                f"roles that trust --apply records in {TRUST_DEALLOCATOR_ROLES}, and that list is missing. Run trust --apply with this "
+                "release, then run audit again")
+        def name(assignment):
+            return assignment.lower().rsplit("/", 1)[1]
+        def guid_set(key):
+            return {name(value) for trust in trusts.values() for value in trust[key]}
+        permanent, webhook_roles, temporary = guid_set("role_assignment_ids"), guid_set("accepted_role_ids"), {name(entry["id"]) for entry in ledger}
+        recorded = [value.lower() for trust in trusts.values() for value in trust["role_assignment_ids"]]
+        groups = {match[0] for match in (re.match(r"/subscriptions/[^/]+/resourcegroups/[^/]+(?=/)", value) for value in recorded) if match}
+        answers, results = {}, []
+        for subscription in sorted({value.split("/")[2] for value in recorded}):
+            answers[subscription] = None
+            try:
+                # --all: every scope in the subscription. The names of people are not needed, so they are not read.
+                # https://learn.microsoft.com/en-us/cli/azure/role/assignment#az-role-assignment-list
+                answer = self.az("role", "assignment", "list", "--all", "--fill-principal-name", "false", "--subscription", subscription)
+                # An answer without one role of the trust comes from a wrong sign-in or a wrong directory, or follows --revoke.
+                if isinstance(answer, list) and any(name(r["id"]) in permanent for r in answer):
+                    answers[subscription] = answer
+            except (Refusal, ValueError, LookupError, TypeError, AttributeError):
+                if self.interrupted:
+                    raise
+        operator = variables.get("operator_object_id")
+        identities = {r["principalId"] for answer in answers.values() for r in answer or [] if name(r["id"]) in permanent} - {operator}
+
+        def point(label, read, unknown):
+            before = len(results)
+            try:
+                for text in read():
+                    results.append(("FOUND", label, text))
+            except Exception as error:
+                if self.interrupted:
+                    raise
+                results.append(("NOT KNOWN", label, str(error) if isinstance(error, Refusal) and not isinstance(error, Unread) else unknown))
+            if len(results) == before:
+                results.append(("CLEAN", label, "nothing stayed behind"))
+
+        def cut_off():
+            if ledger or locks:
+                yield (f"an earlier run was cut off. Its lists hold {len(ledger)} temporary roles and {len(locks)} storage locks to put back. "
+                       "Clean up with: sf-bootstrap.sh cleanup --apply")
+
+        def roles(subscription):
+            require(answers[subscription] is not None, "Azure did not give the roles that trust recorded. Run az login with a user who has "
+                    "at least the role Reader on the subscription, check --instance-dir and run audit again")
+            def text(r):
+                who = ("your own user" if r["principalId"] == operator else "an identity of the workflows" if r["principalId"] in identities
+                       else f"an unknown {r.get('principalType') or 'principal'}")
+                return (f"{r.get('roleDefinitionName') or 'a deleted role'} for {who} on {r['scope']}, created {r.get('createdOn') or 'at an unknown time'}. "
+                        "The design does not have this role. If nobody gave it on purpose, and no bootstrap command works on another computer, "
+                        f"remove it with: az role assignment delete --ids {shlex.quote(r['id'])} --subscription {subscription}")
+            webhooks = []
+            for r in answers[subscription]:
+                scope = r["scope"].lower()
+                if name(r["id"]) in permanent | temporary:
+                    continue
+                if scope in groups and name(r["roleDefinitionId"]) in webhook_roles:
+                    webhooks.append(r)
+                # Outside our groups, only our identities and our own custom roles count: the Owner role of the operator, other people
+                # and what a management group gives are not ours.
+                elif (any((scope + "/").startswith(group + "/") for group in groups) or r["principalId"] in identities
+                      or str(r.get("roleDefinitionName")).startswith(f"{variables['prefix']} SF ")):
+                    yield text(r)
+            for r in webhooks:
+                # The Logic App of the budget webhook has this role as long as it exists.
+                # https://learn.microsoft.com/en-us/rest/api/logic/workflows/list-by-resource-group
+                answer = self.az("rest", "--method", "get", "--url",
+                                 f"https://management.azure.com{r['scope']}/providers/Microsoft.Logic/workflows?api-version=2019-05-01")
+                if not isinstance(answer.get("value"), list) or answer.get("nextLink"):
+                    raise Unread("Logic App listing")
+                if r["principalId"] not in [(app.get("identity") or {}).get("principalId") for app in answer["value"]]:
+                    yield text(r)
+
+        def tags(target, entry):
+            vm = self.live_target_vm(entry)
+            if vm is None:
+                return
+            live, now = {key.lower(): value for key, value in azure.live_tags(vm.get("tags") or {}).items()}, _utcnow()
+            finish = f"gh workflow run ph-deploy.yml --repo {self.repo()} --ref main -f target={target}"
+            def delete(key):
+                return (f"Remove it with: az tag update --resource-id {shlex.quote(vm['id'])} --operation Delete "
+                        f"--tags {shlex.quote(key + '=' + live[key])} --subscription {entry['subscription_resource_id'].split('/')[2]}")
+            bad = {key for key in ("sf-approved-sha", "sf-recovery-sha") if key in live and not RELEASE_SHA.fullmatch(live[key])}
+            bad |= {key for key in ("sf-delivery-recipient",) if key in live and not envelope.parse_recipient_tag(live[key])}
+            ends, late = {}, set()
+            for key, cap in (("sf-recovery-until", timeguard.RECOVERY_CAP), ("sf-maintenance-until", timeguard.MAINTENANCE_CAP),
+                             ("expires", timeguard.EXPIRY)):
+                try:
+                    ends[key] = timeguard.instant(live[key]) if key in live else None
+                    if ends[key] and ends[key] > now + cap + timedelta(minutes=5):  # 5 minutes for a clock that is late
+                        late.add(key)
+                except ValueError:
+                    bad.add(key)
+            for key in sorted(bad):
+                yield f"the tag {key} has a value that no run writes. " + (
+                    f"Write a new date with: {finish}" if key == "expires" else
+                    "Do not change it by hand: stop and report it" if key in ("sf-approved-sha", "sf-delivery-recipient") else
+                    delete(key))
+            # A clock that is more than 5 minutes late gives the same result for a correct date, so no command that deletes the tag.
+            for key in sorted(late):
+                yield (f"the tag {key} has a date that is too late: {live[key]}. Check the clock of this computer and run audit again. If the "
+                       "line stays, " + (f"write a new date with: {finish}" if key == "expires" else "stop and report it"))
+            # A date in the past is normal in sf-maintenance-until, which no run removes, and in expires, which ph-ops handles.
+            recovery = [key for key in azure.RECOVERY_TAGS if key in live]
+            if recovery and not (bad | late) & set(recovery) and (len(recovery) == 1 or ends["sf-recovery-until"] <= now):
+                yield (("only the tag " + recovery[0] + " of the two recovery tags is there" if len(recovery) == 1 else
+                        f"the recovery window ended at {live['sf-recovery-until']}, and the recovery tags are still there")
+                       + f". Finish the upgrade as docs/operator/upgrade.md steps 6 and 7 say. Its last command removes the tags: {finish} -f finalize_handoff=true")
+
+        point("Interrupted bootstrap runs", cut_off, "the lists of the private directory are not readable")
+        for subscription in answers:
+            point("Roles, subscription " + subscription, lambda subscription=subscription: roles(subscription),
+                  "Azure did not answer all questions. Run audit again")
+        targets, drill = dict(variables.get("targets", {})), variables.get("drill_target", "drill")
+        if drill not in targets and self.drill_entry(drill, variables):
+            targets[drill] = self.drill_entry(drill, variables)
+        for target, entry in targets.items():
+            point("Tags, target " + target, lambda target=target, entry=entry: tags(target, entry),
+                  "Azure did not answer. Run az login, then run audit again")
+        for status, label, text in results:
+            progress(f"{status}: {label}: {text}")
+        count = {status: sum(result[0] == status for result in results) for status in ("CLEAN", "FOUND", "NOT KNOWN")}
+        progress(f"AUDIT: {count['CLEAN']} CLEAN, {count['FOUND']} FOUND, {count['NOT KNOWN']} NOT KNOWN. NOT KNOWN is not clean: read the line. Nothing was changed")
+        require(not count["FOUND"], "The audit found something that stayed behind. If the last trust --apply stopped early, run it again "
+                "before anything else, because its new roles are not recorded yet. Read each line with FOUND before you run its command")
+        if count["NOT KNOWN"]:
+            raise Unread("The audit could not read everything, so it cannot say that nothing stayed behind")
+
     def revoke(self):
         # Select ONLY actual leaf authorization addresses from state. Never target
         # a module: that could delete storage/identities and their dependencies.
@@ -4300,13 +4469,7 @@ class Bootstrap:
         selected = [s for s in addresses if re.search(r"\.(?:azurerm_federated_identity_credential|azurerm_role_assignment)\.", s)]
         require(selected, "No revocable leaf authorization resources in initialized private trust backend")
         require(all(s.startswith("module.trust.") for s in selected), "Unexpected authorization state addresses")
-        state = json.loads(self.tf("trust", "show", "-json"))
-        def resources(module):
-            yield from module.get("resources", [])
-            for child in module.get("child_modules", []):
-                yield from resources(child)
-        roles = [r for r in resources(state["values"]["root_module"])
-                 if r["address"] in selected and r["type"] == "azurerm_role_assignment"]
+        roles = [r for r in self.trust_roles() if r["address"] in selected]
         require({r["address"] for r in roles} == {s for s in selected if ".azurerm_role_assignment." in s},
                 "Missing revocation role scope inventory")
         scopes = [r["values"]["scope"] for r in roles]
@@ -4337,7 +4500,7 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup", "check", "settings"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup", "check", "settings", "audit"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
@@ -4374,7 +4537,7 @@ def main():
     require(args.mode == "check" or all(getattr(args, name) is None for name in CHECK_OPTIONS),
             ", ".join("--" + name.replace("_", "-") for name in CHECK_OPTIONS) + " apply to check mode only")
     require(args.mode == "check" or not args.no_budget_webhook, "--no-budget-webhook applies to check mode only")
-    require(args.mode != "check" or not args.apply, "check only reads: leave out --apply")
+    require(args.mode not in ("check", "audit") or not args.apply, f"{args.mode} only reads: leave out --apply")
     require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.
@@ -4387,8 +4550,8 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise Refusal("Another bootstrap process holds the local lock") from exc
-        require(not app.lock_ledger or args.mode == "cleanup", "Unrestored storage locks: run cleanup --apply before resuming")
-        require(not app.ledger or args.mode == "cleanup", "Unfinished assignment ledger: run cleanup --apply before resuming")
+        require(not app.lock_ledger or args.mode in ("cleanup", "audit"), "Unrestored storage locks: run cleanup --apply before resuming")
+        require(not app.ledger or args.mode in ("cleanup", "audit"), "Unfinished assignment ledger: run cleanup --apply before resuming")
         require(args.mode == "cleanup" or not list((app.home / "recovery").glob("*/errored.tfstate")), "The recovery folder of the private directory holds an errored.tfstate file: the only copy of what Terraform created in an earlier run. "
                 "Do not delete, share or commit it: stop and report. Every command except cleanup refuses until the state is recovered")
         interruption = {"raised": False}

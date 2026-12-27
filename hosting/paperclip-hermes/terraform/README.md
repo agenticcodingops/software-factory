@@ -284,7 +284,8 @@ Mock plan inspection verifies both actions and both prefix filters.
 RG budgets are `max(5, min(cap, headroom))`, with the approved override using the cap. Alerts are
 50% actual email, 80% and 100% actual deallocation and email, 100% forecast email. The credit budget uses
 70% actual email, 85% and 100% actual deallocation and email, and 100% forecast email;
-`billing_month_verified=false` selects Monthly and **email only** until self-test 7 passes.
+`billing_month_verified=false` selects Monthly and **email only**. Leave it false until Azure has accepted a BillingMonth
+budget for the offer: self-test 7 only plans one and does not ask Azure.
 Email and deallocation action groups are separate, so email thresholds cannot stop a VM.
 The Consumption Logic App and its SF VM Deallocator assignment are in the target RG and its POST
 URI names only the pilot VM. Budgets wait for its role assignment before alerting. It checks budget thresholds and the maintenance tag before deallocating;
@@ -388,8 +389,8 @@ Budget start dates use the current apply month's first day via `timestamp()`, wi
 `ignore_changes` preserving the existing start on ordinary refresh. Terraform evaluates the
 configured start during apply for a new/replaced budget (including approval across a month boundary), so a later target or recreation needs no stale input.
 There is no `budget_start` input. AzureRM 4.81.0 replaces the subscription budget when switching
-`billing_month_verified` from Monthly to BillingMonth; review that temporary protection gap during
-the Owner's self-test 7 rollout. RG budgets round down to whole pounds (minimum five).
+`billing_month_verified` from Monthly to BillingMonth; review that temporary protection gap before
+the switch. Self-test 7 does not show that Azure accepts the new budget. RG budgets round down to whole pounds (minimum five).
 Monetary alerts allow half a penny of rounding tolerance plus floating-point slack at 80%/85%; the 100% override remains exact.
 
 The deallocator rereads VM tags before stopping. Only a valid future maintenance deadline within

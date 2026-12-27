@@ -528,7 +528,9 @@ sent = [json.loads(line[8:]) for line in open(os.environ['CALLS']) if line.start
 assert sent and all(values['host_deallocator_role_ids'] == [role] for values in sent), sent
 assert load('config/instance.tfvars.json')['host_deallocator_role_ids'] == [role]
 # The switch and old-trust-destroy read this trust's accepted roles from the receipt (keyed by its state account).
-assert load('config/receipts/trust-deallocator-roles.json') == {'examplestate': {'vault_subscription_id': os.environ['VAULT_SUB'],
+receipt = load('config/receipts/trust-deallocator-roles.json')
+assert [id.count('/roleAssignments/') + id.count('|') for id in receipt['examplestate'].pop('role_assignment_ids')] == [1, 1, 1]
+assert receipt == {'examplestate': {'vault_subscription_id': os.environ['VAULT_SUB'],
        'deallocator_role_id': own, 'accepted_role_ids': sorted([own, role])}}"
   vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': 'fixture'})"
   run trust --apply
@@ -5812,4 +5814,36 @@ save('config/instance.tfvars.json', v); save('config/host-primary.tfvars.json', 
   run settings --target primary
   [[ "$output" == *'REFUSED: settings takes --target alone'* ]]
   [ ! -s "$CALLS" ]
+}
+
+@test 'audit accepts exactly the roles that trust --apply recorded, and changes nothing' {
+  local before
+  run boot audit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Run trust --apply with this release, then run audit again'* ]]
+  run trust --apply
+  [ "$status" -eq 0 ]
+  vault_edit "
+ids = load('config/receipts/trust-deallocator-roles.json')['examplestate']['role_assignment_ids']
+cloud['assignments'] = [{'id': i, 'scope': i.split('/providers/Microsoft.Authorization')[0], 'principalId': 'operator-placeholder',
+                         'roleDefinitionId': '/x/reader', 'roleDefinitionName': 'Reader'} for i in ids]"
+  before=$(sha256sum "$FAKE_DB")
+  : > "$CALLS"
+  run boot audit
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'AUDIT: 3 CLEAN, 0 FOUND, 0 NOT KNOWN.'* ]]
+  [ "$(sha256sum "$FAKE_DB")" = "$before" ]
+  refute_match -v '^az (role assignment list|group exists|vm list|vm show) ' "$CALLS"
+  # A run that was killed: its temporary role is still there, and only its own list knows it.
+  STICKY_ROLE=1 run trust --apply
+  [ "$status" -eq 1 ]
+  run boot audit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'FOUND: Interrupted bootstrap runs: '*'sf-bootstrap.sh cleanup --apply'* ]]
+  [[ "$output" == *'AUDIT: 2 CLEAN, 1 FOUND, 0 NOT KNOWN.'* ]]
+  # The same role without the list, as after a run on another computer.
+  rm "$SF_INSTANCE_DIR/assignments.json"
+  run boot audit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'FOUND: Roles, subscription '*' for your own user on /subscriptions/'*'az role assignment delete --ids '* ]]
 }
