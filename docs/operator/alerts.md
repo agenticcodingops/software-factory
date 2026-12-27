@@ -27,6 +27,9 @@ closes the other issues that ask for a server in use.
 If the VM was gone before you fenced it, there can also be one `backup-verify-failed` issue for each day from the loss of the VM to the next
 `ph-ops` run after the fence. The check cannot know on which day the VM went away. These issues close when the day is too old for the check.
 
+If the whole resource group of that server is gone, `ph-ops` cannot see that the VM is gone. Its runs stay red with
+`VM observation: failed`, and there is one more issue for each day, until the last start of the server is too old for the check (about 47 days).
+
 ## Do something soon
 
 | Alert | Meaning | What to do | Closes by itself |

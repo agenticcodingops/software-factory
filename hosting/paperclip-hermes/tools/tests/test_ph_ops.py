@@ -881,9 +881,14 @@ class OpsTests(Fixture, unittest.TestCase):
 
     def test_an_unreadable_fenced_server_changes_no_alert_about_its_power(self):
         self.fence()
-        with mock.patch.object(azure,"power_state",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
-        self.assertFalse(self.alert_kinds())
-        self.assertFalse({v[1][0] for v in self.log if v[0] in ("resolve","expire")}&{"stop-outstanding","fenced-running"})
+        self.records=[("start-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(days=9)).isoformat(),stop_due_at=self.now.isoformat()))]
+        for call in ("vm_show","power_state"):
+            with self.subTest(call),mock.patch.object(azure,call,side_effect=RuntimeError):
+                self.log.clear();self.assertIsNone(self.run_ops())
+                self.assertIn("VM observation: failed",self.status_text())
+                self.assertFalse(self.writes)  # an error does not prove that the VM is gone: its last start stays open
+                self.assertFalse(self.alert_kinds())
+                self.assertFalse({v[1][0] for v in self.log if v[0] in ("resolve","expire")}&{"stop-outstanding","fenced-running"})
 
     def test_a_target_that_is_not_fenced_any_more_closes_the_alert_about_it(self):
         closed=("resolve",("fenced-running","primary","ops"))

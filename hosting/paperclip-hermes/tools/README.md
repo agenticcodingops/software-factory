@@ -605,7 +605,8 @@ workflows share one concurrency group, and the maintenance tag is renewed before
   in Azure still holds a fenced VM. An apply that creates a VM refuses with `main-unreadable`: no lock protects a new VM.
 - `ph-ops` sends no command to the host and does not stop it (`ops.fenced_ops`). It opens `fenced-running` when the VM is not off.
 - When the VM is off or gone and its last start has no stop receipt, `ph-ops` writes one with the time of its own run (`ops.observe_stop`).
-  So `ph-backup-verify` counts the days until then as days that the VM ran, and no later day.
+  So `ph-backup-verify` counts the days until then as days that the VM ran, and no later day. Without the resource group, `az vm list`
+  fails. That does not prove that the VM is gone, so `ph-ops` writes no receipt and its run is red.
 - `ph-backup-verify` accepts that no backup is left only if `receipts/<t>/` has the receipt of a good data backup, of any age
   (`backupcheck.backed_up_before`).
 
