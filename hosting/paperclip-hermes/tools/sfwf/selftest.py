@@ -185,6 +185,22 @@ def test7(transport):
     return "fail", "BillingMonth budget not planned"
 
 
+def _renewal_due(target, vm, values):
+    """When ph-ops first has to replace the credential of a deployment, while that is in the future; else None.
+
+    The rule of ops.remint: it waits until the newest credential of this VM ends within REMINT_BELOW, but it replaces it at
+    once when a receipt of the last 7 days is not for this VM and recipient.
+    """
+    try:
+        recent = [value for value in values if now() - timeguard.instant(value["minted_at"]) <= timedelta(days=7)]
+        times = [(*ops.sas_receipt_times(value, target, vm, now()), value) for value in recent]
+        _, expiry, newest = max(times, key=lambda entry: entry[0])
+    except (KeyError, TypeError, ValueError):
+        return None
+    due = expiry - ops.REMINT_BELOW
+    return due if newest.get("writer") != "ph-ops" and now() <= due else None
+
+
 def test8(transport):
     # The read SAS proves mint works; it is never printed, logged or kept.
     token = transport.sas("r", now() + timedelta(minutes=5))
@@ -192,9 +208,19 @@ def test8(transport):
         return "fail", "mint unavailable"
     del token
     vm = transport.vm()
+    values = [value for _, value in transport.receipts()]
+    result, reason = _ops_canary(transport.target, vm, values)
+    due = _renewal_due(transport.target, vm, values) if result == "fail" else None
+    if due is not None:
+        return "unavailable", ("the newest backup credential is from a deployment or a move, and ph-ops does not have to renew it before "
+                               + due.strftime("%Y-%m-%d %H:%M") + " UTC; run this again after a ph-ops run later than that")
+    return result, reason
+
+
+def _ops_canary(target, vm, values):
     expected = envelope.fingerprint(vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
     newest = None
-    for _, value in transport.receipts():
+    for value in values:
         if value.get("writer") != "ph-ops":
             continue  # ph-deploy receipts and receipts without a writer are not ph-ops canary evidence
         minted = timeguard.instant(value["minted_at"])
@@ -205,7 +231,7 @@ def test8(transport):
     minted, value = newest
     if value.get("canary") is not True:
         return "fail", "latest ph-ops SAS receipt records no canary upload"
-    if (value.get("target") != transport.target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
+    if (value.get("target") != target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
             or value.get("recipient_fp") != expected or not timedelta(0) <= now() - minted <= timedelta(days=7)
             or not now() <= timeguard.instant(value["expires_at"]) <= minted + timedelta(days=7)):
         return "fail", "latest SAS receipt not bound to this VM and recipient within 7 days"

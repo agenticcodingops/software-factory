@@ -459,7 +459,7 @@ Shared rules:
 5. The plan identity's read-only Tailscale scopes are enough for a `tailscale_acl` plan with validation.
 6. The plan identity's settings scopes are enough for a `tailscale_tailnet_settings` plan.
 7. Budget `time_grain = BillingMonth` is accepted by the offer. For now this is a speculative plan, which does not ask Azure: a weakening, open until Azure has accepted such a budget. AzureRM 4.81.0 replaces the subscription budget on this switch; review the temporary gap. Budget creation/replacement uses the current apply month's first day (`timestamp()` with `ignore_changes` on the existing start), never a static `budget_start` input.
-8. The mint identity inside approved production mints a delegation SAS (key at account scope), and the target's latest `ph-ops` canary receipt binds a canary upload within the SAS lifetime.
+8. The mint identity inside approved production mints a delegation SAS (key at account scope), and the target's latest `ph-ops` canary receipt binds a canary upload within the SAS lifetime. Reported `unavailable` while the newest SAS receipt is not from `ph-ops` and its credential has 72 hours or more left, because `ph-ops` renews it only after that.
 9. A TCP scan of the public IP from the runner (`nmap -Pn`, top 1,000 ports plus 22, 443 and 9443) finds nothing open. This scan also runs at the end of every `ph-deploy`.
 
 Each failure flips its documented fallback in `instance.tfvars.json` through the push job; no fallback key exists yet (P-H), so every failure is mandatory.

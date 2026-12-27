@@ -22,7 +22,7 @@ ROOT = TOOLS.parents[2]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests" / "fixtures" / "deploy"))
 
-from sfwf import alerts, config, context, envelope, status  # noqa: E402
+from sfwf import alerts, config, context, envelope, status, timeguard  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 
 # The base has no deploy module. Guarded so each named test reports its own failure there;
@@ -323,8 +323,8 @@ class SelftestTestCase(World, unittest.TestCase):
         canary = ("sas-150-1.json", receipt(self.now - timedelta(days=2)))
         cases = {
             "a newer delivery-only ph-ops receipt (restore proof) fails": [canary, ("sas-160-1.json", receipt(self.now - timedelta(days=1), canary=False))],
-            "a receipt without writer or canary evidence fails": [("sas-160-1.json", receipt(self.now - timedelta(days=1), writer=None))],
-            "a ph-deploy receipt is not ph-ops canary evidence": [("sas-160-1.json", receipt(self.now - timedelta(days=1), writer="ph-deploy"))],
+            "a receipt without writer or canary evidence fails": [("sas-160-1.json", receipt(self.now - timedelta(days=5), writer=None))],
+            "a ph-deploy receipt is not ph-ops canary evidence": [("sas-160-1.json", receipt(self.now - timedelta(days=5), writer="ph-deploy"))],
         }
         for name, values in cases.items():
             with self.subTest(name):
@@ -333,6 +333,27 @@ class SelftestTestCase(World, unittest.TestCase):
         with self.subTest("a newer ph-deploy receipt does not hide the latest ph-ops canary receipt"):
             self.transport.receipt_values = [canary, ("sas-160-1.json", receipt(self.now - timedelta(days=1), writer="ph-deploy", canary=False))]
             self.assertEqual(selftest.test8(self.transport)[0], "pass")
+
+    def test_test8_is_unavailable_until_ph_ops_has_to_renew(self):
+        day, receipt = timedelta(days=1), self.transport.receipt
+        old = receipt(self.now - 9 * day)
+        other_vm = dict(receipt(self.now - 5 * day), vm_guid=w.NEW_GUID)
+        # The credential of a deployment is good for 7 days, and ph-ops renews one that has less than 3 days left.
+        for name, values, expected in (
+                ("a new install", [receipt(self.now - day, writer=None)], "unavailable"),
+                ("the last moment before the renewal", [old, receipt(self.now - 4 * day, writer=None)], "unavailable"),
+                ("the renewal is overdue", [old, receipt(self.now - 4 * day - timedelta(seconds=1), writer=None)], "fail"),
+                ("a deployment after the delivery of a restore", [receipt(self.now - 2 * day, canary=False), receipt(self.now - day, writer=None)], "unavailable"),
+                ("ph-ops renews at once after a new VM", [other_vm, receipt(self.now - day, writer=None)], "fail"),
+                ("the old VM is longer ago", [dict(other_vm, minted_at=old["minted_at"]), receipt(self.now - day, writer=None)], "unavailable"),
+                ("only the old VM has a receipt", [other_vm], "fail"),
+                ("no receipt at all", [], "fail")):
+            with self.subTest(name):
+                self.transport.receipt_values = [("sas-" + str(n) + "-1.json", value) for n, value in enumerate(values, 150)]
+                result, reason = selftest.test8(self.transport)
+                self.assertEqual(result, expected, reason)
+                if expected == "unavailable":
+                    self.assertIn("does not have to renew it before " + (timeguard.instant(values[-1]["minted_at"]) + 4 * day).strftime("%Y-%m-%d %H:%M"), reason)
 
     def test_test9_open_port_fails(self):
         self.open_ports = [22]
