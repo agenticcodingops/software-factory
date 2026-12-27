@@ -1027,7 +1027,7 @@ fixed text to avoid echoing possible host secrets. KINDS lists all 44 protocol
 notification kinds, including display-only merge-gate-missing.
 
 The text of `backup-failed` holds the time of the failure (`Failed at ...`). `ph-ops` closes the issue when the receipts have a
-data backup of the same `vm_id` that completed after that time, and the failure is not older than the VM. This time is the only
+data backup of the same `vm_id` that completed after that time, and the failure is not older than the VM. Apart from the marker, this time is the only
 thing that a workflow reads from the text of an alert, and it only closes that one issue. A time that is missing or wrong keeps it open.
 
 A key with a day, a stop or a backup ID closes with its own text when its record is too old to be read, but only in a run that could
