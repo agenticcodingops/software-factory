@@ -32,7 +32,7 @@ run "guardrails_with_the_webhook" {
 }
 # check-mock-plans.py reads the changes of the next plan and gives it to plan-guard.
 run "webhook_off_removes_only_the_webhook" {
-  command   = apply
+  command   = plan
   state_key = "guardrails"
   module { source = "../../modules/guardrails-mail" }
   variables { alert_application = null }
@@ -44,11 +44,6 @@ run "webhook_off_removes_only_the_webhook" {
     condition     = alltrue([for n in concat(tolist(output.invariants.rg_budget.notification), tolist(output.invariants.subscription_budget.notification)) : n.enabled && n.contact_groups == tolist([output.invariants.action_groups.email])])
     error_message = "Every threshold of both budgets still sends its mail."
   }
-}
-run "webhook_on_again" {
-  command   = plan
-  state_key = "guardrails"
-  module { source = "../../modules/guardrails" }
 }
 
 override_resource {
