@@ -748,7 +748,8 @@ application changes. If the server is on, it stays on. If it is off, the run sta
 **Beside other runs.** The tests of the server wait until other runs of the same server end, and later runs wait for them. Do not start it during an
 upgrade that is not finalized, a restore, a move or a teardown.
 
-1. **Once for each release**, let Azure and Tailscale trust the workflow. The install does not do this. Do
+1. **Once for each release**, let Azure and Tailscale trust the workflow. The install does not do this. First go to the public checkout
+   of the release that you have now, and set `SF_INSTANCE_DIR` and `B` again ([A2](first-install.md#a2-create-the-instance-directory)). Then do
    [step 2 of the upgrade page](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) with these differences:
    - the branch is `chore/refs-selftest`, and the release is the one that you have now;
    - in its item 2, add only this entry to `workflow_refs`, under `plan`, `deploy` **and** `mint`. Use the same ending as your other
