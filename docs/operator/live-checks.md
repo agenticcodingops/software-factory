@@ -5,7 +5,7 @@ fake. Do them during and after the [first install](first-install.md). Each check
 **Report back** box: send what it asks for, [without your names and IDs](README.md#how-to-report).
 
 Before you put real data on the server, do [P1](#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and
-the [restore drill](#restore-drill-can-you-open-a-real-backup). Do the [self-tests](#run-the-self-tests) too: they are complete about 4 days after the install.
+the [restore drill](#restore-drill-can-you-open-a-real-backup). Do the [self-tests](#run-the-self-tests) too: they are complete about 5 days after the install.
 
 When the host runs normally, do the [alert drills](alert-drills.md) too. They prove that the
 dead-man, token-expiry and cancelled-run alerts really fire.
@@ -722,9 +722,9 @@ correct for this night and does not mean that the backup of step 5 is bad.
 
 ## Run the self-tests
 
-**When.** After [C1](#c1-finalize-the-first-install), best 4 days or more after the last `ph-deploy` run, and **before you put real data on the
-server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` does not have to renew the backup credential yet, and the
-other tests count. The line says from which time on you can run it again. Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
+**When.** After [C1](#c1-finalize-the-first-install), best 5 days or more after the last `ph-deploy` run, and **before you put real data on the
+server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` did not have to renew the backup credential yet, and the
+other tests count. The line says after which `ph-ops` run you can run it again. Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
 
 **What it proves.** The workflow `ph-selftest` checks some things that the repository can only imitate
 ([ADR 0001](../adr/0001-azure-deployment.md#risks-and-open-questions), risks 3, 4 and 5). A run checks one server: start one for each server that you have.
@@ -791,7 +791,7 @@ upgrade that is not finalized, a restore, a move or a teardown.
    test 9: pass: port scan: no open port
    ```
 
-   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 days after a deployment. The Status issue
+   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 to 5 days after a deployment. The Status issue
    has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
    Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](first-deploy.md#2-allow-the-sizes-once).
 5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
@@ -817,8 +817,8 @@ upgrade that is not finalized, a restore, a move or a teardown.
 | `test 1: unavailable: ...` | Azure was late with its Activity Log. The other two places are good. Run it again another day |
 | `test 1: fail: ...` with `shows a protected parameter` | Report it. The value was a random one, and your real secrets are encrypted, so you do not have to change them |
 | `test 5` or `test 6: fail: Tailscale left out, or has another value than your configuration: ...` | Compare the named settings with the Tailscale admin console. If one is different there, somebody changed it, or a merged change is not deployed yet. If they are the same, the `plan` identity cannot read them: do [A10](first-install.md#a10-federate-tailscale-tailscale) again |
-| `test 8: unavailable: ...` | Normal in the first 4 days after a deployment. Run it again after the time in the line, when a `ph-ops` run has ended |
-| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
+| `test 8: unavailable: ...` | Normal in the first 4 to 5 days after a deployment. Run it again after the `ph-ops` run that the line describes. The server must be on during that run |
+| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had time to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
 | `test 9: fail: port-scan-open` | Run `ph-power` with `action=stop`, and report it |
 | `test 9: fail: port-scan-incomplete` | Run it again once |
 | `error or malformed response` in any test | The test could not finish, and the log does not say why. In test 4, 5 or 6, first check the two names of step 1 in `federation.json` on `main`. Run it again once. If it comes back, report it |
