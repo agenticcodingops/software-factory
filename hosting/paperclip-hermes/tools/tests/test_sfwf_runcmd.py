@@ -139,6 +139,18 @@ else:
         runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "set-backup-credential"], protected=ciphertext)
         self.assertIn("--protected-parameters", self.calls()[0])
 
+    def test_the_echo_check_is_one_fixed_script_and_keeps_the_answers(self):
+        ciphertext, answers = envelope.Ciphertext(b"age-encryption.org/v1\nfixture"), []
+        for argv, mode, protected in (([runcmd.ECHO_CHECK], "normal", None), ([runcmd.ECHO_CHECK, "/etc"], "normal", ciphertext),
+                                      ([runcmd.ECHO_CHECK], "recovery", ciphertext)):
+            with self.subTest(argv=argv, mode=mode), self.assertRaises(ValueError):
+                runcmd.RunCommand("demo", "sf-fixture", mode).run(argv, protected=protected)
+        self.assertEqual(self.calls(), [])
+        runcmd.RunCommand("demo", "sf-fixture").run([runcmd.ECHO_CHECK], protected=ciphertext, answers=answers)
+        create = self.calls()[0]
+        self.assertEqual(create[create.index("--script") + 1], runcmd.ECHO_SCRIPT)
+        self.assertEqual([sorted(answer) for answer in answers], [[], ["instanceView"]])  # create and show
+
     def test_protected_script_reads_named_environment_parameter(self):
         ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
         kit = self.root / "kit"
