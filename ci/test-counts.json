@@ -17,7 +17,7 @@
     ]
   },
   "bats-ci": {"floor": 28, "must_run": []},
-  "bats-bootstrap": {"floor": 242, "must_run": []},
+  "bats-bootstrap": {"floor": 243, "must_run": []},
   "terraform-host": {"floor": 47, "must_run": []},
   "terraform-host-no-webhook": {"floor": 11, "must_run": []},
   "terraform-tailnet": {"floor": 14, "must_run": []},

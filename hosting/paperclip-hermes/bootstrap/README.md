@@ -108,6 +108,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    the operator and every reviewer. With read or triage its approval would not count,
    so init stays operator-only and names the role in its `MERGE MODE` line. The login
    is saved in private bootstrap.json.
+   When init is operator-only, a `NOTICE` names each open bootstrap pull request of an
+   earlier run that still removes the code owner of the callers. Do not merge it: close
+   it, or correct the reason in the `MERGE MODE` line and rerun init. Init does not close
+   it, because a failed read also gives operator-only.
    [CODEOWNERS uses the last matching pattern, including an empty owner list](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
    Init first sets [Actions workflow permissions](https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository)
    to read and can_approve_pull_request_reviews false and verifies the readback;
@@ -1201,7 +1205,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
-| Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
+| Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init names an open carve-out pull request when its conditions no longer hold`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
 | Actions settings and no receipt | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and names step A11 without a rulesets receipt` |
 | Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear works without a machine user in operator-only mode alone`, `gate-clear writes the exact clearance and reads it back`, `gate-clear lists every touching commit since the old anchor and refuses an incomplete list`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
 | Interrupted and concurrent clearance writes | `init interrupted while it reads the merge mode stages no operator-only CODEOWNERS`, `init never repeats an interrupted first clearance or replaces one written meanwhile`, `rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh` |

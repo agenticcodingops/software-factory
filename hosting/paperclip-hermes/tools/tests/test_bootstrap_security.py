@@ -258,6 +258,8 @@ class BootstrapSecurityTests(unittest.TestCase):
                         return [{'name': 'instance'}]
                     if path == 'repos/sample/instance':
                         return {'private': True, 'default_branch': 'main'}
+                    if path.startswith('repos/sample/instance/pulls?'):
+                        return []
                     if path == 'repos/example-org/example-instance':
                         return {'id': 9}
                     if path == 'orgs/example-org/teams/example-release-team':

@@ -4095,6 +4095,31 @@ PY
   done
 }
 
+@test 'init names an open carve-out pull request when its conditions no longer hold' {
+  carveout_start
+  run carveout_boot --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'MERGE MODE required-workflow'* ]]
+  [[ "$output" != *'NOTICE do not merge pull request'* ]]
+  # Beside pull request 1: the branch of a fork, another branch name, an inherited CODEOWNERS and one with an owner.
+  python3 - <<'PY'
+import base64,json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); first=d['pulls'][0]['head']; owners='.github/CODEOWNERS'
+d['roles']={'example-machine-user':'read'}; d['fork_pulls']=[2]
+for name in ('sf-bootstrap-'+'2'*20,'other','sf-bootstrap-'+'4'*20,'sf-bootstrap-'+'5'*20):
+ d['pulls'].append({'head':name}); d['branches'][name]=dict(d['branches'][first]); d['fork_files'][name]=dict(d['fork_files'][first])
+d['fork_files']['sf-bootstrap-'+'4'*20][owners]=d['branches'][first][owners]
+d['branches']['sf-bootstrap-'+'5'*20][owners]=base64.b64encode(b'.github/workflows/ph-*.yml @first\n').decode()
+p.write_text(json.dumps(d))
+PY
+  run carveout_boot --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'MERGE MODE operator-only: machine user role read cannot give a required approval'* ]]
+  [ "$(grep -o 'NOTICE do not merge pull request [0-9]*' <<< "$output")" = 'NOTICE do not merge pull request 1' ]
+  carveout_assert_branch operator-only
+}
+
 @test 'init computes merge mode before staging and stages the receipt and carve-out in one run' {
   carveout_start
   carveout_main
