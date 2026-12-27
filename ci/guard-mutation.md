@@ -98,7 +98,7 @@ These IDs refer to mutmut 3.9.0. For each guard, function and number below, the 
 | `is_federated_credential` | 48, 59 | A larger or no split limit leaves the part before the first `@` unchanged. |
 | `federated_credential_values` | 51, 52 | The pattern ignores case. |
 | `tool_addresses` | 3, 5 | Python looks up encoding names without regard to case, and the runner reads UTF-8 by default. |
-| `host_reader_checks` | 151 | `stored_custom_data` reads `vm_required` only as true or false, and `None` is false. |
+| `host_reader_checks` | 162 | `stored_custom_data` reads `vm_required` only as true or false, and `None` is false. |
 | `trust_reader_checks` | 5, 11 | Python looks up encoding names without regard to case, and the runner reads UTF-8 by default. |
 | `reader_findings` | 18 | No tool names a stack without a name, so an empty name in the set adds no finding. |
 | `credential_findings` | 29, 31, 34 | The default for a missing action is not an action that lists keys. |
