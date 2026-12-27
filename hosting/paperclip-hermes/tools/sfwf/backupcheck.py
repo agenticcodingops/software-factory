@@ -13,9 +13,11 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 
 from . import azure, context, ops, timeguard
 
+# kit_modified is not required: a backup of v0.11.0 or earlier does not have it.
 METADATA = frozenset("kit_commit image_digests image_count schema schema_count recipient_fp target vm_id backup_id completed_at reason".split())
 
 
@@ -97,6 +99,33 @@ def caught_up(day, stamps, hours):
     return round((after - before) / timedelta(hours=1))
 
 
+def backed_up_before(target, storage_account):
+    """True when the vault has the receipt of a good backup of this target, of any age: receipts have no lifecycle.
+
+    A workflow writes backup-<stop>-<backup id>.json only after a good data backup before a stop, so its name is enough. The
+    kit's own <backup id>.json is also there for a nightly backup, but it can be of a canary, which holds no data: read it.
+    """
+    prefix = "receipts/" + target + "/"
+    listed = {item.get("name", "").removeprefix(prefix): item for item in
+              azure.blob_list(target, storage_account, "backups", prefix, identity="ops")}
+    if any(re.fullmatch(r"backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name) for name in listed):
+        return True
+    end = time.monotonic() + ops.RECEIPT_SECONDS
+    for name, item in listed.items():
+        size = item.get("properties", {}).get("contentLength")
+        if not re.fullmatch(r"[0-9a-f]{32}\.json", name) or type(size) is not int or size > ops.RECEIPT_BYTES:
+            continue
+        if time.monotonic() >= end:
+            raise context.WorkflowError("ops-failed", "receipt download time used up")
+        try:
+            value = ops.download_receipt(target, storage_account, prefix + name)
+        except ValueError:
+            continue
+        if value.get("target") == target and value.get("success") is True and value.get("data_backup") is True:
+            return True
+    return False
+
+
 def verify(target=None, *, clock=None):
     probing = preflight()
     target = target or os.environ["SF_TARGET"]
@@ -135,7 +164,12 @@ def verify(target=None, *, clock=None):
         backups = [v for v in backups if v.get("blob") in names or
                    run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
         days, previous = set(), None
-        if not backups:
+        if not backups and run.receipts_valid and ops.fenced(target) and backed_up_before(target, storage_account):
+            # Nothing makes a new backup of a server that stays off. An alert from before it was fenced stays open.
+            passed.discard("ops")
+            run.lines.append("fenced: no backup from the last 45 days is left. There was a good one before: Azure deletes each backup "
+                             "45 days after it was made")
+        elif not backups:
             finding("No successful data backup receipts found in the verification window.", "ops")
         for backup in backups:
             key = backup["backup_id"]
@@ -205,6 +239,13 @@ def verify(target=None, *, clock=None):
         if run.receipts_valid:
             run.notifications.expire("backup-verify-failed", target, "[0-9a-f]{32}", {backup["backup_id"] for backup in backups},
                                      "Closed: this backup is older than the 45 days that the weekly check reads.")
+            window_days = {"day-"+(oldest_day+timedelta(days=age)).isoformat() for age in range(46)}
+            run.notifications.expire("backup-verify-failed", target, "day-[0-9]{4}-[0-9]{2}-[0-9]{2}", window_days,
+                                     "Closed: this day is older than the 45 days that the weekly check reads. "
+                                     "This does not mean that a backup of that day was found.")
+            run.notifications.expire("backup-verify-failed", target, "stop-[A-Za-z0-9_-]+", {"stop-"+v["stop_operation_id"] for v in stops},
+                                     "Closed: this stop is older than the records that the weekly check reads. "
+                                     "This does not mean that a backup before that stop was found.")
     def guarded_check():
         try:
             # One validated vault session for the whole metadata/header loop.

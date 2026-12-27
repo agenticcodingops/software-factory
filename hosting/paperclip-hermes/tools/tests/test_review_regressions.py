@@ -144,7 +144,7 @@ class ReviewTests(unittest.TestCase):
                     self.assertFalse(destination.exists())
 
     def test_actual100_routes_and_recheck_observe_new_maintenance(self):
-        text = (BASE / "modules/guardrails/main.tf").read_text()
+        text = "".join((BASE / "modules/guardrails" / name).read_text() for name in ("main.tf", "webhook.tf"))
         notifications = re.findall(r'actual100 = \{ threshold = 100, type = "Actual", action = ([^}]+)\}', text)
         self.assertEqual([item.strip() for item in notifications], ['"deallocate"', 'var.billing_month_verified ? "deallocate" : "email"'])
         expressions = re.findall(r'expression\s*=\s*"(@.*)"', text)

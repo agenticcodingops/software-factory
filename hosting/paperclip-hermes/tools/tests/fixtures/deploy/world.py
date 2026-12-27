@@ -145,7 +145,8 @@ class DeployWorld:
                            tailnet_operator_login="operator@example.com",
                            fixture_repository="example-org/fixture", hermes_model="example-model")
         self.host_values = {"vm_size": "Standard_B2as_v2", "shutdown_time": "2300", "timezone": "UTC"}
-        self.target_status = "active"
+        self.target_status = "active"  # at the commit of the run
+        self.main_status = "active"  # at main's live head; None: GitHub does not answer
         self.spent, self.forecast, self.cost_error = 100.0, 200.0, None
         self.failing = set()
         self.lint_operators = []
@@ -305,6 +306,10 @@ class DeployWorld:
     # ------------------------------------------------------------ GitHub
 
     def github(self, path, *args, **kwargs):
+        if "/contents/config/targets/" in path:  # config.status_on_main
+            if self.main_status is None:
+                raise RuntimeError("fixture")
+            return {"status": self.main_status}
         self.log.append(("github", path))
         if "/issues" in path:
             raise AssertionError("issues are never decision inputs")
@@ -346,6 +351,7 @@ class DeployWorld:
         return self.power if self.vm_present else None
 
     def start(self, target):
+        config.refuse_fenced(target)
         self.log.append(("start",))
         self.hook("start")
         self.power = "running"

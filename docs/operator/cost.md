@@ -153,6 +153,9 @@ month of 31 days (744 hours). **They are right only if nothing else in the subsc
 | The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail. Azure stops the VM only if `billing_month_verified` is `true`. The default is `false` |
 | Azure's schedule | `shutdown_time`. Not with `always_on` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
 
+Without the [budget webhook](first-install.md#install-without-the-budget-webhook) (`budget_webhook` is `false`), the two rows of
+the Azure budgets do not apply: Azure only sends the mails.
+
 With `always_on`, each stop in this table also opens the issue `host-off: <target>` ([what to do](#the-issue-host-off-target)).
 
 **The mails at 80 % and 100 % are new.** Release v0.10.1 and earlier do not send them. An existing server gets them with the
@@ -161,7 +164,7 @@ With `always_on`, each stop in this table also opens the issue `host-off: <targe
 **"Yes" is not a guarantee.** If the backup fails, or the server does not answer, the workflow stops the VM all the same.
 Nothing is deleted: the data stays on the disk, but the newest changes are in no backup. The run is then red. After a failed
 backup you also see the issue `backup-failed: <target>`. Start the server with `ph-power`: this takes a new backup. If the
-run is green, close the issue. If not, report it.
+run is green, the next `ph-ops` run closes the issue. If not, report it.
 
 `ph-cost-guard` compares the real cost with 80 % and 100 % of the first budget and 85 % and 100 % of the second. It
 acts some days early, because Azure reports cost late (`thresholds` in
@@ -208,7 +211,7 @@ This can happen because of a budget, a missing payment method or an outage at Gi
 | The check that backups exist, and the backup that `ph-ops` takes after a missed one | lost | lost |
 | The nightly backup on the server | runs only if the server is on at that time | goes on for about 3 to 7 days. Then its credential expires, because only the workflows renew it |
 | `ph-power` and `ph-deploy` | do not run | do not run |
-| The Azure budgets | still send mails, and the one of the resource group still stops the server | the same. **Nothing else stops this server** |
+| The Azure budgets | still send mails, and the one of the resource group still stops the server. **Without the [budget webhook](first-install.md#install-without-the-budget-webhook) they only send mails**, and nothing stops the server because of its cost | the same, always with the webhook. **Nothing else stops this server** |
 
 What to do:
 
@@ -241,7 +244,8 @@ Read the text of the issue. There are three kinds.
 2. Open **Cost analysis** for the subscription in the Azure portal. Group by resource group. See what costs the most:
    it may be something else than this server.
 3. Remove or stop what you do not need there.
-4. Wait. The issue closes itself after a daily run with a low enough forecast, or in the next billing period.
+4. Wait. The issue closes itself after a daily run with a low enough forecast, or in the next billing period. It also closes when
+   the target has no VM any more. This does not say that the cost is low: a disk that is still there costs money.
 5. Raise `monthly_credit` only if the subscription really has more credit or, without a credit, if you accept a
    higher total. It is in `config/instance.tfvars.json` and in
    `config/host-<target>.tfvars.json`: change both in one pull request.
@@ -331,6 +335,9 @@ that you can allow.
 | `<target>-subscription` | 70 % actual | the subscription used 70 % of the credit | look at **Cost analysis** |
 | `<target>-subscription` | 85 % or 100 % actual | nearly all of the credit is used | stop the VM with `ph-power` yourself. With the default setting nothing else does it because of this mail. With `billing_month_verified` set to `true`, Azure stops it |
 | `<target>-subscription` | 100 % forecast | the credit will probably not last | as for `cost-forecast` |
+
+Without the [budget webhook](first-install.md#install-without-the-budget-webhook), no mail means that Azure stops the server. Stop it
+with `ph-power` yourself.
 
 If the subscription has a [spending limit](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit)
 and the credit ends, Azure disables the subscription and stops the VM. Storage becomes read-only: if the vault is in the

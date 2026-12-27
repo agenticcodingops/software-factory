@@ -36,6 +36,12 @@ def test_the_soak_run_stays_out_of_the_pull_request_suite():
     assert collect('e2e/soak_backup_cycles.py') == ['e2e/soak_backup_cycles.py::test_nightly_backups_do_not_accumulate']
 
 
+def test_the_installation_on_a_new_host_stays_out_of_the_other_suites():
+    # It needs a machine without Docker.
+    assert not [name for name in collect('e2e') if 'new_host' in name]
+    assert collect('e2e/new_host.py') == ['e2e/new_host.py::test_bootstrap_on_a_new_host']
+
+
 @pytest.mark.parametrize('usage, expected', [
     ('0B / 0B', 0), ('196KiB / 1.952GiB', 196 * 1024), ('5.5MiB / 1.952GiB', 5767168), ('1.5GiB / 15.6GiB', 1610612736)])
 def test_memory_of_docker_stats(soak, usage, expected):

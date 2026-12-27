@@ -114,8 +114,9 @@ def reason_of(exc):
 
 
 def cause_of(exc):
-    """reason_of, and for a failed Terraform call the part of its error that terraform._safe_cause lets through."""
-    return reason_of(exc) + (" (" + exc.guidance + ")" if exc.outcome == "terraform-failed" and exc.guidance else "")
+    """reason_of, and the part of a Terraform error that terraform._safe_cause lets through or the text of config.refuse_fenced."""
+    told = exc.outcome == "terraform-failed" or exc.reason in ("target-fenced", "main-unreadable")
+    return reason_of(exc) + (" (" + exc.guidance + ")" if told and exc.guidance else "")
 
 
 def _sigterm(signum, frame):
@@ -285,10 +286,11 @@ def later_stop(target):
 
 
 def cleanup(job):
-    t = job.target
+    t, cleared = job.target, False
     if job.maintenance:
         try:
             azure.set_maintenance(t, now() + LAPSE, now=now())
+            cleared = True
             job.line("maintenance cleared (60-second lapse)")
         except Exception:
             job.line("maintenance clear failed: the deadline lapses within its 2 h cap")
@@ -296,7 +298,9 @@ def cleanup(job):
         run, attempt = job.stamp()
         try:
             alerts.open_or_update("host-run-cancelled", t, run + "-" + attempt, "host-run-cancelled: " + t,
-                                  job.workflow + " was cancelled; maintenance was cleared. " + (
+                                  job.workflow + " was cancelled; " + (
+                                      "maintenance was cleared. " if cleared else
+                                      "maintenance was not cleared: if the run had set it, it ends by itself within 2 hours. ") + (
                                       "The run was changing the VM size, so the host may be off. NEXT: dispatch ph-deploy again with "
                                       "the same inputs. " + THEN_START + start_command(t) if job.resizing else
                                       "The run did not stop the VM (a cancelled step has seconds, not minutes). If the VM is on: "
@@ -395,7 +399,9 @@ def prepare(job, vm):
     if job.power in ("deallocated", "stopped"):
         try:
             azure.start(t)
-        except context.WorkflowError:
+        except context.WorkflowError as exc:
+            if exc.reason == "target-fenced":
+                raise
             # A VM that cannot start on its size could never reach resize(), which needs the host for its backup.
             if job.wanted_size is None or job.wanted_size.lower() == vm["vm_size"].lower():
                 raise
@@ -1285,13 +1291,13 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     t, sha = job.target, job.sha
     tags = vm["tags"]
     approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
-    entries = caller_entries(t, source)
+    entries, live = caller_entries(t, source), main_callers(t, source)
     requested = opts.get("vm_size", "")
     if requested and rs and sha == rs:
         raise refused("invalid-input", "vm_size is refused at the recovery SHA: this run can only roll back")
     if (not opts["finalize_handoff"] and rs and sha == rs
-            and not (approved == rs and all(value == rs for value in entries.values()))):
-        # Before any run command. With sf-approved-sha and every caller entry back at the recovery SHA, the run
+            and not (approved == rs and all(value == rs for value in live.values()))):
+        # Before any run command. With sf-approved-sha and every caller entry on main back at the recovery SHA, the run
         # may only remove authority, which is allowed after expiry; rollback() checks the journal (issue 83 P-L).
         live_recovery_until(tags, rs=rs)
     prepare(job, vm)
@@ -1309,13 +1315,17 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         elif not opts["finalize_handoff"]:
             return finish_install(job, vm, names, source, tag)
     mode = decide(job, opts, tags, entries, last)
+    # As well as decide's check of the dispatch commit, never instead of it: that one stops a run which waited while a later
+    # release was installed and handed over.
+    if mode in ("upgrade", "reapply") and unresolved(tags, live):
+        raise refused("handoff-unresolved", "an ops caller entry changed on main after this run was started; dispatch ph-deploy again")
     job.line("mode: " + mode)
     if requested and mode not in ("upgrade", "reapply"):
         raise refused("invalid-input", "vm_size is refused in the mode " + mode + "; dispatch ph-deploy without it first")
     if mode == "finalize":
         return finalize(job, entries, approved, source)
     if mode == "rollback":
-        return rollback(job, opts, vm, entries, source, tag, last)
+        return rollback(job, opts, vm, live, source, tag, last)
     if mode == "upgrade":
         runcmd.require_source(t)  # before anything changes; _run checks again just before the fetch
     start_services(job, vm)
@@ -1407,7 +1417,9 @@ def power_on(job):
     job.off_since, failed = None, False
     try:
         azure.start(job.target)
-    except context.WorkflowError:
+    except context.WorkflowError as exc:
+        if exc.reason == "target-fenced":
+            raise
         failed = True
     if not runs(job.target, start_failed=failed):
         raise context.WorkflowError("start-failed", "the VM does not run")
@@ -1627,7 +1639,7 @@ def backup_since(target, vm, start):
 def publish_tags(job, previous, source):
     """6.5 step 10: recovery tags first, then the approved tag; each re-checked and read back."""
     t, sha = job.target, job.sha
-    entries = caller_entries(t, source)
+    entries = main_callers(t, source)
     tags = azure.vm_tags(t)
     if any(value != previous for value in entries.values()):
         raise refused("tags-changed", "the ops callers moved before the tag write")
@@ -1651,7 +1663,7 @@ def publish_tags(job, previous, source):
     elif tags.get("sf-recovery-sha") != previous:
         raise refused("tags-changed", "a different recovery SHA is present")
     until = live_recovery_until(tags, rs=previous)  # keep an existing deadline; never extend it
-    entries = caller_entries(t, source)
+    entries = main_callers(t, source)
     tags = azure.vm_tags(t)
     if (any(value != previous for value in entries.values()) or tags.get("sf-approved-sha") != previous
             or tags.get("sf-recovery-sha") != previous):
@@ -1818,7 +1830,7 @@ def rollback(job, opts, vm, entries, source, tag, last):
             if result.exit_code or not healthy(health):
                 raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
         tags = azure.vm_tags(t)
-        if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
+        if tags.get("sf-recovery-sha") != sha or main_callers(t, source) != entries:
             raise refused("tags-changed", "state changed before the approved-tag restore")
         live_recovery_until(tags, rs=sha)
         if tags.get("sf-approved-sha") != sha:

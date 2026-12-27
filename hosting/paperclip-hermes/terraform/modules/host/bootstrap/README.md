@@ -348,9 +348,8 @@ Cloud-init scopes the embedded key with `signed-by=$KEY_FILE`; boot fetches no
 signing key. The review-time test hashes the armor against the constant above.
 The KB does not establish that apt installs always disable auto-update, and
 [Tailscale update docs](https://tailscale.com/kb/1067/update) describe tailnet
-settings enabling updates for new devices. No code of this repository updates
-Tailscale after that: the operator does it
-[once a month](../../../../../../docs/operator/first-deploy.md#update-docker-and-tailscale-once-a-month).
+settings enabling updates for new devices. After that, a timer of the kit updates
+Tailscale [once a day](../../../../../../docs/operator/first-deploy.md#docker-and-tailscale-update-by-themselves).
 Cloud-init never runs `tailscale up`.
 
 ## Release provenance and follow-ups

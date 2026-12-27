@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import azure, context, selfref
+from . import azure, config, context, selfref
 
 TOOLS = Path(__file__).resolve().parents[1]
 ROOT = TOOLS.parents[2]
@@ -157,7 +157,10 @@ def _saved_plan(working_dir, variables, *, target, identity, side="target", spec
         if speculative:
             args.append("-refresh=false")
         auth = dict(target=target, identity=identity, side=side)
-        tf(working_dir, "init", "-input=false", **auth)
+        # This setting selects a module source, which init must know. The default needs no option.
+        # https://developer.hashicorp.com/terraform/language/modules/configuration
+        webhook = ["-var=budget_webhook=false"] if variables.get("budget_webhook") is False else []
+        tf(working_dir, "init", "-input=false", *webhook, **auth)
         tf(working_dir, *args, **auth)
         data = json.loads(tf(working_dir, "show", "-json", str(path), **auth))
         return HostPlan(path, data, variables, Path(working_dir), directory)
@@ -367,6 +370,7 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
                 raise context.WorkflowError("refused", "no accepted custom_data candidate", "resume from the interrupted run's SHA (Re-run failed jobs) or rebuild")
         derived = azure.agent_digest(accepted)
         creates = _creates_vm(plan.data)
+        config.refuse_fenced(target, creates=creates)
         tf(directory, "apply", "-input=false", str(plan.path), **auth)
         post = azure.vm_show(target)
         if not post:

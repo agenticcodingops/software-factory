@@ -1,6 +1,8 @@
 """Read caller configuration exclusively through the contents API at a trusted SHA."""
 
+import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import uuid
@@ -42,11 +44,67 @@ def instance():
 
 
 def target(name=None):
-    import os
     name = name or os.environ.get("SF_TARGET", "")
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
         raise ConfigError("invalid target")
     return load("config/targets/" + name + ".json")
+
+
+def inactive(name, status, *, on_main=False):
+    """The refusal of a run for a target whose status is not active. It says what the operator can do.
+
+    on_main: the status is from status_on_main. Every other caller reads the file at the commit of the run, and a re-run
+    keeps that commit.
+    """
+    where = "config/targets/" + name + ".json " + ("on main" if on_main else "at the commit of this run")
+    again = "" if on_main else ". If main says active now, dispatch a new run: a re-run reads the old commit again"
+    if status == "fenced":
+        return context.WorkflowError("refused", "target-fenced", where + " says fenced: this server must stay off, so this "
+                                     "workflow does not act on it. If the server runs, stop it with ph-power action=stop. To use it "
+                                     "again: docs/operator/restore.md, \"Go back to the old server\"" + again)
+    known = isinstance(status, str) and re.fullmatch(r"[a-z-]{1,30}", status)
+    return context.WorkflowError("refused", "target-not-active", "the status in " + where + " is "
+                                 + (status if known else "missing or unknown") + ". This workflow acts only on an active target" + again)
+
+
+def status_on_main(name):
+    """The status of the target on the default branch as it is now, or None when GitHub does not give it.
+
+    Every other read of this file is at the commit of the run. A run that waited for its approval, or a re-run, still
+    sees the old status there. No ref in the URL means the default branch.
+    https://docs.github.com/en/rest/repos/contents#get-repository-content
+    """
+    for wait in (0, 5, 15):
+        time.sleep(wait)
+        try:
+            return context.github(context.repo_path() + "/contents/config/targets/" + name + ".json", raw=True).get("status")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+        except OSError:
+            pass
+        except Exception:
+            return None
+    return None
+
+
+def refuse_fenced(name, *, creates=False):
+    """Refuse to start or to create the VM of a target that main calls fenced now, also when this run began before.
+
+    When main cannot be read, a start goes on: the commit of the run says active, a server must not stay off because GitHub
+    does not answer, and the lock in Azure still holds a fenced server. A new VM has no such lock and nothing is off
+    without it, so its creation refuses.
+    """
+    if (os.environ.get("SF_WORKFLOW"), os.environ.get("GITHUB_JOB")) == ("ph-move.yml", "decommission"):
+        return  # starts the fenced source once, for its last backup before the destroy
+    status = status_on_main(name)
+    if status == "fenced":
+        raise inactive(name, status, on_main=True)
+    if status is None and creates:
+        raise context.WorkflowError("refused", "main-unreadable", "GitHub did not give config/targets/" + name + ".json on main, so this "
+                                    "run cannot tell whether the server must stay off. No VM was created. Run it again")
+    if status is None:
+        print("target status on main: not readable; the start goes on, because the commit of this run says that the target is active")
 
 
 def active_targets():
@@ -235,6 +293,15 @@ def always_on(name):
         return False
 
 
+WEBHOOK_OFF = ("budget_webhook is false: no Azure budget stops the server, the budgets only send mails. A stop because of cost then "
+               "depends on GitHub Actions alone")
+
+
+def webhook_variables(values):
+    """The values of a host file with budget_webhook as a bool: only a JSON false turns the webhook off."""
+    return dict(values, budget_webhook=values["budget_webhook"] is not False) if "budget_webhook" in values else dict(values)
+
+
 def host_variables(values, name, instance, entry):
     """The values of a host file as input of the host stack: a present always_on becomes the decision above.
 
@@ -242,13 +309,14 @@ def host_variables(values, name, instance, entry):
     that the tools still treat as a daily-stop host.
     https://developer.hashicorp.com/terraform/language/expressions/types#type-conversion
     """
-    return dict(values, always_on=always_on_value(values, name, instance, entry)) if "always_on" in values else dict(values)
+    values = webhook_variables(values)
+    return dict(values, always_on=always_on_value(values, name, instance, entry)) if "always_on" in values else values
 
 
 def load_host_variables(name):
     """host_variables at the trusted SHA. Every workflow that plans or applies the host stack starts here."""
     values = load("config/host-" + name + ".tfvars.json")
-    return host_variables(values, name, instance(), target(name)) if "always_on" in values else values
+    return host_variables(values, name, instance(), target(name)) if "always_on" in values else webhook_variables(values)
 
 
 # The sizes that this host can run on: AMD x64 with a SCSI disk controller and at least 8 GiB, without a local disk. The host
@@ -337,6 +405,9 @@ def always_on_refusal(values, name):
     """
     if values.get("always_on") is not True:
         return None
+    if values.get("budget_webhook") is False:
+        return ("always_on needs the budget webhook: remove budget_webhook or always_on from config/host-" + name + ".tfvars.json. "
+                "Only the webhook still stops this server when GitHub Actions does not run")
     email, application = values.get("operator_email"), values.get("alert_application")
     missing = [] if isinstance(email, str) and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", email) else ["operator_email"]
     for key in ("object_id", "identifier_uri", "monitor_application_id"):

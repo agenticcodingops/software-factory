@@ -289,7 +289,7 @@ six hours, write a larger number. The usual reasons:
 | `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
 | `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before `shutdown_time`. This also holds with `always_on`: the server does not stop then, but its nightly backup starts 45 minutes before that time |
-| `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
+| `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder, or `budget_webhook` is `false`. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
 | `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](#switch-it-on). Nothing in Azure changed |
 | `resize-failed` | the size change did not work. Read the text: the server runs on the old size, or it is **off**. See [If the run stops with `resize-failed`](#if-the-run-stops-with-resize-failed) |
 | `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](#change-the-size)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
@@ -417,7 +417,8 @@ your GitHub notification settings now. Within 24 hours:
    Before committing, check that `git status` lists no ledger file from
    [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
    [review and merge](first-install.md#review-and-merge) the PR. Merge it only when no `ph-deploy` run waits for approval
-   or works: such a run still uses the callers from before the merge.
+   or works: such a run still uses the configuration from before the merge, and a changed caller can stop it with
+   `handoff-unresolved` or `tags-changed`. If that happens, dispatch `ph-deploy` again.
 
    Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
    summary says `head configuration refused: untrusted-context: credential configuration changed:
@@ -784,7 +785,8 @@ real Azure server**. Use it only with data that you can lose. Before we call it 
 - a backup every night, and how long the apps are away for it;
 - one reboot for an update;
 - one renewal of the backup credential, which lasts 7 days;
-- one backup that is missed on purpose, and the new one that `ph-ops` then takes.
+- one backup that is missed on purpose, and the new one that `ph-ops` then takes
+  ([the steps](live-checks.md#miss-one-nightly-backup-on-purpose)).
 
 **Do not use it on a subscription with Visual Studio credit.** Microsoft
 [can suspend a VM there](https://azure.microsoft.com/en-us/pricing/member-offers/credit-for-visual-studio-subscribers/) that
@@ -802,6 +804,7 @@ runs for more than 120 hours without a break, or that is used for production.
 | A missed nightly backup | after more than 26 hours without a backup, `ph-ops` takes one by day. This is one more pause. It opens an issue if that backup fails |
 | **GitHub Actions does not run** | no check of the backups, no stop at the expiry date, no alerts. `shutdown_time` does not protect you any more: **only the Azure budgets still act** ([details](cost.md#when-github-actions-does-not-run)) |
 | Reboots | about 04:00, only when an update needs it, as on every server ([details](#the-server-can-reboot-at-night)) |
+| Updates of Docker and Tailscale | normally 03:00, always one hour before the time of the reboot. A new Docker version restarts the apps ([details](#docker-and-tailscale-update-by-themselves)) |
 | Deploys | still not in the 150 minutes before `shutdown_time`, because of the nightly backup |
 
 ### Switch it on
@@ -814,7 +817,8 @@ setting with `always-on-too-early`. Do the steps in this order.
 2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
    [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
    `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
-   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them.
+   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them, and with
+   `"budget_webhook": false`.
 3. **Start the server** with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Otherwise the deploy in step
    5 turns it off again at its end.
 4. **Change the setting by pull request.** In `<instance-dir>`:
@@ -867,7 +871,8 @@ setting with `always-on-too-early`. Do the steps in this order.
 
    **If the run is red after `host applied`,** Azure's daily stop is off already, and going back to an older release does not turn it
    on again. Dispatch `ph-deploy` again. If you want the daily stop back instead, do [Switch it off](#switch-it-off).
-6. **Run this once.** It gives the server its [reboot time](#the-server-can-reboot-at-night), which an upgrade does not do:
+6. **Run this once.** It gives the server its [reboot time](#the-server-can-reboot-at-night) and the
+   [daily update of Docker and Tailscale](#docker-and-tailscale-update-by-themselves), which an upgrade does not do:
 
    ```sh
    tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host
@@ -879,8 +884,7 @@ setting with `always-on-too-early`. Do the steps in this order.
 7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
    still runs, and the last `ph-ops` run has the line `stop: not due`.
 
-Write the date from `expires: renewed to <date>` in your calendar. Also do the
-[monthly update of Docker and Tailscale](#update-docker-and-tailscale-once-a-month).
+Write the date from `expires: renewed to <date>` in your calendar.
 
 ### Switch it off
 
@@ -910,56 +914,73 @@ and start again by themselves. Nobody has tested this on a real server yet.
   `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
 - If you go back to v0.11.0 or earlier, the check stays. It is gone if you then run `sfctl configure-host` of v0.11.0.
 
-## Update Docker and Tailscale once a month
+## Docker and Tailscale update by themselves
 
 Ubuntu's automatic updates
 [do not include other package sources](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#where-to-pick-updates-from),
-and Docker and Tailscale come from their own. No workflow updates them yet. So do it by hand, on every server, for example on the day of
-the renewal. **Nobody has done these steps on a real server yet**, and a new Docker version can be newer than the one that we tested.
+and Docker and Tailscale come from their own. So the server updates these two itself, once a day. **Nobody has tested this on a real Azure
+server yet**, and a new Docker version can be newer than the one that we tested.
 
-1. Choose a time by day, more than 150 minutes before `shutdown_time`. No upgrade may wait for its finalize, and no workflow
-   may be working on this server. The apps stop for some minutes.
-2. Take a backup: run [`ph-power` with `action=start`](#b6-hand-off-the-ops-callers-owner-trust-step), also if the server is on.
-   Wait until it is green.
-3. Open a shell on the server and update Docker:
+- **When:** normally at 03:00 in its `timezone`, and always one hour before [the time of the reboot](#the-server-can-reboot-at-night). A server that is off at
+  that time does it at its next start, before `ph-power` starts the apps. So `ph-power` can take some minutes longer.
+- **What restarts:** nothing on a day without a new version. A new Docker version restarts all apps, and work that runs in them at that
+  moment stops. A new Tailscale version closes your open connections.
+- **While a backup, a restore, an upgrade or another `sfctl` command runs, the update waits for 10 minutes.** After that it tries again the next day.
+  It also does nothing between an upgrade and its [finalize](upgrade.md#7-finalize).
+- **After a new version, the server checks the health** for up to 10 minutes. If the update or this check fails, `ph-ops` opens the issue
+  `host-update: <target>`.
+- **What you see:** after each `ph-ops` run, the pinned Status issue has a line that starts with `updates:`. It shows when an update last ran to
+  its end, how many packages you hold, if a restart waits, and if Ubuntu's own security updates are on. A restart that waits comes at night, or
+  at the next start.
+- **What is not updated here:** the apps themselves, PostgreSQL and Caddy. They come with [a later release](upgrade.md).
+
+A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
+[Switch it on](#switch-it-on) once. You can do that without `always_on`.
+
+**To update Docker only when you want it,** turn that part off. Tailscale still updates. The part is on at first, because a security fix for
+Docker then does not wait for you, and because the update comes when normally nobody works:
+
+```sh
+tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl docker-updates off
+```
+
+`on` turns it on again. A new server starts with `on`. To keep the version of a single package, use `sudo apt-mark hold <package>`: the update
+skips it. The `updates:` line shows the number of held packages, and `apt-mark showhold` shows their names.
+
+**To update now,** choose a time when nobody works. If you turned Docker off, turn it on first. Then run this on the server:
+
+```sh
+sudo systemctl start --no-block paperclip-hermes-update.service
+sudo journalctl -f -u paperclip-hermes-update.service
+```
+
+Your connection can stop when Tailscale restarts. Connect again and run the second command again. The first lines can come from an earlier run,
+so look at their time. Expected: a new line `Up to date:` with the names of the packages. A line `Postponed to the next run:` means that no
+new version was installed, also when `Finished paperclip-hermes-update.service` follows. The line gives the reason. If an earlier update was cut
+off, this run can have finished it first and restarted the apps.
+
+### If an update of Docker or Tailscale fails
+
+The issue `host-update: <target>` is open. Nothing goes back to the old version by itself. The next run repairs an update that was cut off, and
+tries again.
+
+1. Check that the apps open. If they do not, run [`ph-power` with `action=start`](#b6-hand-off-the-ops-callers-owner-trust-step), also if the server is
+   on. If the server cannot be reached, see [Break glass](break-glass.md#first-look-for-a-simple-cause).
+2. Look for the reason on the server:
 
    ```sh
-   tailscale ssh admin@<host-dns-name>
-   sudo apt-get update
-   sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install --only-upgrade -y \
-     docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-   ```
-
-   These are the [packages that Docker names](https://docs.docker.com/engine/install/ubuntu/#upgrade-docker-engine).
-   `--force-confold` keeps the settings of this product. Without it, the update can ask you about them.
-4. Wait five minutes, then check the apps:
-
-   ```sh
+   sudo journalctl -u paperclip-hermes-update.service --since=-2d
    sudo /opt/software-factory/current/sfctl health
    ```
 
-   Expected: the line starts with `{"healthy":true`. If not, wait five more minutes. If it is still `false`, run
-   `ph-power` with `action=start` again, and report it if that run is red.
-5. Update Tailscale, as the last step:
+   - `Postponed to the next run: an upgrade, a backup or a restore is not finished`: finish it. For an upgrade, do its
+     [finalize](upgrade.md#7-finalize).
+   - `Postponed to the next run: a package source did not answer`: the lines above it show which one.
+   - No lines: the update did not start. Do step 6 of [Switch it on](#switch-it-on) again, then stop and start the server with `ph-power`.
+   - The second command shows `"healthy":false`: the name with `false` shows what is wrong.
+3. Try again with the commands under **To update now** above. If it fails again, report it, with these lines but without your names and addresses.
 
-   ```sh
-   sudo systemd-run --collect --unit=tailscale-update --setenv=DEBIAN_FRONTEND=noninteractive \
-     apt-get install --only-upgrade -y tailscale
-   ```
-
-   Tailscale's page names [the same package](https://tailscale.com/docs/features/client/update#manual-updates). The update restarts
-   Tailscale, so **your connection can stop**. `systemd-run` lets the update go on without you.
-6. After one minute, connect again and look at the result:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name>
-   sudo journalctl -u tailscale-update --no-pager
-   sudo /opt/software-factory/current/sfctl health
-   ```
-
-   Expected: `Setting up tailscale`, or `tailscale is already the newest version`: in a newer tailnet, Tailscale
-   [can update itself](https://tailscale.com/docs/features/client/update#auto-updates). Then `{"healthy":true` again. If you
-   cannot connect, see [Break glass](break-glass.md#first-look-for-a-simple-cause).
+The next `ph-ops` run closes the issue when the server is good again.
 
 ## Renew the GitHub token
 
@@ -1006,8 +1027,7 @@ To renew, deploy the same release again, even if nothing else has to change:
    ```
 
    Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
-3. [Renew the GitHub token](#renew-the-github-token) and
-   [update Docker and Tailscale](#update-docker-and-tailscale-once-a-month) on the same day.
+3. [Renew the GitHub token](#renew-the-github-token) on the same day.
 4. If the server has `always_on` and was off before the run, it is off again now. Start it with
    [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step).
 

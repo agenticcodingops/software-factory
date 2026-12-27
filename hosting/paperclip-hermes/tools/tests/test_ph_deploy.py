@@ -342,7 +342,8 @@ class GuardTests(DeployTestCase):
                     self.assertIs(item, expected)
 
     def test_always_on_guards(self):
-        for change, missing in (({"operator_email": ""}, "operator_email"), ({"alert_application": {}}, "alert_application.object_id")):
+        for change, missing in (({"operator_email": ""}, "operator_email"), ({"alert_application": {}}, "alert_application.object_id"),
+                                ({"budget_webhook": False}, "always_on needs the budget webhook")):
             with self.subTest(change):
                 self.always_on(**change)
                 refusal = self.run_deploy()
@@ -493,6 +494,25 @@ class GuardTests(DeployTestCase):
                 self.refused(self.run_deploy(), "plan-refused")
                 self.assert_untouched()
 
+    def test_turning_the_budget_webhook_off_needs_no_override_replace(self):
+        webhook = [{"address": "module.guardrails." + address, "type": kind, "change": {"actions": ["delete"], "before": before, "after": None}}
+                   for address, kind, before in (
+                       ("module.deallocator.azapi_resource.this", "azapi_resource", {"type": "Microsoft.Logic/workflows@2019-05-01"}),
+                       ('module.action_group["deallocate"].azapi_resource.this', "azapi_resource", {"type": "Microsoft.Insights/actionGroups@2023-01-01"}),
+                       ("azurerm_role_assignment.deallocator", "azurerm_role_assignment", {}))]
+        self.host_values["budget_webhook"] = False
+        plan = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
+        plan["resource_changes"] += webhook
+        self.plan_override = [plan]  # the guard-5 plan only
+        self.ok(self.run_deploy())
+        self.assertIn("host plan: plan-guard passed", self.stdout)
+        with self.subTest("the server in the same plan"):
+            self.fresh()
+            self.plan_override = self.delete_plan()
+            self.plan_override["resource_changes"] += webhook
+            self.refused(self.run_deploy(), "plan-refused")
+            self.assert_untouched()
+
     def test_policy_lint_and_prerequisites_precede_host_plan(self):
         self.ok(self.run_deploy())
         lint, prerequisites, plan = self.at("policy-lint", "enforcing"), self.at("prerequisites"), self.at("plan", "host")
@@ -596,7 +616,7 @@ class PushResolutionTestCase(unittest.TestCase):
             "target plus instance-wide": (["config/targets/beta.json", "config/instance.tfvars.json"], "push-targets-ambiguous"),
             "empty": ([], "push-files-incomplete"),
             "unknown target": (["config/targets/zeta.json"], "workflow request failed"),
-            "inactive target": (["config/targets/parked.json"], "workflow request failed"),
+            "inactive target": (["config/targets/parked.json"], "refused: target-not-active: "),
         }
         for name, (paths, message) in refused.items():
             with self.subTest(name):
@@ -812,14 +832,14 @@ class UpgradeTests(DeployTestCase):
             self.maintenance_cleared()
         with self.subTest("recovery deadline lapses just before the approved write"):
             self.fresh()
-            real, calls = deploy.caller_entries, []
+            real, calls = deploy.main_callers, []
 
             def entries(target, source):
                 calls.append(1)
                 if len(calls) == 3:  # existing(), then publish_tags' first and second reads
                     self.now += timedelta(hours=25)
                 return real(target, source)
-            with mock.patch.object(deploy, "caller_entries", entries):
+            with mock.patch.object(deploy, "main_callers", entries):
                 self.refused(self.run_deploy(), "recovery-expired")
             self.assertEqual(len(calls), 3)
             self.assertEqual(self.approved_writes(), [])
@@ -855,6 +875,25 @@ class UpgradeTests(DeployTestCase):
         self.assertNotIn("sas", [entry[0] for entry in second])
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         self.assertEqual(len(self.manifests()), 1)
+
+    def test_a_cancelled_run_says_whether_it_cleared_maintenance(self):
+        def fail():
+            raise RuntimeError("fixture")
+        for name, clears in (("the write works", True), ("the write fails", False)):
+            with self.subTest(name):
+                self.fresh()
+
+                def stop():
+                    self.hooks.pop("nmap")  # port_scan runs nmap twice
+                    if not clears:
+                        self.hooks["tags"] = fail
+                    raise KeyboardInterrupt()
+                self.hooks["nmap"] = stop
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                text = self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"]
+                self.assertEqual("maintenance was cleared" in text, clears)
+                self.assertEqual("ends by itself within 2 hours" in text, not clears)
 
     def test_who_stops_a_vm_that_a_cancelled_run_leaves_on(self):
         for always_on in (False, True):
@@ -3075,6 +3114,14 @@ class ResizeTests(DeployTestCase):
             self.assertEqual(self.steps()[:3], ["start", "health", "pre-upgrade"])  # no size change before the backup
             self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B4))
 
+    def test_an_old_run_starts_no_vm_that_main_calls_fenced_now(self):
+        self.world()
+        self.power, self.main_status = "deallocated", "fenced"
+        error = self.run_deploy()
+        self.refused(error, "target-fenced")
+        self.assertIn("ph-power action=stop", str(error))
+        self.assertEqual((self.power, self.vm["vm_size"], self.steps()), ("deallocated", B2, ["deallocate"]))
+
     def test_the_run_waits_until_azure_shows_that_the_vm_runs(self):
         def slow(looks):
             def state(target):
@@ -3919,6 +3966,59 @@ class HandoffStateTests(DeployTestCase):
                 self.assertEqual(self.manifests(), [])
                 self.assertIn("deploy-failed", self.alert_kinds())
 
+    def test_a_merge_on_main_after_the_run_was_started(self):
+        # self.entries: the dispatch commit, which never changes. self.main_entries: main's head, where the merge is.
+        def merged(sha):
+            self.main_entries = {caller: sha for caller in self.entries}
+        with self.subTest("a handoff merged before the approval: no upgrade starts"):
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("sas")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a handoff merged while the upgrade works: no tag write"):
+            self.fresh()
+            self.hooks["nmap"] = lambda: merged(w.NEW)
+            self.refused(self.run_deploy(), "tags-changed")
+            self.at("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a handoff merged between the two tag writes"):
+            self.fresh()
+            self.hooks["tags"] = lambda: merged(w.NEW) if "sf-recovery-sha" in self.pending_tags else None
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("a later release was installed and handed over: the old run does not go back"):
+            self.fresh()
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.tags["sf-approved-sha"] = w.NEW
+            self.kit["last-op"] = w.journal("complete")
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("command", "sfctl", "upgrade")
+        with self.subTest("a rollback finds the forward handoff merged: it gives the manifest to go back"):
+            self.fresh()
+            self.rollback_world()
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(len(self.manifests()), 1)
+            self.absent("untag")
+        for hours in (10, -1):
+            with self.subTest("a rollback finds its own handoff merged: it finishes", hours=hours):
+                self.fresh()
+                self.rollback_world(approved=w.OLD, entries=w.NEW, hours=hours)
+                self.kit["last-op"] = w.journal("rolled-back")
+                merged(w.OLD)
+                self.ok(self.run_deploy())
+                self.at("untag")
+                self.assertEqual(self.manifests(), [])
+        with self.subTest("a merge between the kit rollback and the tag write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: merged(w.NEW)
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+
     def finalizable(self, hours=10):
         self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(hours)})
         self.entries = {caller: w.NEW for caller in self.entries}
@@ -4397,11 +4497,11 @@ class HandoffStateTests(DeployTestCase):
             self.absent("command", "sfctl", "rollback")
             self.absent("untag")
             self.assertEqual(self.protocol_writes(), [])
-        with self.subTest("main moves a caller entry after the dispatch: the cleanup keeps the tags"):
+        with self.subTest("main moves a caller entry while the run works: the cleanup keeps the tags"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.OLD)
             self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
-            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.NEW})
+            self.hooks["health"] = lambda: setattr(self, "main_entries", dict(self.entries, **{"ph-ops.yml": w.NEW}))
             self.refused(self.run_deploy(), "tags-changed")
             self.absent("untag")
             self.absent("command", "sfctl", "rollback")

@@ -106,7 +106,7 @@ move a workflow.
 3. Do [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe). Stay on this branch, and do not run `git pull`
    after the merge in A6.
 4. Run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) again, first dry, then with
-   `--apply`. In a new billing period, first change the dates in `cost-query.json`
+   `--apply`. In a new billing period, first make `cost-query.json` again
    ([A7](first-install.md#a7-create-the-cost-query)).
 5. Do steps 4 and 5 of [A10](first-install.md#a10-federate-tailscale-tailscale), with a new Tailscale API token.
 
@@ -192,6 +192,11 @@ the same release, but Azure refuses them at each release until you add them to `
 If the run stops, look for the reason in [When the run stops](first-deploy.md#b4-when-the-run-stops). A new dispatch at the same
 release goes on where the last one stopped. Do not remove the server: that advice is only for a first install.
 
+**If the run printed the `tags:` line but did not end green**, the new release is approved, but step 6 accepts only the ID of a green
+run. Repeat item 3. Expected: `mode: resume`, `tags already published` and the `SF_HANDOFF_MANIFEST=` line. In step 6, use
+the ID of this new run. The 24 hours still count from the first `tags:` line. This also works after the 24 hours: the log then says
+`the recovery deadline <time> has passed: finish the handoff; a rollback is refused`, so go on with steps 6 and 7.
+
 ## 5. Check the applications
 
 Open Paperclip and Hermes, sign in, and look at your data. Then choose:
@@ -241,6 +246,26 @@ Do this within the 24 hours.
    ```
 
    Expected: `PR <number> <url>`. [Review and merge](first-install.md#review-and-merge) it.
+6. Only if you have a server that another one replaced ([Restore](restore.md#cases-1-and-2-make-a-replacement-server), step 2): move its four
+   workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then `ph-power` cannot stop that
+   server, `ph-ops` cannot tell you that it runs, and `ph-backup-verify` cannot check its backups. So do this also when its VM is gone, until
+   Azure has deleted its last backup, 45 days after it was made. When the VM and all its backups are gone, you can skip this item. The
+   scheduled runs of that server then fail, but they have nothing useful left to do. `<old-target>` is the name of that server:
+
+   ```sh
+   gh run view <run-id> --repo <org>/<instance-repo> --log | grep -o 'SF_HANDOFF_MANIFEST={.*}' | tail -n 1 \
+     | sed 's/^[^{]*//; s/"target":"<target>"/"target":"<old-target>"/' > "$HOME/handoff-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/handoff-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/handoff-<old-target>.json" --apply
+   ```
+
+   Expected: the same lines as in item 4, with the branch `sf/ops-ref-<old-target>-<new-sha>`. If the last line is
+   `already handed off: <old-target> callers are at <new-tag>` instead, the four files name the new release already: there is no pull request,
+   and this item is done. No workflow can check the pull request, because the server is fenced or gone. Check yourself that it changes only one
+   `uses:` line of `target-<old-target>` in each of the four files, to `<new-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Nobody has tried this item on a real installation yet.
+
+   After this, the workflows can stop and watch that server, but none can start or upgrade it: its VM still has the old release. If you want it
+   back, [Go back to the old server](restore.md#go-back-to-the-old-server) first puts the four lines back.
 
 From now on `ph-power` can start the server again. Until step 7 is done, that run still ends red, because the backup that it takes is refused.
 
@@ -258,7 +283,8 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
    [C5](live-checks.md#c5-finalize-the-upgrade).
 2. Read the tags again as in step 1. Expected: `sf-approved-sha` is `<new-sha>`, and there is no `sf-recovery-sha`.
 3. Make a new backup now: dispatch [`ph-power` with `action=start`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), also when the
-   server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, close it. An issue `dead-man`
+   server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, the next `ph-ops` run closes it. If its text has no
+   `Failed at` time (v0.11.0 or earlier wrote it), close it yourself after the green run. An issue `dead-man`
    closes after the next time a workflow stops the server.
 4. If your server has both applications, this step should also switch on the memory limits of the new release: each application may use
    at most 70 % of the memory of the server. If one needs more, Linux stops a process of that application, for example a build. This
@@ -270,7 +296,8 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 5. Only if the server was installed with v0.11.0 or earlier, and you have not run this command on a later release yet: run
    `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host` once. It gives the server its
    [reboot time for security updates](first-deploy.md#the-server-can-reboot-at-night), and the check that no backup, restore or
-   upgrade runs at that time. An upgrade does not do this.
+   upgrade runs at that time. It also turns on the [daily update of Docker and
+   Tailscale](first-deploy.md#docker-and-tailscale-update-by-themselves). An upgrade does not do this.
 
 With more than one target, do steps 4 to 7 for each target before step 8.
 

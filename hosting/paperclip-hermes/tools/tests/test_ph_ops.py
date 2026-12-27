@@ -253,6 +253,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertIn(("deallocate",),self.log)
         self.assertTrue(any(n.endswith("backup-failed-100-1-1.json") for n,v in self.writes))
         self.assertIn("backup-failed",self.alert_kinds())
+        self.assertRegex(next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="backup-failed"),ops.FAILED_AT)
         self.fail_command=None;self.power_state="running";self.log.clear();self.writes=[];self.records=[]
         self.run_ops(deadline=self.now+timedelta(minutes=139))
         self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
@@ -832,6 +833,50 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual("one week after the first charges" in self.forecast_alerts()[0][4],case in short)
                 self.assertFalse(any(v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz") for v in self.log))
 
+    def fence(self):
+        self.patch(mock.patch.object(config, "target", return_value={"status": "fenced"}))
+        self.vm["tags"].update({"sf-recovery-sha": "b"*40, "expires": (self.now-timedelta(days=9)).isoformat()})  # nothing of this matters any more
+        self.sha, self.forecast = "e"*40, 951
+
+    def test_a_fenced_server_that_is_off_is_green_and_closes_its_alerts(self):
+        self.fence();self.power_state="deallocated"
+        self.records=[("start-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(days=9)).isoformat(),stop_due_at=self.now.isoformat()))]
+        self.assertIsNotNone(self.run_ops())
+        self.assertFalse(self.alert_kinds());self.assertFalse(self.commands())
+        closed={v[1][0] for v in self.log if v[0]=="resolve"}
+        self.assertLessEqual({"expires","host-off","token-expiry","handoff-expired","stop-outstanding","sha-mismatch","fenced-running"},closed)
+        self.assertEqual([v[1][2] for v in self.log if v[0]=="resolve" and v[1][0]=="dead-man"],["receipts"])
+        self.assertFalse(closed&{"backup-failed","host-first-backup-failed"})  # the newest data can be only on this disk
+        self.assertIn("fenced: the server is off",self.status_text())
+        [(name,value)]=self.writes  # someone stopped it in the portal: its last start does not count as running for ever
+        self.assertTrue(value["stop_operation_id"].startswith("observed-"))
+        with mock.patch.object(azure,"vm_show",return_value=None):self.assertIsNotNone(self.run_ops())
+        self.assertIn("fenced: the server is gone",self.status_text())
+
+    def test_a_fenced_server_that_runs_opens_an_alert_and_is_not_stopped(self):
+        self.fence()
+        for state in ("running","stopped"):
+            with self.subTest(state):
+                self.log.clear();self.power_state=state
+                self.assertIsNotNone(self.run_ops())  # green: the alert tells it
+                [(kind,target,key,_,text)]=[v[1] for v in self.log if v[0]=="alert"]
+                self.assertEqual((kind,target,key),("fenced-running","primary","ops"))
+                self.assertIn("ph-power.yml --repo example-org/example-instance --ref main -f target=primary -f action=stop",text)
+                self.assertNotIn("action=start",text)
+                self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.commands());self.assertFalse(self.writes)
+                self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","cost-forecast","fenced-running"})
+
+    def test_an_unreadable_fenced_server_changes_no_alert_about_its_power(self):
+        self.fence()
+        with mock.patch.object(azure,"power_state",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
+        self.assertFalse(self.alert_kinds())
+        self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","fenced-running"})
+
+    def test_an_unreadable_status_keeps_the_stop_that_is_due(self):
+        self.started=self.now-timedelta(hours=15)
+        with mock.patch.object(config,"target",side_effect=config.ConfigError):self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+
     def test_decommission_alert(self):
         ops.ops_decommission("primary");self.assertNotIn("status",[v[0] for v in self.log])
         with mock.patch.object(config,"target",return_value={"status":"decommissioning"}):ops.ops_decommission("primary")
@@ -938,6 +983,103 @@ class OpsTests(Fixture, unittest.TestCase):
                 if file!="ph-backup-verify.yml":expected.update({"actions":"read","pull-requests":"read"})
                 if file=="ph-cost-guard.yml":expected["actions"]="write"
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
+
+
+REAL_HEALTH = runcmd.health  # the fixture replaces it
+
+
+class UpdateTests(Fixture, unittest.TestCase):
+    """Issue 230: the line about the updates of the host, and the alert host-update."""
+
+    def setUp(self):
+        self.setup_fixture()
+
+    def observe(self, result="ok", age=0, current=0, **changes):
+        def date(hours):
+            return None if hours is None else (self.now - timedelta(hours=hours)).isoformat()
+        self.log.clear()
+        self.kit["updates"] = {"result": result, "at": date(age), "current_at": date(current), "held": 0, "docker": True,
+                               "security_updates": True, "reboot_waits": False} | changes
+        self.assertIsNotNone(self.run_ops())
+        return self.seen()
+
+    def seen(self):
+        lines = [line for line in self.status_text().splitlines() if line.startswith("updates: ")]
+        alerted = [entry[1][4] for entry in self.log if entry[0] == "alert" and entry[1][0] == "host-update"]
+        return lines, alerted, ("resolve", ("host-update", "primary", "ops")) in self.log
+
+    def test_the_line_shows_the_age_and_a_waiting_restart(self):
+        (line,), alerted, closed = self.observe(docker=False, held=2, security_updates=False, reboot_waits=True)
+        day = self.now.strftime("%Y-%m-%d %H:%M UTC")
+        self.assertEqual(line, f"updates: last complete run for Docker and Tailscale: {day}; last run: ok at {day}; Docker updates: off; "
+                               "held packages: 2; security updates of Ubuntu: OFF; restart: waiting")
+        self.assertEqual((alerted, closed), ([], True))
+
+    def test_only_a_real_problem_opens_the_alert(self):
+        ill, long, old = {"healthy": False, "checks": {}}, 15 * 24, "No update worked in the last 14 days"
+        self.started = self.now - timedelta(hours=2)
+        for result, age, current, health, problem in (
+                ("failed", 0, 0, self.health, "did not end well"), ("unhealthy", 0, 0, ill, "still not healthy"), ("unhealthy", 0, 0, self.health, ""),
+                ("running", 0, 0, ill, None), ("running", 2, 0, self.health, "was cut off"), ("postponed", 0, 24, self.health, ""),
+                ("postponed", 0, long, self.health, old), ("postponed", 0, None, self.health, old), ("postponed", long, long, self.health, old),
+                ("ok", 13 * 24, 13 * 24, self.health, ""), ("ok", long, long, self.health, old), ("unhealthy", long, long, self.health, old)):
+            with self.subTest(result=result, age=age, current=current, problem=problem):
+                self.health = health
+                _, alerted, closed = self.observe(result, age, current)
+                self.assertEqual((len(alerted), closed), (1 if problem else 0, problem == ""))
+                if problem:
+                    self.assertIn(problem, alerted[0])
+
+    def test_the_health_counts_also_without_a_backup_or_restore_proof(self):
+        # What the host prints, with its exit code: 1 after "healthy": false.
+        for code, output, expected in ((1, '{"healthy":false,"checks":{}}', (1, False)), (0, '{"healthy":true,"checks":{}}', (0, True)),
+                                       (1, "", (0, False)), (1, '{"healthy":true}', (0, False)), (4, '{"healthy":false}', (0, False))):
+            def health(target, **options):
+                with mock.patch.object(runcmd, "RunCommand") as command:
+                    command.return_value.run.return_value = runcmd.CommandResult(code, output)
+                    return REAL_HEALTH(target, **options)
+            for state in (("uninitialized", None), ("unhealthy", "backup")):
+                with self.subTest(code=code, output=output, state=state), mock.patch.object(ops, "host_state", return_value=state), \
+                        mock.patch.object(runcmd, "health", side_effect=health):
+                    _, alerted, closed = self.observe("unhealthy")
+                    self.assertEqual((len(alerted), closed), expected)
+
+    def test_a_long_run_does_not_take_an_ended_update_for_a_cut_off_one(self):
+        self.kit["updates"] = {"result": "running", "at": self.now.isoformat()}
+        run = ops.Run("primary", "ph-ops.yml", lambda: self.now + timedelta(hours=3))
+        run.vm, run.kit, run.kit_at = {"id": "vm"}, self.kit, self.now + timedelta(minutes=5)
+        with mock.patch.object(ops, "update_alert") as alert:
+            ops.updates(run)
+            alert.assert_not_called()
+            run.kit_at = self.now + timedelta(hours=2)
+            ops.updates(run)
+            alert.assert_called_once()
+
+    def test_an_old_run_changes_no_alert_just_after_a_start(self):
+        # The server was off for long, or nobody knows since when it runs.
+        self.started = self.now - timedelta(minutes=119)
+        self.assertEqual(self.observe("ok", 15 * 24, 15 * 24)[1:], ([], False))
+        self.log.clear()
+        with mock.patch.object(azure, "start_time", side_effect=RuntimeError), mock.patch.object(ops, "read_receipts", side_effect=RuntimeError):
+            self.run_ops()
+        lines, alerted, closed = self.seen()
+        self.assertEqual((len(lines), alerted, closed), (1, [], False))
+
+    def test_wrong_values_or_no_report_change_no_alert(self):
+        for changes in ({"result": "free text"}, {"result": ["ok"]}, {"at": "free text"}, {"at": 7}, {"at": 7, "held": "free text"}, {"result": None, "at": None, "current_at": None}):
+            with self.subTest(changes=changes):
+                lines, alerted, closed = self.observe(**{"docker": "free text", **changes})
+                self.assertEqual((len(lines), alerted, closed), (1, [], False))
+                self.assertNotIn("free text", self.status_text())
+        for report in (None, "free text", 7):
+            self.kit["updates"] = report
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), (["updates: not reported by the kit"], [], False))
+
+    def test_the_alert_fails_no_run(self):
+        with mock.patch.object(alerts, "open_or_update", side_effect=RuntimeError):
+            self.observe("failed")
+        self.assertIn("update alert: notification unavailable", self.status_text())
 
 
 class MemoryTests(Fixture, unittest.TestCase):
@@ -1089,6 +1231,22 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         run = ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
         with mock.patch.object(azure,"start_time",side_effect=RuntimeError):ops.dead_man(run)
         self.assertTrue(any(v[0]=="alert" and v[1][2]=="stop-good" for v in self.log))
+
+    def test_a_stop_that_is_too_old_to_read_needs_a_later_stop_with_a_backup(self):
+        def stopped(op, days):
+            return ("stop-" + op + ".json", dict(target="primary", vm_id=RESOURCE, stop_operation_id=op, initialized=True,
+                                                 stopped_at=(self.now - timedelta(days=days)).isoformat()))
+        backup = self.backup(pre_stop="true", stop_operation_id="90-1", completed_at=(self.now - timedelta(days=3)).isoformat())
+        covered = [stopped("90-1", 3), stopped("91-1", 1), (backup["backup_id"] + ".json", backup)]
+        for name, records, keep in (("a later backup", covered, {"stop-90-1", "stop-91-1"}), ("no backup", covered[:2], None),
+                                    ("a receipt that cannot be read", covered + [("stop-bad.json", {})], None)):
+            with self.subTest(name):
+                self.log.clear()
+                self.records = records
+                run = ops.Run("primary", "ph-ops.yml", lambda: self.now, self.sleep)
+                run.vm, run.power = self.vm, "deallocated"
+                ops.dead_man(run)
+                self.assertEqual([v[1][3] for v in self.log if v[0] == "expire"], [] if keep is None else [keep])
 
     def test_r3_stale_running_recovers_before_stop(self):
         self.started = self.now-timedelta(hours=15)
@@ -1307,6 +1465,12 @@ class OperatorPagesTests(unittest.TestCase):
                     self.assertIn('"' + part + '"', code)
                 self.assertIn("`" + "".join(parts) + "`", self.page("docs/operator/" + name))
 
+    def test_the_texts_about_a_fenced_server_name_headings_of_the_guide(self):
+        headings = [line.lstrip("# ") for line in (ROOT / "docs/operator/restore.md").read_text(encoding="utf-8").splitlines() if line.startswith("#")]
+        self.assertIn(str(config.inactive("demo", "fenced")).split('"')[1], headings)
+        self.assertIn('\\"Cases 1 and 2: "\n            "make a replacement server\\", step 2', (TOOLS / "sfwf/ops.py").read_text(encoding="utf-8"))
+        self.assertIn("Cases 1 and 2: make a replacement server", headings)
+
     def test_the_kit_readme_names_no_check_that_the_operator_cannot_find(self):
         self.assertNotRegex(self.page("hosting/paperclip-hermes/kit/README.md"), r"pilot step|\bL[1-9]\b")
 
@@ -1391,6 +1555,44 @@ class ReceiptAlertAPITests(FakeAPITestCase):
         self.assertEqual((writes(3),issues[0]["state"]),(["PATCH"],"open"))
         self.assertEqual((writes(0),issues[0]["state"]),(["PATCH"],"closed"))
         self.assertEqual(writes(0),[])
+
+    def test_only_a_newer_backup_of_this_vm_closes_backup_failed(self):
+        issues=[]
+        def respond(method,path,body):
+            if method=="GET":return 200,copy.deepcopy(issues)
+            if method=="POST":
+                issues.append(dict(body,number=1,user={"login":"github-actions[bot]"}));return 201,issues[0]
+            issues[0].update(body);return 200,issues[0]
+        self.respond=respond
+        failed=NOW-timedelta(hours=4)
+        def fail(at):
+            ops.backup_failed(ops.Run("primary","ph-power.yml",lambda:at),"Pre-stop data backup failed; deallocation will continue.")
+        def check(backup,created=NOW-timedelta(days=2)):
+            """The state of the issue after a ph-ops run that read this backup."""
+            run=ops.Run("primary","ph-ops.yml",lambda:NOW,always_on_cache=False,power="deallocated")
+            run.vm={"id":RESOURCE,"timeCreated":created.isoformat()}
+            backups=[dict(target="primary",vm_id=RESOURCE,completed_at=at.isoformat(),backup_id=uuid.uuid4().hex) for at in (failed-timedelta(days=1),backup)]
+            with (mock.patch.object(ops.Run,"groups",return_value=(backups,[],[])),mock.patch.object(ops,"configured",return_value=24),
+                  mock.patch.object(ops.receipts,"migration_map",return_value=None)):
+                ops.dead_man(run)
+            return issues[0]["state"]
+        hour=timedelta(hours=1)
+        fail(failed)
+        text=issues[0]["body"]
+        self.assertEqual(check(failed-hour),"open")
+        self.assertEqual(check(failed),"open")
+        self.assertEqual(check(failed+hour,created=failed+hour/2),"open")  # the failure is of an earlier VM with the same ID
+        for unknown in (text.replace("Failed at ","At "),text.replace("+00:00",""),text.replace("2026","9")):
+            issues[0]["body"]=unknown
+            self.assertEqual(check(failed+hour),"open")
+        issues[0]["body"]=text
+        fail(failed+2*hour)  # the same failure again: its time is new
+        self.assertEqual(check(failed+hour),"open")
+        self.assertEqual(check(failed+3*hour),"closed")
+        self.assertIn("Closed: this server has a newer data backup, from 2026-11-30T11:00:00+00:00.",issues[0]["body"])
+        self.calls.clear()
+        self.assertEqual(check(failed+3*hour),"closed")
+        self.assertNotIn("PATCH",[method for method,*_ in self.calls])
 
     def test_r3_notifications_reopen_canonical_before_closing_duplicate(self):
         marker=alerts._marker("dead-man","primary","runtime")

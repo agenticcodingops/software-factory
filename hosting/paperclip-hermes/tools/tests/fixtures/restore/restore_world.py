@@ -441,6 +441,7 @@ class TeardownWorld(RestoreWorld):
         # Review-round knobs: edits to the protect plans (one per plan, in order) and the destroy plan, addresses left
         # in state after an apply, and an edit to the kit's last-backup record and its mint receipt after backup.sh.
         self.protect_edits, self.destroy_edit, self.extra_addresses, self.record_edit = [], None, [], None
+        self.leftovers = []  # what an interrupted park apply left in state (issue 196)
 
     def use_phase(self, phase):
         self.job_id, self.environment = "host", "production"
@@ -506,7 +507,7 @@ class TeardownWorld(RestoreWorld):
             values.append(teardown.DATA_DISK)
         if self.host_state_present:
             values += [INVARIANTS, TIME]
-        return values + self.extra_addresses
+        return values + self.leftovers + self.extra_addresses
 
     def state(self):
         resources = []
@@ -524,20 +525,21 @@ class TeardownWorld(RestoreWorld):
         if before is None:
             before = {"type": VM_TYPE, "name": "example", "body": {"properties": {"storageProfile": {"dataDisks": [{"lun": 0, "deleteOption": "Detach"}]}}},
                       "replace_triggers_external_values": ["1" * 64, "example"], "tags": {}} if address == w.VM_ADDRESS else \
-                {"type": NETWORK_TYPES[address]} if address in NETWORK_TYPES else {"id": DISK_ID} if address == teardown.DATA_DISK else {}
+                {"type": NETWORK_TYPES[address], "id": "/subscriptions/" + w.SUBSCRIPTION + "/resourceGroups/" + RG + "/providers/"
+                 + NETWORK_TYPES[address].split("@")[0] + "/example"} if address in NETWORK_TYPES else {"id": DISK_ID} if address == teardown.DATA_DISK else {}
         after = None if actions == ["delete"] else before
         return {"address": address, "type": typ, "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}}}
 
     def teardown_plan(self, kind):
-        if kind == "park":
-            changes = [self.change(a, ["delete"]) for a in (w.VM_ADDRESS, NIC, NSG, VNET, PIP)]
+        if kind in ("park", "finish"):
+            changes = [self.change(a, ["delete"]) for a in (self.leftovers if kind == "finish" else (w.VM_ADDRESS, NIC, NSG, VNET, PIP))]
             changes += [self.change(teardown.DATA_DISK, ["no-op"]), self.change(INVARIANTS, ["no-op"]), self.change(TIME, ["no-op"])]
         elif kind == "destroy":
             changes = [self.change(a, ["delete"]) for a in self.addresses()]
         else:
             changes = [self.change(a, ["no-op"]) for a in self.addresses()]
         data = {"format_version": "1.2", "complete": True, "resource_changes": changes}
-        if kind == "park" and self.park_edit:
+        if kind in ("park", "finish") and self.park_edit:
             self.park_edit(data)
         if kind == "prep" and self.prep_changes is not None:
             data["resource_changes"] += copy.deepcopy(self.prep_changes)
@@ -568,7 +570,8 @@ class TeardownWorld(RestoreWorld):
             variables = json.loads(Path(next(a.split("=", 1)[1] for a in args if a.startswith("-var-file="))).read_text())
             self.planned_sizes.append(variables.get("vm_size"))
             kind = ("destroy" if "-destroy" in args else "prep" if where == "rendered" else
-                    "park" if variables.get("parked") and self.vm_present else "protect")
+                    "park" if variables.get("parked") and self.vm_present else
+                    "finish" if variables.get("parked") and self.leftovers else "protect")
             self.log.append(("tf-plan", where, kind, variables.get("allow_disk_destroy"), variables.get("parked"),
                              w.DeployWorld.label(self, variables.get("bootstrap_custom_data"))))
             self.hook("plan-" + kind)
@@ -585,6 +588,8 @@ class TeardownWorld(RestoreWorld):
                 raise context.WorkflowError("terraform-failed", "saved plan operation")
             if kind == "park":
                 self.vm_present, self.in_state, self.power = False, False, None
+            elif kind == "finish":
+                self.leftovers = []
             elif kind == "destroy":
                 self.vm_present, self.in_state, self.power = False, False, None
                 self.data_disk_present = self.host_state_present = False

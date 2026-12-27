@@ -15,6 +15,9 @@ from test_sfwf_config import FakeAPITestCase
 from sfwf import alerts, azure, config, context, cost, deploy, ops, restore
 
 
+REAL_RESOLVE = ops.Notifications.resolve
+
+
 def response(value):
     return {"properties":{"columns":[{"name":"Currency"},{"name":"PreTaxCost"}],"rows":[["GBP",value]]}}
 
@@ -41,6 +44,12 @@ class CostTests(Fixture,unittest.TestCase):
 
     def forecast_text(self):
         return next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="cost-forecast")
+
+    def test_a_fenced_target_is_green_without_a_cost_check(self):
+        self.forecast=951
+        with mock.patch.object(config,"target",return_value={"status":"fenced"}):self.assertIsNotNone(self.guard())
+        self.query.assert_not_called();self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.alert_kinds())
+        self.assertEqual(self.output(),"park=false\n");self.assertIn("fenced: cost checks skipped",self.status_text())
 
     def test_forecast_stops_the_vm_while_a_park_cannot_be_undone(self):
         self.forecast=950
@@ -298,6 +307,21 @@ class CostTests(Fixture,unittest.TestCase):
             self.assertIsNotNone(self.guard())
         self.query.assert_not_called();self.project.assert_not_called()
         self.assertIn("no VM",self.status_text())
+
+    def test_a_target_without_a_vm_closes_its_cost_alerts(self):
+        def issue(number,kind,key,target="primary"):
+            return dict(number=number,state="open",user={"login":"github-actions[bot]"},body=alerts._marker(kind,target,key)+"\ntext")
+        for name,vm,closed in (("no VM",dict(return_value=None),[1,2,3,4]),("the VM cannot be read",dict(side_effect=RuntimeError),[])):
+            issues=[issue(1,"cost-forecast","ops"),issue(2,"cost-forecast","ph-ops"),issue(3,"cost-authz","ops"),
+                    issue(4,"cost-authz","ph-ops"),issue(5,"cost-forecast","ops","other"),issue(6,"dead-man","runtime")]
+            with (self.subTest(name),mock.patch.object(ops.Notifications,"resolve",REAL_RESOLVE),mock.patch.object(azure,"vm_show",**vm),
+                  mock.patch.object(cost,"query",side_effect=RuntimeError),
+                  mock.patch.object(alerts,"_issues",return_value=issues),mock.patch.object(alerts,"_patch") as patch):
+                self.guard()
+                self.assertEqual(sorted(call.args[0] for call in patch.call_args_list),closed)
+                for call in patch.call_args_list:
+                    self.assertEqual(call.args[1]["state"],"closed")
+                    self.assertIn("Closed: this target has no VM",call.args[1]["body"])
 
 
 class CostHTTPTests(FakeAPITestCase):

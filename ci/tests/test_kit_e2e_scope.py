@@ -84,20 +84,24 @@ class KitE2eScopeTests(unittest.TestCase):
     def test_ci_requires_the_suite_through_checks(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         jobs = workflow["jobs"]
-        self.assertLessEqual({"kit-e2e-scope", "kit-e2e"}, set(jobs["checks"]["needs"]))
+        self.assertLessEqual({"kit-e2e-scope", "kit-e2e", "kit-bootstrap"}, set(jobs["checks"]["needs"]))
         self.assertEqual(jobs["checks"]["if"], "${{ always() }}")
-        self.assertEqual(jobs["kit-e2e"]["needs"], ["kit-e2e-scope"])
-        self.assertEqual(jobs["kit-e2e"]["if"], "${{ needs.kit-e2e-scope.outputs.run == 'true' }}")
         judge = [step for step in jobs["checks"]["steps"] if "--kit-e2e-scope" in step.get("run", "")]
-        self.assertEqual(len(judge), 1)
-        self.assertNotIn("if", judge[0])
-        self.assertNotIn("continue-on-error", judge[0])
-        self.assertEqual(judge[0]["env"], {
-            "KIT_E2E_CHECK_RESULTS": "1",
-            "KIT_E2E_SCOPE_RESULT": "${{ needs.kit-e2e-scope.result }}",
-            "KIT_E2E_RESULT": "${{ needs.kit-e2e.result }}",
-            "KIT_E2E_REQUIRED": "${{ needs.kit-e2e-scope.outputs.required }}",
-        })
+        # Each of the two jobs has its own step that judges its result.
+        self.assertEqual(len(judge), 2)
+        for name, step in zip(("kit-e2e", "kit-bootstrap"), judge):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["needs"], ["kit-e2e-scope"])
+                self.assertEqual(jobs[name]["if"], "${{ needs.kit-e2e-scope.outputs.run == 'true' }}")
+                self.assertNotIn("continue-on-error", jobs[name])
+                self.assertNotIn("if", step)
+                self.assertNotIn("continue-on-error", step)
+                self.assertEqual(step["env"], {
+                    "KIT_E2E_CHECK_RESULTS": "1",
+                    "KIT_E2E_SCOPE_RESULT": "${{ needs.kit-e2e-scope.result }}",
+                    "KIT_E2E_RESULT": "${{ needs." + name + ".result }}",
+                    "KIT_E2E_REQUIRED": "${{ needs.kit-e2e-scope.outputs.required }}",
+                })
         # A later push must not cancel a run on main or a manual run: only that run has the commit's suite result.
         self.assertEqual(workflow["concurrency"]["group"],
                          "ci-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"

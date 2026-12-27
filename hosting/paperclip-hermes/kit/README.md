@@ -39,7 +39,7 @@ Accepted pilot exposure: Hermes binds its API (8642) and dashboard (9119) to
 `0.0.0.0`, including its shared sandbox-network interface. Code in the SSH
 sandbox can reach both over plain HTTP, bypassing Caddy; API endpoints other
 than the health check require the bearer key, and the dashboard requires its
-separate login. Treat code in
+separate login. The `kit-e2e` job checks both with the real image. Treat code in
 this pilot as trusted and keep it confined to the fixture repository. Bridge-only
 listener binding is deferred until a live Docker test proves both the Caddy
 upstream and the `127.0.0.1:9119` publish/Serve route still work; this revision
@@ -175,6 +175,9 @@ When to use which:
 The bootstrap agent fetches the approved commit into a root-owned checkout
 `/opt/software-factory/kit-<sha>`. Its kit directory is
 `hosting/paperclip-hermes/kit/`; `/opt/software-factory/current` points there.
+On a host without that agent, `bootstrap.sh` creates this link to its own kit directory. It never
+changes an existing link: only the agent, an upgrade and a rollback do that. If the link points to
+another place, `bootstrap.sh` prints a warning, because the nightly backup uses the kit behind the link.
 Every installed checkout and its parents must be root-owned and not writable by
 other users. Keep the Compose project name `paperclip-hermes` across checkouts.
 
@@ -202,8 +205,8 @@ the Compose file mounts each only into its intended services. The database
 password is shared by PostgreSQL and Paperclip. The fixture token is shared by
 the coding services; the sandbox never receives a model or application key.
 
-`/etc/paperclip-hermes/config.json` accepts `timezone` (default `Etc/UTC`) and
-`shutdown_time` (default `22:00`), plus the non-secret `target` and `vm_id`
+`/etc/paperclip-hermes/config.json` accepts `timezone` (default `Etc/UTC`),
+`shutdown_time` (default `22:00`) and `docker_updates` (default `true`), plus the non-secret `target` and `vm_id`
 used by unattended backup receipts. Keep this file root-owned 0600. Bootstrap sets the host timezone and renders the
 nightly timer 45 minutes before shutdown, without catch-up persistence. It also lets the
 host reboot at 04:00 local time, only on a day when an installed update needs it. If the nightly
@@ -217,6 +220,37 @@ another `sfctl` mutation holds it, there is no reboot until the next night, and 
 The kernel frees the lock when its process ends, so a crash cannot block the reboots. The unit uses only system commands: after a
 rollback to an older release it still works. If you then run `sfctl configure-host` of v0.11.0, Ubuntu's own reboot is on again, without
 this check. The units ran on systemd 255 in a container. Nobody has tried them on a real server.
+
+### Updates of Docker and Tailscale
+
+`paperclip-hermes-update.timer` updates the five Docker packages of `bootstrap.sh` and `tailscale` once a day, one hour before the time of the
+reboot. A host that was off at that time does it at its next start (`Persistent=true`). When `configure-host` turns the timer on for the first
+time, that starts no update. The unit runs `/usr/local/sbin/paperclip-hermes-update`, a copy that `configure-host` writes, so it still works after a
+rollback. Its steps:
+
+1. It takes `op.lock`, and waits for it for at most 10 minutes. Then it stops when an upgrade, a backup or a restore is not finished, or when
+   `bootstrap.sh` runs. While the update holds the locks, other `sfctl` commands, backups and `bootstrap.sh` wait for it instead of refusing. So
+   the first commands of `ph-power` after a start do not fail. A kit from before this unit does not wait: after a rollback, such a command can
+   refuse once.
+2. If an update was cut off, `dpkg --configure -a` finishes it, and step 4 checks the health in any case. Then
+   `apt-get` reads the package sources and downloads the new versions. When that fails, no new version is installed, and the next run tries again.
+3. `apt-get install --only-upgrade` installs them. It keeps held packages and the configuration files of the kit, and it refuses to remove a
+   package. The packages of Docker restart `containerd` and Docker with all containers, because the kit does not allow `live-restore`. The package of
+   Tailscale restarts `tailscaled`. They ignore a restart that fails, so only the health check finds it.
+4. It gives the lock back and writes `done` to `/run/paperclip-hermes/update-phase`. After a start of the host, `sfctl start-services` waits for
+   this, also while the update still waits for the network or the lock. So Docker does not restart just after the applications have
+   started. When something changed, or the last run did not end well, the update runs `sfctl health` for up to 10 minutes.
+
+`/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
+run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
+are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
+status` shows the record under `updates`, with `reboot_waits` (Ubuntu asks for a reboot) and `security_updates` (Ubuntu's automatic updates are
+on). `health` shows `security_updates` too, but it does not make the host unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are
+off.
+
+`sfctl docker-updates off` turns the Docker part off, and `on` turns it on again. The setting is `docker_updates` in `config.json`. It is on by default:
+without it, a fix for Docker or `runc` waits until a person remembers it. The units ran in a container with systemd 255 and the real packages.
+Nobody has tried them on a real server.
 
 Bootstrap enables the backup timer only when validated `backup.env` exists; prepare-only
 always leaves it disabled. On a first install `ph-deploy` writes `config.json`, and the settings in `compose.env`, with
@@ -466,7 +500,9 @@ Other commands:
   then. It changes nothing. `ph-restore` asks before it continues after an import.
 - `restore-clear`: after you deleted a restored project, removes the records of that restore
   (`last-restore.json` and a restore in `last-op.json`), so that `ph-restore` accepts the host
-  again. It refuses while the project has a container, volume or network. It deletes no
+  again. It also closes an interrupted backup of that project, which `recover` cannot settle
+  without the containers: it deletes the private staging directory of that backup and marks the
+  backup as failed. It refuses while the project has a container, volume or network. It deletes no
   application data. Use it only as described in "Clear a restore".
 - `set-hostname <fqdn>`: validates and updates the MagicDNS FQDN, then recreates services.
 - `messaging off|on`: sets or removes the restore fence. Enabling individual
@@ -838,13 +874,14 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/systemd/system/{docker,containerd}.service.d/paperclip-hermes.conf`, `/usr/local/sbin/paperclip-hermes-block-metadata` | Host only | Mount dependencies and persistent metadata block |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | Host only | Docker package source |
 | `/etc/systemd/system/paperclip-hermes-reboot.{service,timer}`, `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it, and Ubuntu's own reboot off; `sfctl configure-host` writes them again, and no backup contains them |
+| `/etc/systemd/system/paperclip-hermes-update.{service,timer}`, `/usr/local/sbin/paperclip-hermes-update` | Host only | [Updates of Docker and Tailscale](#updates-of-docker-and-tailscale); `sfctl configure-host` writes them again |
 | `/etc/systemd/system/sfkit*.slice` | Host only | [Memory limits](#memory-limits); `sfctl configure-host` writes them again |
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
-| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
+| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,last-update,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
 | `/data/rollback/<run>` (0700 root) | Host only | Local upgrade rollback point; sensitive plaintext, separate from encrypted off-site recovery |
-| `/run/paperclip-hermes/{op.lock,restore.key}` | Host only, volatile | Shared operation lock and one-use staged-restore identity |
+| `/run/paperclip-hermes/{op.lock,restore.key,update-phase}` | Host only, volatile | Shared operation lock, one-use staged-restore identity, and what the daily update does now |
 | `/opt/software-factory/current` | Host only | Active kit symlink; project name stays stable across checkouts |
 | `/etc/paperclip-hermes/backup.env` (0600 root; parent 0700 root) | **Never mounted** | Backup destination SAS and public age recipient; exclude from every service and sandbox; long-term backup decryption identity must never be stored on this host |
 
@@ -1130,7 +1167,8 @@ kit's policy at every start; named profiles keep theirs, with every messaging
 platform switched off until you turn messaging back on). Nothing checks their content, so restore only a blob
 you expect: confirm its name and time against the nightly runs. That trust
 rests on the container's time-based immutability policy and the host holding a
-Create/Write-only SAS that can add blobs but not read, list or replace them.
+Create/Write-only SAS that cannot read, list or delete blobs. It can write to the
+name of an existing blob: that adds a newer version, and Azure keeps the old one until it is 30 days old.
 
 **Backups are encrypted, not signed.** The manifest's hashes prove the payloads
 match each other, not who made them: anyone with the public age recipient can
@@ -1260,7 +1298,7 @@ separate read credential, not the host's SAS.
 
 `sudo ./sfctl configure-host` installs the supplied units, renders the timer
 from `config.json` and enables it only with validated `backup.env`; prepare-only
-leaves it disabled. It also writes the reboot setting and the memory limits described above. An upgrade does not run it, so
+leaves it disabled. It also writes the reboot setting, the daily update and the memory limits described above. An upgrade does not run it, so
 run it once after an upgrade from v0.11.0 or earlier. The service uses `/opt/software-factory/current` for both
 WorkingDirectory and ExecStart. If installing manually, set both in the
 **installed** service to the **absolute checkout path** and render the timer
@@ -1268,7 +1306,7 @@ after installing the supplied default, before enabling it. Edit only the install
 copy and keep the kit checkout unmodified: restore compares the kit's code byte
 for byte with the checkout of the recorded commit, and the manifest's `kit_modified` flag
 records local changes under the kit directory (files elsewhere in the clone
-do not count). Restore does not compare or install the units.
+do not count). The blob metadata and the receipt show the same flag as text: `true`, `false` or `unknown`. Restore does not compare or install the units.
 
 ~~~sh
 sudo install -m 0644 systemd/paperclip-hermes-backup.service /etc/systemd/system/
@@ -1317,6 +1355,9 @@ further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
 A backup and a rollback point check that the writers really stopped before they read
 any data. They stop a writer that still runs once more, then fail instead of reading.
+A pre-stop or final backup does this again after the upload of the archive: it stops a writer
+that runs again. If the writer still runs after two stops, the backup fails before its receipt exists, so the
+stop does not count as backed up.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never
@@ -1448,11 +1489,13 @@ sudo rm -f -- /run/paperclip-hermes/restore.key
 
 `--staged` requires the identity under `/run` and removes it on success or failure,
 and with it an archive in `/data/restore-staged`, which only that identity opens.
-`--verify-only` decrypts and validates the manifest and every payload hash without
-creating a Compose project or starting any service; it still requires `--fenced`
-and the required target argument. A verification with `--staged` consumes the
-identity too, so generate a new ephemeral identity and re-encrypt again before a
-subsequent full restore. Local offline drills use throwaway identities and may
+`--verify-only` decrypts the archive and makes every check that a restore makes before its
+import: the manifest, every payload hash, the archived kit code against this kit, the image
+pins, the settings and the target directory. It also requires what `--activate` needs: an
+unmodified kit at a known commit with a private `.secrets`. It does not check that the Compose
+project is new, so you can run it beside the present one. It creates no project, starts no
+service, and leaves the target, the records and the one-use identity as they are. It still
+requires `--fenced`, and the target of the restore that follows. Local offline drills use throwaway identities and may
 omit `--staged`.
 
 `--activate` makes the installed kit run the restored system (issue 127). The kit
@@ -1548,7 +1591,7 @@ The next commands delete the restored data of the project `paperclip-hermes` on 
 host. Use them only on a host that you are restoring, never on one whose data you need:
 
 ~~~sh
-sudo ./sfctl status      # service-op must not be running; last-op shows the restore
+sudo ./sfctl status      # service-op must not show a running restore; last-op shows the restore
 sudo docker ps --all --filter label=com.docker.compose.project=paperclip-hermes
 # After a failed or cut-off restore the list is empty. After a complete one it shows the
 # running applications: the next line removes them.
@@ -1562,6 +1605,12 @@ sudo ./sfctl restore-clear
 the restore. Do not skip it: without it `ph-restore` still refuses the host with
 `host-restored`. If the restore was made without `--activate`, also delete its `--target`
 directory: it holds the restored secrets, and a new restore needs an empty target.
+
+A **backup** that was cut off shows `operation: backup`, `phase: running` under `service-op`.
+Run `sudo ./sfctl recover` first: it starts the same containers again. If it fails because a
+container is gone or a service cannot become healthy, nothing can be backed up or restored
+until you delete the project with the commands above. Then `restore-clear` closes that backup too.
+Those commands delete the present data, so first check a backup that you can restore.
 
 A kit up to release 0.9.0 has no `restore-clear`. Such a kit also records a
 `restore.sh --verify-only` run as a complete restore. When `sudo ./sfctl status` shows

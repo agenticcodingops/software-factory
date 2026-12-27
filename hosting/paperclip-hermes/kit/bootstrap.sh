@@ -29,7 +29,15 @@ cd -- "$kit"
 # world-writable /run/lock; open without truncating whatever is there.
 install -d -m 0700 -o root -g root /run/paperclip-hermes
 exec 9>>/run/paperclip-hermes/bootstrap.lock
-flock -n 9 || die 'Another bootstrap is running.'
+# The daily update of Docker holds this lock for at most 50 minutes: wait for it, but not for another bootstrap.
+update_state() {
+    systemctl show --property=ActiveState --value paperclip-hermes-update.service
+    cat /run/paperclip-hermes/update-phase 2>/dev/null || true
+}
+while state=$(update_state); ! flock -n 9; do
+    [[ $state == $'activating\nlocked' ]] || die 'Another bootstrap is running.'
+    sleep 2
+done
 if [[ $prepare_only == no ]]; then
     python3 kit-control.py prepare-config
     python3 host-config.py validate-env
@@ -63,6 +71,19 @@ apt_get() {
     cat -- "$errors" >&2
     rm -f -- "$errors"
     return "$status"
+}
+
+# The backup timer and the documented commands use this link. On Azure the host agent sets it, and an upgrade or a rollback
+# moves it. So create it only when it is missing, and never touch a link to another checkout.
+link_current() {
+    local link=/opt/software-factory/current
+    if [[ -e $link || -L $link ]]; then
+        [[ $(readlink -f -- "$link") == "$kit" ]] ||
+            printf '%s\n' "Warning: $link does not point to this kit ($kit). The nightly backup uses that link." >&2
+        return
+    fi
+    if [[ ! -d ${link%/*} ]]; then install -d -m 0755 -o root -g root "${link%/*}"; fi
+    ln -sT -- "$kit" "$link"
 }
 
 # Install the firewall hook BEFORE the package can auto-start the daemon.
@@ -186,9 +207,12 @@ if [[ $prepare_only == yes ]]; then
     fi
     install -d -m 0700 -o root -g root .secrets
     if [[ ! -f .secrets/bootstrap-mount ]]; then printf '%s\n' "$mount" > .secrets/bootstrap-mount; fi
+    # Last: for the host agent, this link means that the preparation succeeded.
+    link_current
     printf '%s\n' 'Host prepared. No stack started; use restore.sh --fenced into an empty directory.'
     exit 0
 fi
+link_current
 
 # This SSH identity authorizes only the tool sandbox; it is not a GitHub or
 # model credential. Preserve it on repeat runs and in encrypted configuration backups.

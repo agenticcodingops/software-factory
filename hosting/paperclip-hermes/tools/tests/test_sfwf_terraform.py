@@ -85,7 +85,8 @@ class TerraformTests(unittest.TestCase):
         self.patchers = [mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log),
             TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), VM_ADDRESS=terraform.VM_ADDRESS, VM_RESOURCE=RESOURCE, RENDER_DATA=CUSTOM, STATE_DATA=CUSTOM, DIGEST=DIGEST,
             SF_JOB_KIND="host", SF_TARGET="demo", SF_WORKFLOW="ph-deploy.yml", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="deploy"),
-            mock.patch.object(config, "target", return_value=target_config()), mock.patch.object(selfref, "verify", return_value={"workflow_repository": FORK}),
+            mock.patch.object(config, "target", return_value=target_config()),
+            mock.patch.object(config, "status_on_main", return_value="active"), mock.patch.object(selfref, "verify", return_value={"workflow_repository": FORK}),
             mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root), "client_id": guid(5)})]
         for patch in self.patchers:
             patch.start()
@@ -207,6 +208,21 @@ class TerraformTests(unittest.TestCase):
         plans = [call[1] for call in self.calls() if call[0] == "variables"]
         self.assertEqual([plan["bootstrap_render_for_new_vm"] for plan in plans], [True, False, True])
         self.assertEqual([plan["source_repository"] for plan in plans], [FORK] * 3)
+
+    def test_no_apply_for_a_target_that_main_calls_fenced_now(self):
+        new = dict(NEW_VM="1", ACTIONS='["create"]')
+        for name, vm, env, status, reason in (("a new VM", None, new, "fenced", "target-fenced"), ("a VM that exists", self.vm, {}, "fenced", "target-fenced"),
+                                              ("a new VM, main not readable", None, new, None, "main-unreadable"),
+                                              ("a VM that exists, main not readable", self.vm, {}, None, None)):
+            with self.subTest(name), mock.patch.dict(os.environ, env), mock.patch.object(config, "status_on_main", return_value=status):
+                self.pre, self.reads = copy.deepcopy(vm), 0
+                self.log.write_text("")
+                if reason:
+                    with self.assertRaisesRegex(context.WorkflowError, reason):
+                        self.apply(receipt=None if vm is None else CUSTOM)
+                else:
+                    self.apply()
+                self.assertEqual(any("apply" in call for call in self.calls()), reason is None)
 
     def test_orphan_vm_refused(self):
         with mock.patch.dict(os.environ, ORPHAN="1"), self.assertRaisesRegex(context.WorkflowError, "orphan-vm.*delete the orphan VM"):
@@ -463,6 +479,15 @@ class TerraformTests(unittest.TestCase):
         for key, value in location.items():
             self.assertIn("-backend-config=" + key + "=" + value, call)
         self.assertFalse(any("cached-fixture" in arg or "cached-token" in arg for arg in call))
+
+    def test_only_a_host_without_the_budget_webhook_gives_init_an_option(self):
+        for value, expected in ((False, 1), (True, 0), (None, 0)):
+            with self.subTest(value=value):
+                self.log.write_text("")
+                variables = {"bootstrap_custom_data": CUSTOM, "protocol_tags": {}} | ({} if value is None else {"budget_webhook": value})
+                terraform._saved_plan(self.root, variables, target="demo", identity="deploy").close()
+                init = next(call for call in self.calls() if "init" in call)
+                self.assertEqual(init.count("-var=budget_webhook=false"), expected)
 
     def test_terraform_requires_explicit_valid_identity_and_side(self):
         for identity, side in ((None, "target"), ("", "target"), ("unknown", "vault"), ("deploy", "other")):

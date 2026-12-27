@@ -76,7 +76,7 @@ class Fixture:
         self.patch(mock.patch.object(azure, "deallocate", side_effect=self.deallocate))
         self.patch(mock.patch.object(azure, "start", side_effect=self.start))
         self.patch(mock.patch.object(runcmd, "kit_status", side_effect=lambda t: self.record("kit_status", copy.deepcopy(self.kit))))
-        self.patch(mock.patch.object(runcmd, "health", side_effect=lambda t: self.record("health", copy.deepcopy(self.health))))
+        self.patch(mock.patch.object(runcmd, "health", side_effect=lambda t, unhealthy=False: self.record("health", copy.deepcopy(self.health))))
         self.patch(mock.patch.object(runcmd, "agent", side_effect=lambda t,c: self.record(c, RECIPIENT)))
         self.patch(mock.patch.object(ops, "read_receipts", side_effect=lambda t,**kw: self.record("read_receipts", copy.deepcopy(self.records))))
         self.patch(mock.patch.object(azure, "user_delegation_sas", side_effect=fixture_sas))
@@ -88,6 +88,7 @@ class Fixture:
         self.patch(mock.patch.object(ops.Notifications, "open", side_effect=lambda *args,**kw: alerts.open_or_update(*args,**kw)))
         self.patch(mock.patch.object(ops.Notifications, "resolve", side_effect=lambda *args,**kw: alerts.resolve(*args,**kw)))
         self.patch(mock.patch.object(ops.Notifications, "expire", side_effect=lambda *args: self.log.append(("expire", args))))
+        self.patch(mock.patch.object(ops.Notifications, "overtake", side_effect=lambda *args: self.log.append(("overtake", args))))
         self.patch(mock.patch.object(alerts, "open_or_update", side_effect=lambda *args,**kw: self.log.append(("alert",args,kw))))
         self.patch(mock.patch.object(alerts, "resolve", side_effect=lambda *args,**kw: self.log.append(("resolve",args))))
         self.patch(mock.patch.object(status, "update", side_effect=lambda *args: self.log.append(("status",args))))
@@ -100,6 +101,8 @@ class Fixture:
         self.patch(mock.patch.object(azure, "clear_recovery_tags", side_effect=AssertionError("tag removal")))
 
     def contents(self, path, *args, **kwargs):
+        if "/config/targets/" in path:  # config.status_on_main
+            return {"status": "active"}
         file = path.split("/workflows/")[1].split("?")[0]
         permissions = {"contents":"read", "id-token":"write", "issues":"write", "statuses":"read"}
         if file == "ph-cost-guard.yml":

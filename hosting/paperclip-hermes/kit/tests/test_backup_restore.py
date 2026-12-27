@@ -1739,7 +1739,13 @@ class PreStopRetakeTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(recovery.RecoveryError, 'after two stops: paperclip'):
             self.retake('7-1', allowed=True, survivor=['paperclip'] * 2)
 
-    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop', survivor=()):
+    def test_a_writer_that_runs_again_during_the_upload_stops_the_receipt(self):
+        for reason in ('pre-stop', 'final'):
+            with self.subTest(reason), contextlib.redirect_stderr(io.StringIO()):
+                self.retake('7-1', allowed=False, reason=reason, during_upload=['paperclip'] * 2)
+
+    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop', survivor=(),
+               during_upload=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upload, work, volume = root / 'upload', root / 'work', root / 'volume'
@@ -1786,9 +1792,12 @@ class PreStopRetakeTests(unittest.TestCase):
                                        command='backup', _track_service_operation=True)
             operation = root / 'state/service-op.json'
             published, outage = [], []
-            def publish(args, key, container, archive, name, record):
+            def publish(args, key, container, archive, name, record, still_stopped):
                 if outage:
                     raise recovery.RecoveryError(outage.pop())
+                running.update(during_upload)
+                survivors.extend(during_upload)
+                still_stopped()
                 published.append(name)
                 (root / 'state/last-backup.json').write_text(json.dumps({
                     'success': True, 'reason': args.reason, 'target': args.target, 'vm_id': args.vm_id,
@@ -1807,6 +1816,13 @@ class PreStopRetakeTests(unittest.TestCase):
                  patch.object(recovery, 'publish_backup', side_effect=publish), \
                  patch.object(recovery, 'read_private', side_effect=lambda path: Path(path).read_text()), \
                  patch.object(recovery.time, 'sleep') as sleep, contextlib.redirect_stdout(io.StringIO()):
+                if during_upload:
+                    with self.assertRaisesRegex(recovery.RecoveryError, 'after two stops: paperclip'):
+                        recovery.backup(arguments())
+                    self.assertEqual(published, [])
+                    self.assertEqual(running, {'postgres', *recovery.SERVICES})  # the applications run again
+                    self.assertEqual(json.loads(operation.read_text())['phase'], 'complete')
+                    return
                 recovery.backup(arguments())
                 self.assertEqual(len(published), 1)
                 self.assertEqual(running, {'postgres'})  # the writers stay stopped after a pre-stop backup

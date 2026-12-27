@@ -39,7 +39,7 @@ The operator decided this on 2026-12-25:
 4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. The three API keys are built. Azure OpenAI and Anthropic have offline tests only, and come after release v0.10.1. The Codex program is not built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
 5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
 6. **Option C is not built now.** The condition was that it is cheaper and easy to manage, and by list prices it is not cheaper ([Cost](#cost)). It gets a [one-day test](#a-one-day-test-of-option-c) for about £5, after option A works. The test answers what documents cannot.
-7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale. Until that is built, the operator does it [by hand once a month](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month).
+7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. [Automate the updates of Docker and Tailscale](../operator/first-deploy.md#docker-and-tailscale-update-by-themselves).
 
 ## Proposed
 
@@ -190,7 +190,7 @@ What stays open:
 **Option A** has code for every part and offline tests. [Limits](../site/limits.md) lists what is switched off. Know these conditions before you start:
 
 - GitHub Enterprise ([$21 per user a month](https://github.com/pricing), with a 30-day trial), because required reviewers on a private repository [need it](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). The agents need a second GitHub account. It [takes a second seat](https://docs.github.com/en/billing/reference/github-license-users) if it joins the same organization.
-- The Owner role on each Azure subscription, and the Entra Application Administrator role until the webhook is optional.
+- The Owner role on each Azure subscription, and the Entra Application Administrator role for the budget webhook, which is optional after v0.11.0.
 - By default it is not a 24/7 service. It stops after 8 hours by default and after 14 at most, and nothing starts it again. The setting [`always_on`](../operator/first-deploy.md#run-the-server-24-hours-a-day) removes this daily stop, but it is not supported yet. The stop after 30 days without a renewal and all cost stops stay.
 - A new subscription has no cost forecast at first, and some types, such as Azure for Students, [cannot pass the cost checks](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
@@ -198,7 +198,7 @@ What stays open:
 
 - There is no guide from the download to a running system, and the kit README has the steps around Tailscale in the wrong order.
 - `sfctl configure-install` accepts only an Azure VM, and the nightly backup needs an Azure storage account.
-- The installer of the kit does not create `/opt/software-factory/current`, which the nightly backup uses. In option A, the agent on the server creates it. No CI job runs the whole installer. This concerns option A too.
+- Closed on 2026-12-26 ([issue 237](https://github.com/agenticcodingops/software-factory/issues/237)): the installer of the kit now creates `/opt/software-factory/current`, which the nightly backup uses, when it is missing. A [CI job](../ci.md#kit-installation-on-a-new-host) runs the whole installer. This concerns option A too.
 - Nobody has tested whether the containers can reach the local network.
 - The kit does not encrypt the disk, and it does not create the `admin` user that the documented commands expect.
 
