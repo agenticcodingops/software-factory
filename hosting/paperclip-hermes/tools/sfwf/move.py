@@ -347,7 +347,7 @@ def resolve_move():
         raise config.inactive(name, status)
     if allowed is not None and status not in allowed:
         raise deploy.refused("invalid-state", "phase=" + phase + " needs the status " + " or ".join(allowed) + " in config/targets/"
-                             + name + ".json on main. Merge that change first")
+                             + name + ".json at the commit of this run. Merge that change to main first, then dispatch a new run")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
         stream.write("target=" + name + "\n")
     return name

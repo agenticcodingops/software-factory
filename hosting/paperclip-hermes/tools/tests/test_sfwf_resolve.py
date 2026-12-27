@@ -20,10 +20,10 @@ class ResolveTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(config.ConfigError):
                     resolve.resolve(name)
             read.return_value = {"status": "removed"}
-            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-not-active: .*config/targets/demo.json on main is removed"):
+            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-not-active: .*config/targets/demo.json at the commit of this run is removed.*dispatch a new run"):
                 resolve.resolve("demo")
             read.return_value = {"status": "fenced"}
-            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-fenced: .*must stay off.*ph-power action=stop"):
+            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-fenced: .*at the commit of this run says fenced.*must stay off.*ph-power action=stop.*dispatch a new run"):
                 resolve.resolve("demo")
             self.assertEqual(Path(directory + "/output").read_text(), "target=demo\n")
             # ph-ops and ph-cost-guard look at a fenced target, and ph-power may only stop it.

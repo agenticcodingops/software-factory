@@ -50,16 +50,21 @@ def target(name=None):
     return load("config/targets/" + name + ".json")
 
 
-def inactive(name, status):
-    """The refusal of a run for a target whose status is not active. It says what the operator can do."""
-    path = "config/targets/" + name + ".json"
+def inactive(name, status, *, on_main=False):
+    """The refusal of a run for a target whose status is not active. It says what the operator can do.
+
+    on_main: the status is from status_on_main. Every other caller reads the file at the commit of the run, and a re-run
+    keeps that commit.
+    """
+    where = "config/targets/" + name + ".json " + ("on main" if on_main else "at the commit of this run")
+    again = "" if on_main else ". If main says active now, dispatch a new run: a re-run reads the old commit again"
     if status == "fenced":
-        return context.WorkflowError("refused", "target-fenced", path + " on main says fenced: this server must stay off, so this "
+        return context.WorkflowError("refused", "target-fenced", where + " says fenced: this server must stay off, so this "
                                      "workflow does not act on it. If the server runs, stop it with ph-power action=stop. To use it "
-                                     "again: docs/operator/restore.md, \"Go back to the old server\"")
+                                     "again: docs/operator/restore.md, \"Go back to the old server\"" + again)
     known = isinstance(status, str) and re.fullmatch(r"[a-z-]{1,30}", status)
-    return context.WorkflowError("refused", "target-not-active", "the status in " + path + " on main is "
-                                 + (status if known else "missing or unknown") + ". This workflow acts only on an active target")
+    return context.WorkflowError("refused", "target-not-active", "the status in " + where + " is "
+                                 + (status if known else "missing or unknown") + ". This workflow acts only on an active target" + again)
 
 
 def status_on_main(name):
@@ -94,7 +99,7 @@ def refuse_fenced(name, *, creates=False):
         return  # starts the fenced source once, for its last backup before the destroy
     status = status_on_main(name)
     if status == "fenced":
-        raise inactive(name, status)
+        raise inactive(name, status, on_main=True)
     if status is None and creates:
         raise context.WorkflowError("refused", "main-unreadable", "GitHub did not give config/targets/" + name + ".json on main, so this "
                                     "run cannot tell whether the server must stay off. No VM was created. Run it again")

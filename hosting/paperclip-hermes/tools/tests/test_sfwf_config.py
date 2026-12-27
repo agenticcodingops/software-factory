@@ -115,7 +115,7 @@ class ConfigTests(FakeAPITestCase):
             self.assertEqual(self.calls[-1][1], "/repos/example-org/example-instance/contents/config/targets/demo.json")  # no ref: the default branch
             self.value["status"] = "fenced"
             for creates in (False, True):
-                with self.subTest(creates=creates), self.assertRaisesRegex(context.WorkflowError, "target-fenced"):
+                with self.subTest(creates=creates), self.assertRaisesRegex(context.WorkflowError, "target-fenced: .* on main says fenced(?!.*new run)"):
                     config.refuse_fenced("demo", creates=creates)
             with mock.patch.dict(os.environ, SF_WORKFLOW="ph-move.yml", GITHUB_JOB="decommission"):
                 config.refuse_fenced("demo")  # the last backup before the destroy
