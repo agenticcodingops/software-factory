@@ -264,7 +264,7 @@ class SelftestTestCase(World, unittest.TestCase):
         self.target_status = "retired"
         for job in (selftest.production, selftest.plan):
             with self.subTest(job.__name__), mock.patch.object(selftest, "evaluate") as evaluate:
-                with self.assertRaisesRegex(config.ConfigError, "inactive target"):
+                with self.assertRaisesRegex(context.WorkflowError, "target-not-active"):
                     job(self.transport)
                 evaluate.assert_not_called()
         self.assertEqual((self.outputs(), self.alert_kinds()), ({}, []))

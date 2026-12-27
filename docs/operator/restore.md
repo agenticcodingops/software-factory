@@ -160,9 +160,10 @@ You install the release that **made the backup**. A kit only restores a backup o
       ```
 
       If it prints nothing, or says that the resource group is not found, the VM is gone. If the server is still listed
-      in Tailscale, [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand). Then go on with step 3.
+      in Tailscale, [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand). Skip items 2 to 4, and do only item 5. Do not skip that
+      one: while the target is `active`, a workflow could create the old server again, for example an old run that waits for your approval.
 
-      If it prints a line, that is `<old-vm-id>`. Do the next three items. Keep its device in Tailscale.
+      If it prints a line, that is `<old-vm-id>`. Do the next four items. Keep its device in Tailscale.
    2. Stop it, and wait until the run has ended:
 
       ```sh
@@ -191,11 +192,34 @@ You install the release that **made the backup**. A kit only restores a backup o
       Expected: `ReadOnly`. Azure then
       [refuses to start the VM](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/lock-resources).
       If the command fails, stop and report.
+   5. Tell the workflows too. In a pull request of its own, change the `status` from `active` to `fenced` in
+      `config/targets/<target>.json`, and nothing else. In `<instance-dir>`:
 
-   No schedule starts a VM. But `ph-power` with `action=start` does, for **every** server if you leave out `target`.
-   `ph-deploy`, `ph-teardown` and other workflows can start it too. From now on, dispatch nothing for the old server, and
-   reject every run for it that waits for approval. Do not run the command in an issue `expires: <target>` or `host-off: <target>`
-   either: the first is a `ph-deploy` run, and the second starts the old server.
+      ```sh
+      git switch main && git pull
+      git switch -c chore/fence-<target>
+      sed -i.bak 's/"status": *"active"/"status":"fenced"/' config/targets/<target>.json && rm config/targets/<target>.json.bak
+      git diff --stat
+      grep -o '"status": *"[a-z]*"' config/targets/<target>.json
+      git add config/targets/<target>.json
+      git commit -m "chore: fence <target>"
+      git push origin chore/fence-<target>
+      gh pr create --repo <org>/<instance-repo> --base main --head chore/fence-<target> --fill
+      ```
+
+      Expected: one changed file, then `"status":"fenced"`. [Review and merge](first-install.md#review-and-merge) it. After the merge, a push
+      run of `ph-deploy` is red with `target-fenced`. That is right: it deployed nothing.
+
+   **If the VM still exists, you need both, the lock and the status.** Only the lock stops a start in the Azure portal. Only the status tells the
+   workflows that this server must stay off: they then refuse to start it, also in an old run that waited for your approval. If
+   GitHub does not answer at that moment, such an old run can go on, and then the lock stops it. Workflows of v0.11.0 or earlier
+   refuse a fenced server only with `workflow request failed`, and an old run of them does not look at the new status.
+   So reject every run for the old server that waits for approval, also when its VM is gone.
+
+   **Not there yet** ([#200](https://github.com/agenticcodingops/software-factory/issues/200)): no workflow stops a fenced server that
+   somebody started. `ph-ops` only opens an issue `fenced-running` with the command that stops it. No workflow parks or deletes a fenced
+   server either.
+   **Nobody has tried the status `fenced` on a real server yet.** It was tested only without Azure. Report what is different.
 
    If the old server was healthy, the `ph-power` run took one more backup. If you want that newest data,
    [find and download it](#find-and-download-the-backup) now, and do step 1 again for its `kit`.
@@ -213,7 +237,7 @@ You install the release that **made the backup**. A kit only restores a backup o
 
 4. Delete the whole `"ops": {...}` entry from `workflow_refs` in `config/instance.tfvars.json`. Step 6
    can refuse with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, `ph-power` does not
-   work, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
+   work, also not to stop a server, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
    deletes each old one 45 days after it was made.
 5. Make `cost-query.json` again, with new dates ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
@@ -237,8 +261,7 @@ You install the release that **made the backup**. A kit only restores a backup o
      change `name` and `resource_group_name`. Keep the other values, above all `apps`. If the file has `"always_on": true`,
      write `false` there in the new file. Otherwise the install stops with `always-on-too-early`.
      [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished, with a new branch name in place of
-     `chore/always-on` if you used that name before. Leave the old file as it is: an issue
-     `host-off` for the old server can stay open;
+     `chore/always-on` if you used that name before. Leave the old file as it is;
    - skip item 3;
    - do item 4 without its `git switch -c` line: you are already on the branch from step 3. In place of its last two
      commands, which name the branch of the first install, run:
@@ -271,27 +294,128 @@ You install the release that **made the backup**. A kit only restores a backup o
 The new server has another name, so its web addresses change. It is a normal installation: it has backups,
 scheduled operations and upgrades.
 
-**The old server.** If its VM still exists, leave it off and locked. Do not run `ph-teardown` for it: that starts the VM
-and its applications to take a last backup. From B6 on, `ph-ops` looks at both servers, so issues about the old one can
-go on, and runs can be red because of it.
+**The old server.** If its VM still exists, leave it off, locked and fenced. `ph-teardown` refuses it.
+
+From B6 on, `ph-ops` and `ph-cost-guard` look at both servers. For the fenced one they only check that it is off. They are green, and
+`ph-ops` closes the issues that ask for a server in use. `dead-man`, `backup-failed` and `host-first-backup-failed` stay open on
+purpose: read them before you delete the old disk. `ph-backup-verify` checks the old backups until Azure has deleted the last one.
+
+This is only true while the four ops workflows of the old server run at a release later than v0.11.0 that Azure trusts. If the old server
+was at another release than the new one, or after an upgrade of the new one, move them too: [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows),
+item 6.
 
 The lock also blocks other changes to the VM, such as tags and extensions. Leave it on for as long as the VM exists. When
 you no longer need the old server, report it first: its data disk can hold work that is in no backup.
-
-If you give up the replacement and want the old server back, first do items 2 to 4 of step 2 for the **new** VM, if it
-exists. The same rule holds: only one of them may run. Then remove the lock of the old one:
-
-```sh
-az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
-```
-
-After step 4, `ph-power` cannot start the old server until its ops callers are handed off again
-([B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). Report before you do that.
 
 **The old data disk.** Keep it until you have worked with the new server for some days. No workflow of this
 release removes a disk without its VM unless the server was parked
 ([which hosts can be retried](teardown.md#after-an-unprotected-disk-notice), step 4). Report before you
 delete it by hand.
+
+### Go back to the old server
+
+Use this if you give up the replacement and want the old server back. Only one of them may run. `<old-target>` is the name of the old
+server. Nobody has tried this on a real server.
+
+1. **Check first that the way back works.** This only reads. In `<instance-dir>`:
+
+   ```sh
+   git switch main && git pull
+   az tag list --resource-id <old-vm-id> --query properties.tags -o json
+   grep uses: .github/workflows/ph-deploy.yml
+   for f in ops power cost-guard backup-verify; do
+     sed -n '/^  target-<old-target>:/,/uses:/p' ".github/workflows/ph-$f.yml" | grep uses:
+   done
+   for id in deploy mint ops; do
+     az identity federated-credential list --identity-name "id-sf-$id" --resource-group rg-<prefix>-vault \
+       --subscription <vault-subscription-id> --query "[].subject" -o tsv \
+       | grep -o 'ph-[a-z-]*\.yml@[0-9a-f]*' | sort -u | sed "s/^/$id /"
+   done
+   ```
+
+   Expected:
+
+   - The tags have `sf-approved-sha`, and no `sf-recovery-sha`. The value is `<old-sha>`, the release of the old server.
+   - One line for `ph-deploy.yml`. The 40 characters after `@` are `<now-sha>`, the release of your workflows now. Its tag is at the end.
+   - Four lines for the ops workflows of the old server. All four name one release.
+   - The last command shows what Azure trusts. These six lines must be there, each with `@<now-sha>`: `deploy ph-deploy.yml`,
+     `mint ph-deploy.yml`, `ops ph-ops.yml`, `ops ph-power.yml`, `ops ph-cost-guard.yml` and `ops ph-backup-verify.yml`. There can be more.
+
+   **Only the four `ops` lines may be missing.** That is normal between step 6 and step 9 of the replacement: item 7 puts them back. If the
+   pull request of step 7 is not merged yet, do step 7 first, and then this item again.
+
+   **If something else is missing or different, stop here and report it.** You have changed nothing, so leave the new server as it is.
+
+   In the public checkout, `git tag --points-at <old-sha>` prints `<old-tag>`. Compare it with the tag of `ph-deploy.yml`:
+
+   - **The same release, and the four workflows of the old server name it too:** do items 2 to 8.
+   - **`<old-tag>` is older:** if the four `ops` lines are missing, stop here and report it. If they are there, do items 2 to 6, then 9 and 10.
+     They upgrade the old server, because `ph-power` cannot start it at its old release. Look for `deploy ph-deploy.yml@<old-sha>` and
+     `mint ph-deploy.yml@<old-sha>` in the last list. Without these two lines you cannot roll that upgrade back. This is normal after step 8 of an
+     earlier upgrade. If you do not want that risk, stop here and report it.
+   - **`<old-tag>` is later:** stop here and report it. No workflow can install an earlier release over it. Stop also when the release is the
+     same, but the four workflows name another one.
+2. Stop and fence the **new** server. Look if its VM exists:
+
+   ```sh
+   az vm list --resource-group <new-target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+   ```
+
+   - It prints a line: do items 2 to 5 of [step 2](#cases-1-and-2-make-a-replacement-server) for the new server.
+   - It prints nothing, or says that the resource group is not found: do only item 5 there. Do not skip it, because a first deploy that waits
+     for approval can still create the server. Only if `main` has no file `config/targets/<new-target>.json`, there is nothing to fence.
+
+   In those items, `<target>` and `<old-vm-id>` are now the name and the VM of the new server.
+3. End the runs that began before. List them:
+
+   ```sh
+   gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
+     --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
+   ```
+
+   Reject every run that is `waiting` for your approval, and wait until every other run has ended. Repeat the command until it prints nothing.
+4. Run the `az vm list` command of item 2 again. Expected: the same as before, so nothing, or only the VM that you locked. If a VM is there now that was
+   not there before, do items 2 to 4 of step 2 for it. Do not go on before the new server is off and locked, or does not exist.
+5. In a second pull request, change the `status` of the old server from `fenced` to `active` again in `config/targets/<old-target>.json`. After the
+   merge, a push run of `ph-deploy` can wait for your approval. Reject it.
+6. Remove the lock of the old server:
+
+   ```sh
+   az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
+   ```
+
+7. **Only if the four `ops` lines of item 1 were missing:** do items 1 to 4 of
+   [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) for the old server. Not earlier: `trust` refuses with `Stale ops SHAs` while
+   the old server is fenced. The differences:
+   - `<release-sha>` is `<now-sha>`, and the branch is `chore/ops-callers-<old-target>`;
+   - the `trust` command is the one of [step 6](#cases-1-and-2-make-a-replacement-server), with the name, the resource group and the region of the **old**
+     server, and with `--apply`. It prints four lines that start with `Preserving existing <old-target>/`, and it does not change the four workflows.
+
+   Then run the last command of item 1 again. Expected: the four `ops` lines are there, with `@<now-sha>`.
+8. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
+   until the run is green. Open Paperclip and Hermes, sign in, and look at your data. **Then you are finished.** Leave the new server off,
+   locked and fenced. If you did item 7, no workflow watches the new server: only its lock and its status keep it off.
+9. **Only for an older release, and only if the four workflows in item 1 do not name `<old-sha>`,** because you moved them in an
+   [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6): put them back. Otherwise `ph-deploy` refuses with
+   `handoff-unresolved`. In the public checkout:
+
+   ```sh
+   PYTHONPATH=hosting/paperclip-hermes/tools python3 -c 'import sys; from sfwf import handoff; sys.stdout.buffer.write(handoff.manifest(*sys.argv[1:]))' \
+     <old-target> <old-sha> <old-tag> <source-repo> > "$HOME/back-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/back-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/back-<old-target>.json" --apply
+   ```
+
+   Expected: four `CHECK` lines, then `PR <number> <url>`. If it refuses with `main-moved` or `foreign-branch`, delete the old branch that it
+   names on GitHub, and repeat. Check that the pull request changes only one `uses:` line of `target-<old-target>` in each of the four files, to
+   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 10 is done, the scheduled runs of the old server fail.
+10. **Only for an older release:** do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server. There, `<target>` is
+    `<old-target>`, `<release-sha>` is `<old-sha>` and `<new-sha>` is `<now-sha>`. The differences:
+    - in step 4, skip items 1 and 2: the server is off. The run starts the server, and turns it off again at its end;
+    - in step 6, do only item 4: Azure trusts these ops workflows already;
+    - then start the server with `ph-power`, check the applications as in step 5, and do step 7. The run of `ph-power` ends red until then.
+
+    When step 7 is done, you are finished. Leave the new server off, locked and fenced.
 
 ### Why not `ph-restore phase=rebuild`
 

@@ -45,6 +45,12 @@ class CostTests(Fixture,unittest.TestCase):
     def forecast_text(self):
         return next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="cost-forecast")
 
+    def test_a_fenced_target_is_green_without_a_cost_check(self):
+        self.forecast=951
+        with mock.patch.object(config,"target",return_value={"status":"fenced"}):self.assertIsNotNone(self.guard())
+        self.query.assert_not_called();self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.alert_kinds())
+        self.assertEqual(self.output(),"park=false\n");self.assertIn("fenced: cost checks skipped",self.status_text())
+
     def test_forecast_stops_the_vm_while_a_park_cannot_be_undone(self):
         self.forecast=950
         self.assertIsNotNone(self.guard())  # Exactly 95 % is not above it.
