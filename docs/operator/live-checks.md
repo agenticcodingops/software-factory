@@ -399,6 +399,7 @@ during this run.
 | --- | --- |
 | `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now only resumes the C2 upgrade: it emits the handoff manifest again and never gets a new deadline). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
 | `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept. Report it. Until `sf-recovery-until` you can dispatch step 3 again: it goes on where the last run stopped |
+| `terraform-failed: saved plan operation`, and there is no `mode:` line | the rollback did not start, and nothing changed. If R1 is v0.11.0 or older, look at `config/host-<target>.tfvars.json` on `main`. These releases need the line `alert_application`, also when the file has `"budget_webhook": false`. If the line is missing, put the old one back from the git history in a pull request, and merge it. If the merge starts a run by itself, reject that run. Then do step 3 again, before `sf-recovery-until`. If the line is there, report the refusal |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 
 > **Report back (C3):** the run URL, its `mode:`, `rollback:` and `tags:` lines, and the Q-C
@@ -774,7 +775,8 @@ upgrade that is not finalized, a restore, a move or a teardown.
    `run / host`, so GitHub can ask you two times. Approve at once: a run that waits longer than `approval_hold_minutes` can be cancelled.
 4. When the run ends, read the summary on its page. It has one part for each of three jobs, and each part starts with the name of the job and the number of
    the run. The [Status issue](alert-drills.md#before-you-start) has the same three parts. There, look at the numbers: a job that stopped early leaves the
-   part of an older run.
+   part of an older run. All servers share this issue. While a workflow of any server still runs v0.11.0 or older, it removes the parts of
+   `production` and `plan` from the issue each time it writes there. Then only the summary of the run has all three parts.
 
    Expected: the run is green, and the three parts together have these lines. Other lines, such as
    `maintenance cleared (60-second lapse)`, are normal:

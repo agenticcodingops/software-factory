@@ -1064,6 +1064,15 @@ def stop_services(compose, services):
     fail('Services still run after two stops: ' + ', '.join(left))
 
 
+def application_starts(compose, running):
+    """The container of each application and its last start time, to see a start that is over again.
+
+    Only the applications whose data the backup holds: a restart of caddy or the sandbox loses nothing.
+    """
+    return {service: run(['docker', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}}', compose.container(service)]).strip()
+            for service in ('paperclip', 'hermes') if service in running}
+
+
 def stopped_for_same_stop(args, compose):
     # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
     # same stop operation asks again (its first backup is too old by now), return
@@ -1268,6 +1277,7 @@ def data_backup(args):
                 # A failed retake leaves the writers as it found them: stopped.
                 args._restart_services = (compose, [s for s in SERVICES if s in running] if stopped is None else [])
             stop_services(compose, [s for s in SERVICES if s in running])
+            starts = application_starts(compose, running) if reason == 'final' else {}
             schema = schema_state(compose) if 'postgres' in running else {}
             with open(stage / 'database.dump', 'wb') as stream:
                 if 'postgres' in running:
@@ -1329,6 +1339,12 @@ def data_backup(args):
         def still_stopped():
             if reason in ('pre-stop', 'final'):
                 stop_services(compose, [s for s in SERVICES if s in running])
+            if reason == 'final':
+                # Issue 168: a destroy deletes the disk after this backup, so what an application wrote since would be lost.
+                now = application_starts(compose, running)
+                again = [service for service in starts if now[service] != starts[service]]
+                if again:
+                    fail('Started again during the final backup: ' + ', '.join(again) + '. Take a new final backup')
         receipt = publish_backup(args, public_key, container, stage / 'backup.age', name, record, still_stopped)
         still_stopped()
         finish_service_operation(args)

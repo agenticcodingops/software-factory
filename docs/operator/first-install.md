@@ -129,7 +129,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; unique in the whole of Azure, like the names above |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
 | `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
-| `<hermes-model>` | The model that Hermes uses, for example `gpt-5-mini`. For Azure OpenAI, the name of your deployment | You choose; see [Application accounts](#application-accounts) |
+| `<hermes-model>` | The model that Hermes uses, for example `gpt-6.1-terra`. For Azure OpenAI, the name of your deployment | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ### Choose the region
@@ -238,8 +238,12 @@ command argument, an issue or a workflow input.
      warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
    - **Azure OpenAI.** You need a resource whose address has the form `https://<name>.openai.azure.com`.
      Other forms of the address are not possible. Deploy a model there, and give the deployment the **same
-     name as the model**: Hermes reads this name to choose the API. Copy one of the two keys of the
-     resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
+     name as the model**: Hermes reads this name to choose the API. **Take a model whose name starts with `gpt-5`**,
+     for example `gpt-5-mini`: Azure still has it, and lists its
+     [retirement date](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule).
+     For a name with `gpt-6`, this Hermes uses the Chat Completions API. OpenAI says that
+     [tools do not work there with `gpt-6.1-terra`](https://developers.openai.com/api/docs/models/gpt-6.1-terra), and
+     Hermes needs tools. This was not tried on Azure. Copy one of the two keys of the resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
      (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this
      can be any Azure region. The region of the server does not matter. Read [Cost](cost.md) too: this use can stop the server.
    - **Anthropic.** Prices depend on the model and can depend on the length of the prompt:
@@ -254,6 +258,15 @@ command argument, an issue or a workflow input.
 5. **A model name**, `<hermes-model>`, that this key may use. For Azure OpenAI, it is the name of your
    deployment. The install needs a name even without Hermes. It checks only the form of the name, so a
    model that the key cannot use fails later, when Hermes answers.
+
+   **Providers retire models.** OpenAI shut down `gpt-5-mini`, the example in releases up to v0.11.0, on
+   11 December 2026. Before you install, look for the name in your provider's list:
+   [OpenAI](https://developers.openai.com/api/docs/deprecations),
+   [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) or
+   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). OpenAI lists only models that it
+   retires, so it is good if yours is not in the list. If the date has passed or is near, take the replacement that the
+   list names, but for Azure OpenAI only a name that starts with `gpt-5`. Compare the prices first. To change the model
+   later, see [Change a host setting later](first-deploy.md#change-a-host-setting-later).
 
 ### Local tools
 
@@ -1425,8 +1438,8 @@ pull request makes the new person a code owner, and you still need the bypass to
      says, and skip `alert_application`.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
-     webhook**, and the Logic App accepts only tokens whose issuer is
-     `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
+     webhook**, and the Logic App accepts a token only if its issuer is
+     `https://sts.windows.net/<target-tenant-id>/`, its audience is `identifier_uri` and its
      `appid` is `monitor_application_id` (`terraform/modules/guardrails/webhook.tf`). Create the app
      once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
      Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's
@@ -1529,6 +1542,12 @@ Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops
 
 1. If the server has `always_on`, turn that off first, and let `ph-deploy` finish. Then Azure stops the server every day before
    the webhook goes. Do not make both changes at once.
+
+   **Not during an upgrade.** If the server had v0.11.0 or older, first finish the upgrade to a later release, with
+   [step 7](upgrade.md#7-finalize). Then add only the line `budget_webhook`, and keep the line `alert_application`. v0.11.0 and older
+   releases need it for a rollback, and for [a server that you make from one of their backups](restore.md#cases-1-and-2-make-a-replacement-server).
+   If your pull request removes it, `ph-plan` warns you.
+
    Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
    ([A12](#a12-commit-the-instance-configuration), item 2) and replace `alert_application` with the line that it prints. Do
    not keep an old value: it can name an app that somebody deleted, and no check finds that.

@@ -999,9 +999,13 @@ def runtime_threshold(run):
 
 
 def observe_stop(run, starts, stops):
-    """Record that the VM is off when no workflow recorded the stop. Else its last start would count as running for ever."""
-    if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
-        observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
+    """Record that the VM is off or gone when no workflow recorded the stop. Else its last start would count as running for ever.
+
+    The time is that of this run. Nobody knows when the VM really stopped, and a guess could hide a day without a backup.
+    """
+    newest = max(starts, key=lambda v: timeguard.instant(v["started_at"]), default=None)
+    if (run.vm is None or run.power == "deallocated") and newest and (not stops or timeguard.instant(newest["started_at"]) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
+        observed = dict(target=run.target, vm_id=run.vm["id"] if run.vm else newest["vm_id"], stop_operation_id="observed-" + operation(),
                         stopped_at=run.now().isoformat(), initialized=False, mode=run.mode)
         run.save_receipt("stop", observed["stop_operation_id"], observed)
         stops.append(observed)
@@ -1615,6 +1619,7 @@ def updates(run):
     def word(key, yes, no):
         return yes if report.get(key) is True else no if report.get(key) is False else "unknown"
     last, current, held = date("at"), date("current_at"), report.get("held")
+    since = current or date("first_at")  # while no run was complete, the 14 days count from the first run
     result = report.get("result")
     if result not in ("ok", "postponed", "running", "failed", "unhealthy") or last is None:
         result = None
@@ -1636,7 +1641,7 @@ def updates(run):
         problem = "The health check failed after the update, and the server is still not healthy."
     elif result is None:
         return
-    elif current is None or run.now() - current > UPDATE_AGE:
+    elif since is None or run.now() - since > UPDATE_AGE:
         # Also after "ok": then the update does not run any more. A server that was off for long first gets time for it.
         try:
             started = known_start(run)
@@ -1644,7 +1649,7 @@ def updates(run):
             started = None
         if started is None or run.now() - started < UPDATE_START:
             return
-        problem = "No update worked in the last 14 days or longer."
+        problem = "No update worked in the last 14 days or longer." if since else "No update was complete on this server yet."
     else:
         problem = ""
     update_alert(run, problem and f"Docker and Tailscale on this server update by themselves. The last run was at {day(last)}. " + problem)
@@ -1805,18 +1810,18 @@ def ignored_setting(run):
 
 
 def fenced(target):
-    """False also when the configuration cannot be read: a server in use must not lose the stop that is due."""
+    """None, which is no yes, when the configuration cannot be read: a server in use must not lose the stop that is due."""
     try:
         return config.target(target).get("status") == "fenced"
     except config.ConfigError:
-        return False
+        return None
 
 
 # The alerts that ask for a server in use. For a fenced target nothing checks them any more.
 FENCED_CLOSES = (("expires", "ops"), ("host-off", "ops"), ("token-expiry", "ops"), ("handoff-pending", "ops"),
                  ("handoff-expiring", "ops"), ("handoff-expired", "ops"))
 # These can still say something about a server that runs, so they close only when it is off or gone.
-FENCED_OFF_CLOSES = (("stop-outstanding", "ops"), ("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
+FENCED_OFF_CLOSES = (("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
                      ("cost-authz", "ph-ops"), ("memory-kill", "ops"), ("host-update", "ops"), ("agent-unavailable", "ops"),
                      ("port-scan-open", "ops"),
                      ("host-uninitialized", "ops"), ("sha-mismatch", "ops-ph-ops"), ("sha-mismatch", "ops-ph-power"),
@@ -1835,9 +1840,11 @@ def fenced_ops(run):
         run.power = azure.power_state(run.target) if run.vm else None
         run.vm_observed = True
 
+    text = "Closed: this target is fenced, so its server must stay off and nothing checks this any more."
+
     def close(kinds):
         for kind, key in kinds:
-            run.clear(kind, key, text="Closed: this target is fenced, so its server must stay off and nothing checks this any more.")
+            run.clear(kind, key, text=text)
 
     def record_stop():
         _, starts, stops = run.groups()
@@ -1850,9 +1857,10 @@ def fenced_ops(run):
     if run.vm_observed and (run.vm is None or run.power == "deallocated"):
         run.lines.append("fenced: the server is " + ("off" if run.vm else "gone") + ", as it must be")
         run.duty("alerts of a server that runs", lambda: close(FENCED_OFF_CLOSES))
+        # Every key: ph-host-monitor has one for each session and each workflow, and it does not look at a fenced target.
+        run.duty("stop alert resolution", lambda: run.notifications.expire("stop-outstanding", run.target, "[^ ]+", set(), text))
         run.duty("fenced alert", lambda: run.clear("fenced-running"))
-        if run.vm:
-            run.duty("stop observation", record_stop)
+        run.duty("stop observation", record_stop)
     elif run.vm_observed and run.power != "deallocating":
         run.duty("fenced alert", lambda: run.finding("fenced-running",
             "This server is fenced: its status in config/targets/" + run.target + ".json is fenced, so another server does its work, or "
@@ -1872,7 +1880,8 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
     run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
-    if fenced(target):
+    off = fenced(target)
+    if off:
         return fenced_ops(run)
     try:
         run.begin()
@@ -1946,6 +1955,8 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.transport()
         run.failed = True
         run.lines.append("host observation: failed")
+    if off is False:
+        run.duty("fenced alert", lambda: run.clear("fenced-running", text="Closed: this target is not fenced any more."))
     port_scan(run)
     run.finish()
     return run

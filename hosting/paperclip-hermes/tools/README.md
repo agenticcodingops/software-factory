@@ -604,6 +604,9 @@ workflows share one concurrency group, and the maintenance tag is renewed before
 - When GitHub does not give the file in three tries, a start goes on: a server in use must not stay off because of an outage, and the lock
   in Azure still holds a fenced VM. An apply that creates a VM refuses with `main-unreadable`: no lock protects a new VM.
 - `ph-ops` sends no command to the host and does not stop it (`ops.fenced_ops`). It opens `fenced-running` when the VM is not off.
+- When the VM is off or gone and its last start has no stop receipt, `ph-ops` writes one with the time of its own run (`ops.observe_stop`).
+  So `ph-backup-verify` counts the days until then as days that the VM ran, and no later day. Without the resource group, `az vm list`
+  fails. That does not prove that the VM is gone, so `ph-ops` writes no receipt and its run is red.
 - `ph-backup-verify` accepts that no backup is left only if `receipts/<t>/` has the receipt of a good data backup, of any age
   (`backupcheck.backed_up_before`).
 
@@ -1075,8 +1078,9 @@ range changes nothing. The check is not a duty: it never fails the run, also whe
 
 `host-update` comes from the key `updates` of `sfctl status` in the same way. It opens for the results `failed` and `running` (older than one
 hour, so cut off), for `unhealthy` while the host is still unhealthy, and for every other result when the last complete run is more than 14 days
-old. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes nothing. A newer `ok` or
-`postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
+old. While no run was complete, the 14 days count from the first run (`first_at`). A record without that time opens it at once, with a text
+that does not speak of 14 days. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes
+nothing. A newer `ok` or `postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
 
 `port-scan-open` with the key `ops` comes from `ops.port_scan`, the last step of a `ph-ops` run while the VM is on. The runner installs
 nmap and scans only when the newest receipt `port-scan-<vmGuid>-<run>-<attempt>` is 7 days old or missing, and at most for 25 minutes.

@@ -242,8 +242,8 @@ rollback. Its steps:
    started. When something changed, or the last run did not end well, the update runs `sfctl health` for up to 10 minutes.
 
 `/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
-run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
-are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
+run (`current_at`: the packages were current, also when the health check failed then), the time of the first run (`first_at`) and the number of
+packages that it left out because they are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
 status` shows the record under `updates`, with `reboot_waits` (Ubuntu asks for a reboot) and `security_updates` (Ubuntu's automatic updates are
 on). `health` shows `security_updates` too, but it does not make the host unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are
 off.
@@ -799,6 +799,8 @@ Azure OpenAI and Anthropic have offline tests only. No live call is recorded yet
 **Azure OpenAI.** Set `HERMES_AZURE_RESOURCE` to the `<name>` in the address, not to the address.
 Other forms of Azure addresses are not possible. Give the deployment the same name as its model.
 Hermes reads this name to choose the API: with another name, a GPT-5 deployment can fail.
+Use a GPT-5 model. For a name with `gpt-6`, Hermes v0.23.4 uses the Chat Completions API, and OpenAI says that tools
+do not work there with `gpt-6.1-terra`. This was not tried on Azure.
 The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
 (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this can be
 any Azure region. The region of the VM does not matter.
@@ -1357,7 +1359,9 @@ A backup and a rollback point check that the writers really stopped before they 
 any data. They stop a writer that still runs once more, then fail instead of reading.
 A pre-stop or final backup does this again after the upload of the archive: it stops a writer
 that runs again. If the writer still runs after two stops, the backup fails before its receipt exists, so the
-stop does not count as backed up.
+stop does not count as backed up. A final backup is stricter, because a destroy deletes the disk after it: it
+also fails when `paperclip` or `hermes` started again since the data was read, even if it is stopped by then.
+A new final backup then holds the newer data.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never

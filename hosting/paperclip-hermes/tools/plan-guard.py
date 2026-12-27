@@ -11,6 +11,15 @@ LIVE_TAGS = (*PROTOCOL, "sf-maintenance-until", "sf-public-ip")
 PROTECTED = {"azurerm_subscription", "azurerm_resource_group", "azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine", "azurerm_managed_disk", "azurerm_storage_account", "azurerm_storage_container", "azurerm_storage_blob", "azurerm_key_vault", "azurerm_key_vault_secret", "tailscale_acl"}
 
 
+def has_unknown(value):
+    # Terraform reports a known list as [false, false] and a known object as {} or {"a": {}}: look for a true inside.
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return any(has_unknown(item) for item in value)
+    return bool(value)
+
+
 def unknown_at(value, *path):
     for key in path:
         if value is True:
@@ -18,7 +27,7 @@ def unknown_at(value, *path):
         if not isinstance(value, dict):
             return False
         value = value.get(key, False)
-    return bool(value)
+    return has_unknown(value)
 
 
 def live_tag(tags, name):
@@ -144,7 +153,7 @@ def guard(plan, override_replace=False):
                 if fingerprint(old) != fingerprint(new) or unknown_at(unknown, "replace_triggers_external_values") or unknown_at(unknown, "sensitive_body"):
                     issues.append(f"{addr}: AVM custom_data fingerprint changed/unknown")
         retention = typ in {"azurerm_storage_management_policy", "azurerm_storage_container_immutability_policy"} or "immutabilitypolicies" in kind or "managementpolicies" in kind
-        if retention and (before != after or unknown):
+        if retention and (before != after or has_unknown(unknown)):
             issues.append(f"{addr}: immutability/lifecycle changed")
         if before and (typ == "azurerm_storage_account" or kind == "microsoft.storage/storageaccounts"):
             for key in ("immutability_policy", "blob_properties", "shared_access_key_enabled"):

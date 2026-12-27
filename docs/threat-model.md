@@ -250,10 +250,23 @@ there, but in the Paperclip container.
 | A stranger starts the Claude workflow from an issue (E) | Only two named accounts can start it, on issues that they opened | (text) [test_claude_workflow.py][claude-tests]: `test_only_the_named_accounts_start_it_and_only_on_what_they_opened` |
 | A secret or personal data is committed (I) | Gitleaks reads all commits, with the settings of the base branch. The deny-list finds IDs and mail addresses. Neither proves that a tree is clean | [test_deny_list.py][deny]: `test_each_kind_is_found_on_its_line_in_any_case`; [gitleaks.bats][gitleaks-tests]: `the scan finds a secret that a later commit removes`, `a pull request cannot allow its own secret with a configuration` |
 
+## 15. Budget webhook and cost
+
+An Azure budget can stop the server without GitHub. It calls a small program in Azure, a Logic App. The address of the Logic
+App is on the internet. With [`budget_webhook: false`][no-webhook] there is no Logic App.
+
+| Threat | Control | Test |
+|---|---|---|
+| A stranger calls the Logic App to stop the server (S, D) | A call with a token needs one of the right tenant, for the app of this webhook, that Azure Monitor asked for. The Logic App also has a [signed address (SAS)][sas] that works without a token, because the code does not switch it off. The project never reads or stores that address. Somebody with enough rights on the Logic App in Azure can read it | **Open**: no test checks the token rule, offline or on Azure, and the signed address still works |
+| A call with a valid token or the signed address stops the server without a reason (T, D) | Only a check of the form: the call must name a budget of this server, and the amounts in it must reach the limit for a stop. The Logic App takes these amounts from the call and does not check the real cost, so a caller who knows the names can stop the server at any time. The stop deletes nothing, but it takes no backup | [test_terraform_contract.py][contract]: `test_budget_payload_thresholds_respect_maintenance`. **Live: open** |
+| Somebody uses the identity of the Logic App for something else (E) | It can only read and switch off servers, in the resource group of this server. `trust` refuses a role in the host file that has other rights | [bootstrap.bats][bats]: `trust refuses a host deallocator role that is not an SF VM Deallocator custom role`. **Live: open** |
+| The cost goes on while GitHub Actions does not run (D) | The budgets call the Logic App. Without it they only send mails, and only the daily stop of Azure is left. So `always_on`, which has no daily stop, is then refused | (plan) [host.tftest.hcl][host] and [host-no-webhook.tftest.hcl][hostnowebhook]: `billing_month_and_override_budget`; [test_always_on.py][alwayson]: `test_the_settings_that_it_needs`. **Live: open**, no budget has stopped a real server yet |
+
 [actions]: ../hosting/paperclip-hermes/tools/tests/test_actions_policies.py
 [adr]: adr/0001-azure-deployment.md
 [adr-risks]: adr/0001-azure-deployment.md#risks-and-open-questions
 [agent]: ../hosting/paperclip-hermes/tools/tests/test_host_agent.py
+[alwayson]: ../hosting/paperclip-hermes/tools/tests/test_always_on.py
 [approve]: ../hosting/paperclip-hermes/tools/tests/test_sf_approve.py
 [azure]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_azure.py
 [audit]: operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind
@@ -276,6 +289,7 @@ there, but in the Paperclip container.
 [handoff]: ../hosting/paperclip-hermes/tools/tests/test_handoff.py
 [host]: ../hosting/paperclip-hermes/terraform/tests/host.tftest.hcl
 [hostneg]: ../hosting/paperclip-hermes/terraform/tests/host-negative.tftest.hcl
+[hostnowebhook]: ../hosting/paperclip-hermes/terraform/tests/host-no-webhook.tftest.hcl
 [i39]: https://github.com/agenticcodingops/software-factory/issues/39
 [i42]: https://github.com/agenticcodingops/software-factory/issues/42
 [i43]: https://github.com/agenticcodingops/software-factory/issues/43
@@ -299,6 +313,7 @@ there, but in the Paperclip container.
 [monitor]: ../hosting/paperclip-hermes/tools/tests/test_ph_host_monitor.py
 [move]: ../hosting/paperclip-hermes/tools/tests/test_ph_move.py
 [newhost]: ../hosting/paperclip-hermes/kit/e2e/new_host.py
+[no-webhook]: operator/first-install.md#install-without-the-budget-webhook
 [notes]: ../ci/renovate/test_release_notes_gate.py
 [ops]: ../hosting/paperclip-hermes/tools/tests/test_ph_ops.py
 [opscheck]: ../hosting/paperclip-hermes/tools/tests/test_opscheck.py
@@ -316,6 +331,7 @@ there, but in the Paperclip container.
 [review]: ../ci/tests/test_claude_review_workflow.py
 [runcmd]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_runcmd.py
 [runtime]: ../hosting/paperclip-hermes/kit/tests/test_runtime_scripts.py
+[sas]: https://learn.microsoft.com/azure/logic-apps/set-up-security-permissions#disable-sas
 [scan]: ../ci/tests/test_scan_vulnerabilities.py
 [scope]: ../ci/tests/test_kit_e2e_scope.py
 [security]: ../SECURITY.md

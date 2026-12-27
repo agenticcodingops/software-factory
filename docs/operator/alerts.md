@@ -24,6 +24,12 @@ server. `backup-verify-failed` with `No successful data backup receipts found` s
 never had a good backup. Before you delete that disk, read them and check that you have all the data that you need. `ph-ops`
 closes the other issues that ask for a server in use.
 
+If the VM was gone before you fenced it, there can also be one `backup-verify-failed` issue for each day from the loss of the VM to the next
+`ph-ops` run after the fence. The check cannot know on which day the VM went away. These issues close when the day is too old for the check.
+
+If the whole resource group of that server is gone, `ph-ops` cannot see that the VM is gone. Its runs stay red with
+`VM observation: failed`, and there is one more issue for each day, until the last start of the server is too old for the check (about 47 days).
+
 ## Do something soon
 
 | Alert | Meaning | What to do | Closes by itself |
@@ -35,7 +41,7 @@ closes the other issues that ask for a server in use.
 | `host-update` | the server updates Docker and Tailscale by itself, and that went wrong: the update failed or was cut off, the apps are not healthy since the update, or no update worked for 14 days, also when the update does not run any more | [the steps](first-deploy.md#if-an-update-of-docker-or-tailscale-fails) | Yes, by a `ph-ops` run after a good update, or when the VM is gone. If you go back to a release that does not report this, close it by hand when the apps are well |
 | `backup-verify-failed` | the weekly check found a backup that is missing, cannot be read, or is more than 20 percent smaller than the one before it | read the text. If you deleted much data, a smaller backup is right. Otherwise start the server with `ph-power` for a new backup, and report it | Yes, when the next weekly check is good, or when the backup, the day or the stop is too old for the check (45 to 47 days). With `always_on`, a missed nightly backup opens no issue if `ph-ops` took a new one soon after it |
 | `stop-outstanding` | a workflow had to stop the server, and the stop is not confirmed. **You may still pay for it** | run `ph-power` with `action=stop`. If that fails, stop the VM in the Azure portal | Yes |
-| `fenced-running` | a server whose status is `fenced` must stay off, but it is not off. Another server does its work or will do it, so two servers can do the same jobs, and you pay for both | stop it with `ph-power` and `action=stop`. If that is red and the VM has a lock, delete the lock and stop it again. Then lock it: [Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server), step 2. `ph-ops` does not stop it for you | Yes, by the next `ph-ops` run after the server is off or gone |
+| `fenced-running` | a server whose status is `fenced` must stay off, but it is not off. Another server does its work or will do it, so two servers can do the same jobs, and you pay for both | stop it with `ph-power` and `action=stop`. If that is red and the VM has a lock, delete the lock and stop it again. Then lock it: [Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server), step 2. `ph-ops` does not stop it for you | Yes, by the next `ph-ops` run after the server is off or gone, or after the status is `active` again |
 | `port-scan-open` | a public port of the server answers. `ph-deploy` and `ph-selftest` look for this, and `ph-ops` about once a week while the server is on | stop the server with `ph-power` and report the ports | Yes for the one from `ph-ops`: by a later `ph-ops` run that scans the server and finds no open port, by the next `ph-deploy` run that finds no open port, or when the server is gone. One from `ph-deploy` or `ph-selftest`: by hand |
 | `disk-unprotected` | a teardown stopped while the data disk had no protection | do nothing else with this target. Follow [After an unprotected-disk notice](teardown.md#after-an-unprotected-disk-notice) | Yes, when the destroy is complete |
 | `recipient-mismatch`, `recipient-unproven` | the workflow cannot prove that it talks to the right server, so it sent no secret | on a first install, see [B4](first-deploy.md#b4-when-the-run-stops). Later: report it | By hand |
