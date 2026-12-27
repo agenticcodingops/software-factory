@@ -254,6 +254,7 @@ there, but in the Paperclip container.
 [agent]: ../hosting/paperclip-hermes/tools/tests/test_host_agent.py
 [approve]: ../hosting/paperclip-hermes/tools/tests/test_sf_approve.py
 [azure]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_azure.py
+[audit]: operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind
 [backup]: ../hosting/paperclip-hermes/kit/tests/test_backup_restore.py
 [bats]: ../hosting/paperclip-hermes/bootstrap/tests/bootstrap.bats
 [ci-rules]: ci.md#require-green-checks-before-a-merge
@@ -275,7 +276,6 @@ there, but in the Paperclip container.
 [hostneg]: ../hosting/paperclip-hermes/terraform/tests/host-negative.tftest.hcl
 [i39]: https://github.com/agenticcodingops/software-factory/issues/39
 [i42]: https://github.com/agenticcodingops/software-factory/issues/42
-[audit]: operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind
 [i43]: https://github.com/agenticcodingops/software-factory/issues/43
 [i123]: https://github.com/agenticcodingops/software-factory/issues/123
 [i125]: https://github.com/agenticcodingops/software-factory/issues/125
