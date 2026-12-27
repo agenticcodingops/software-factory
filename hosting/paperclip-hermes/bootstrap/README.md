@@ -151,7 +151,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    After the trust apply it runs `terraform init` for the
    `tailnet` and `host` backends: the first init writes the empty state, which the read-only plan identity cannot do.
    It leaves out a backend in another storage account or in another tenant.
-   Cost forecast input is in private `cost-query.json` (Azure Forecast API body).
+   Cost forecast input is in private `cost-query.json` (Azure Forecast API body), which `settings` writes.
    A missing or failed forecast fails the operation, as its last step: Azure has none before about a week of
    charges (first-install.md, step A8). The command prints
    vCPU family/Total Regional and credit-minus-forecast headroom. Repeated targets
@@ -371,6 +371,110 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
     `trust` refuses a drill target (`drill targets are config only`), and the
     ops-SHA check of `trust --apply` counts a SHA approved on a valid drill target.
 
+### Settings that the bootstrap knows
+
+`settings` writes values that `init`, `trust` or the operator has already given in another place
+([how to use it](../../../docs/operator/first-install.md#a5-fill-in-the-instance-configuration)):
+
+| Command | Writes | Source |
+| --- | --- | --- |
+| `settings --vault-subscription V --subscription S`, before the first `trust` | `workflow_refs` | `source_repo` and `release_sha` in `bootstrap.json` |
+| the same | `vault_mode` | the two IDs |
+| `settings`, at any time | `cost-query.json` | `billing_period_start_day` and today's date in UTC |
+| `settings --target NAME`, after `trust` | `config/host-NAME.tfvars.json` | `config/targets/NAME.json`, `config/receipts/trust-deallocator-roles.json` and `config/instance.tfvars.json` |
+| the same | the repository variable `SF_RECEIPT_ACCOUNT` | `prefix`, or `vault_move` after its switch |
+
+- `SET` names each new value. `FILL IN` names a value that the bootstrap does not know. It never guesses one.
+- A value that is there and differs is not replaced: the command names both values, refuses and writes nothing. It also
+  only creates the repository variable, it never changes it. One exception: `init` writes `vault_mode` as
+  `separate-subscription` from the template. With one subscription for both, and before the first `trust`, `settings` changes it.
+- When `trust` has registered a target, `settings` no longer looks at `workflow_refs` and `vault_mode`. An
+  [upgrade](../../../docs/operator/upgrade.md) changes the refs, and you do that by hand.
+- `pilot_monthly_cap` and `backup_time` in the host file may have any value that the workflows accept, so `settings` only adds them.
+  `backup_time` is 45 minutes before `shutdown_time`, when the host starts its backup.
+- The files go to `main` through your reviewed pull request, as before. This command has offline tests only.
+
+#### Settings by hand
+
+For a release up to v0.11.0, or if you do not want to use the command. Replace each `<...>`
+([values](../../../docs/operator/first-install.md#values-you-will-use)).
+
+1. In `config/instance.tfvars.json`, **replace** the empty `"workflow_refs": {}` by the entry below. Each key may be in the file
+   only once. If you use one subscription for both, also change `vault_mode` to `same-subscription`.
+
+   ```json
+   "workflow_refs": {
+     "plan": {
+       "phPlanR1": "<source-repo>/.github/workflows/ph-plan.yml@<release-sha>",
+       "phTailnetImportR1": "<source-repo>/.github/workflows/ph-tailnet-import.yml@<release-sha>"
+     },
+     "deploy": {
+       "phDeployR1": "<source-repo>/.github/workflows/ph-deploy.yml@<release-sha>",
+       "phTeardownR1": "<source-repo>/.github/workflows/ph-teardown.yml@<release-sha>"
+     },
+     "mint": {
+       "phDeployR1": "<source-repo>/.github/workflows/ph-deploy.yml@<release-sha>",
+       "phTeardownR1": "<source-repo>/.github/workflows/ph-teardown.yml@<release-sha>"
+     }
+   }
+   ```
+
+   Check it with `jq '.workflow_refs | map_values(keys)' "$SF_INSTANCE_DIR/config/instance.tfvars.json"`. Expected: `plan`,
+   `deploy` and `mint`, each with its two names. `{}` means that the old empty entry is still there: delete it.
+
+   Entry names must start with a letter and contain only letters, digits, `_` and `-`. In `plan` and `deploy`, use no `_` and at
+   most 36 characters, because Tailscale does not allow more.
+2. Create `cost-query.json` at the top of the instance directory, not under `config/`. Set `from` to the first day of your
+   current billing period and `to` to its last second. This is a period that starts on the 1st:
+
+   ```json
+   {
+     "type": "Usage",
+     "timeframe": "Custom",
+     "timePeriod": {"from": "2027-01-01T00:00:00+00:00", "to": "2027-01-31T23:59:59+00:00"},
+     "dataset": {"granularity": "Daily", "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}}},
+     "includeActualCost": true,
+     "includeFreshPartialCost": false
+   }
+   ```
+
+   `trust` sends the file unchanged to the
+   [Forecast API](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage) of the target subscription. With
+   `includeActualCost` the rows hold the cost so far and the forecast for the rest of the period, so the period must be the
+   whole current one. The answer must have exactly one column with the name `Cost`, `TotalCost` or `PreTaxCost`. Otherwise
+   `trust` refuses `Forecast must identify exactly one cost amount column`.
+3. After `trust`, create `config/host-<target>.tfvars.json`:
+
+   ```json
+   {
+     "$schema": "../schemas/host.tfvars.schema.json",
+     "name": "<target>",
+     "resource_group_name": "<target-rg>",
+     "subscription_resource_id": "/subscriptions/<target-subscription-id>",
+     "location": "<region>",
+     "rg_managed_by": "trust",
+     "ssh_public_key": "ssh-ed25519 AAAA... you@example",
+     "deallocator_role_id": "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>",
+     "operator_email": "<an inbox you read>",
+     "tenant_id": "<target-tenant-id>",
+     "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
+     "headroom": 80,
+     "monthly_credit": 150,
+     "pilot_monthly_cap": 80,
+     "timezone": "UTC",
+     "shutdown_time": "2200",
+     "backup_time": "2115"
+   }
+   ```
+
+   `headroom`, `monthly_credit`, `timezone` and `shutdown_time` must be the same as in `config/instance.tfvars.json`.
+   [A12](../../../docs/operator/first-install.md#a12-commit-the-instance-configuration) says what the other values mean.
+4. Set the repository variable:
+
+   ```sh
+   gh variable set SF_RECEIPT_ACCOUNT --repo <org>/<instance-repo> --body <prefix>backups
+   ```
+
 ### The check before the setup
 
 `check` reads everything that would stop the first install later and reports it together
@@ -516,7 +620,7 @@ upgrade.
 Operator actions this release depends on (never run by agents):
 
 - Set the repository variable `SF_RECEIPT_ACCOUNT` to the instance's backups storage
-  account (ph-deploy, ph-rotate-age and ph-selftest read it); `sf-bootstrap.sh trust
+  account, by hand or with `settings --target` (ph-deploy, ph-rotate-age and ph-selftest read it); `sf-bootstrap.sh trust
   --apply` for the production-plane refs (mint and deploy for the three workflows,
   plan for ph-selftest); add the production entries to `config/tailnet/federation.json`
   for ph-deploy and ph-selftest. The callers for the three workflows are in

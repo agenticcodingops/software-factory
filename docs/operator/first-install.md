@@ -113,7 +113,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases), or that of your fork; must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install. A release of a fork must also contain the `source_repository` setting (in `hosting/paperclip-hermes/terraform/stacks/host/variables.tf`); without it the host fetches its kit from upstream |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
-| `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
+| `<target-subscription-id>` | Subscription for the host; may equal the vault subscription: read step A8 first | Azure portal, Subscriptions |
 | `<target>` | Short name of the host target, for example `pilot` (lowercase letters, digits, hyphens; not `drill`) | You choose |
 | `<prefix>` | Instance prefix, 1-17 lowercase letters and digits; storage and Key Vault names derive from it | You choose. `<prefix>backups`, `<prefix>staging` and the Key Vault name `kv-<prefix>` must be unique in the whole of Azure, so take an uncommon one. `trust` checks these names before it creates anything (step A8) |
 | `<region>` | Azure region, for example `uksouth` | You choose; it must be a [region with a pair](#choose-the-region) |
@@ -299,7 +299,7 @@ Its main files:
 | `bootstrap.json` | bootstrap | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
 | `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, fixture repository, Hermes model, targets |
 | `config/targets/<target>.json` | `trust` | the target's subscription, tenant, client IDs and status |
-| `config/host-<target>.tfvars.json` | you | the host stack inputs |
+| `config/host-<target>.tfvars.json` | bootstrap and you | the host stack inputs |
 | `config/tailnet/federation.json` | `tailscale` | the Tailscale federated identities |
 | `config/tailnet/policy.hujson`, `config/tailnet/import.json` | you, from `ph-tailnet-import` | the tailnet policy baseline |
 | `config/receipts/*.json` | bootstrap and you | public evidence: probe claims, rulesets, trust roles, destroy receipts |
@@ -580,9 +580,8 @@ cd <instance-dir>
 python3 -m json.tool config/instance.tfvars.json > instance.tmp && mv instance.tmp config/instance.tfvars.json
 ```
 
-Then edit the file. Keep the other keys, and set the keys below (the values shown are examples). A key that is
-there already, such as the empty `"workflow_refs": {}`, must be **replaced**: each key may be in the file only
-once. If you open `<instance-dir>` as a folder in VS Code, it marks a value
+Then edit the file. Keep the other keys, and set the keys below (the values shown are examples). Each key may be in the
+file only once. If you open `<instance-dir>` as a folder in VS Code, it marks a value
 that has a wrong form while you type. It does not mark a key that you forgot or misspelled, so compare
 the keys with this list:
 
@@ -601,37 +600,31 @@ the keys with this list:
   "non_operator_login": null,
   "isolation_destinations": ["tag:example:22"],
   "fixture_repository": "<fixture-repository>",
-  "hermes_model": "<hermes-model>",
-  "workflow_refs": {
-    "plan": {
-      "phPlanR1": "<source-repo>/.github/workflows/ph-plan.yml@<release-sha>",
-      "phTailnetImportR1": "<source-repo>/.github/workflows/ph-tailnet-import.yml@<release-sha>"
-    },
-    "deploy": {
-      "phDeployR1": "<source-repo>/.github/workflows/ph-deploy.yml@<release-sha>",
-      "phTeardownR1": "<source-repo>/.github/workflows/ph-teardown.yml@<release-sha>"
-    },
-    "mint": {
-      "phDeployR1": "<source-repo>/.github/workflows/ph-deploy.yml@<release-sha>",
-      "phTeardownR1": "<source-repo>/.github/workflows/ph-teardown.yml@<release-sha>"
-    }
-  }
+  "hermes_model": "<hermes-model>"
 }
 ```
 
-Check the file after the edit:
+Now let the bootstrap write what it knows already: `workflow_refs`, `vault_mode` and the file `cost-query.json`. The
+first command changes nothing. Read its `SET` lines, then run it with `--apply`:
 
 ```sh
-jq '.workflow_refs | map_values(keys)' "$SF_INSTANCE_DIR/config/instance.tfvars.json"
+"$B" settings --vault-subscription <vault-subscription-id> --subscription <target-subscription-id>
+"$B" settings --vault-subscription <vault-subscription-id> --subscription <target-subscription-id> --apply
 ```
 
-Expected: `plan`, `deploy` and `mint`, each with its two names. `{}` means that the old empty
-`workflow_refs` is still in the file: delete it. A `parse error` names the line of a typing mistake. The next
-bootstrap commands find both mistakes too, and stop:
+Expected: six `SET` lines for `workflow_refs`, each with `@<release-sha>` at its end, and the lines for `cost-query.json`.
+With one subscription for both, also a `NOTICE` and `vault_mode = "same-subscription"`.
 
+- `FILL IN ...`: the bootstrap does not know this value. Do what the line says and run the command again.
+- `REFUSED: Nothing was written, because a value that is there differs ...`: the line names the value and what the
+  bootstrap expects. It never replaces your value: correct the wrong one by hand.
 - `config/instance.tfvars.json is not valid JSON: line <n>, column <n>. ...`: look at that place, or just before it,
   for a missing or an extra comma, quote or bracket.
 - `config/instance.tfvars.json has the key "<key>" twice. ...`: keep the one with your values.
+
+Releases up to v0.11.0 do not have this command. Then, or if you do not want to use it, do steps 1 and 2 of
+[Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand). The command has offline tests only:
+nobody has used it for a real install yet.
 
 What each value means:
 
@@ -680,9 +673,7 @@ What each value means:
 
   They follow the same rules as `hermes_model`. **Releases up to v0.10.1 do not know these two keys.** They
   ignore them and install Hermes for OpenAI. Never write the API key in this file.
-- `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
-  start with a letter and contain only letters, digits, `_` and `-`. In `plan` and `deploy`, use no `_`
-  and at most 36 characters, because Tailscale does not allow more. The ops refs come later
+- `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. The ops refs come later
   (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
 
 ### A6. Probe the workflow refs (`oidc-probe`)
@@ -718,41 +709,21 @@ Repeat A6 every time you change `workflow_refs`.
 
 ### A7. Create the cost query
 
-Create `<instance-dir>/cost-query.json` (the top of the instance directory, not under
-`config/`; it stays local). `trust` reads it and posts it unchanged, as the request body, to the
-Azure Cost Management
-[Forecast API](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage),
-`POST /subscriptions/<target-subscription-id>/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01`.
-It runs this read in the dry run as well as with `--apply`.
+The command in [A5](#a5-fill-in-the-instance-configuration) has written `<instance-dir>/cost-query.json` for your current
+billing period. Only `trust` reads it, also in its dry run, for the headroom line that it prints. The file stays local, and
+`ph-deploy` computes its own forecast.
 
-Bootstrap does not check the body itself. It checks the response: it refuses
-`Verified cost forecast and monthly_credit required for cost headroom` when Azure gives no forecast
-(or `monthly_credit` is missing), which is normal for a new subscription
-([A8](#when-azure-has-no-cost-forecast-yet)), and
-`Forecast must identify exactly one cost amount column` unless exactly one response column is
-named `Cost`, `TotalCost` or `PreTaxCost` (any case; Microsoft's documented response names it
-`PreTaxCost`). It then prints `monthly_credit` minus the sum of that column over every row. With
-`includeActualCost` true the rows hold the actual cost so far and the forecast for the rest of
-the period, so the period must be your whole current billing period. This file only feeds the
-headroom line that `trust` prints; `ph-deploy` computes its own forecast. A body for a billing
-period that starts on the 1st:
+**Whenever you run `trust` in a new billing period, make the file again.** `"$B" settings` refuses to replace the old one,
+so delete it first:
 
-```json
-{
-  "type": "Usage",
-  "timeframe": "Custom",
-  "timePeriod": {"from": "2027-01-01T00:00:00+00:00", "to": "2027-01-31T23:59:59+00:00"},
-  "dataset": {"granularity": "Daily", "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}}},
-  "includeActualCost": true,
-  "includeFreshPartialCost": false
-}
+```sh
+rm "$SF_INSTANCE_DIR/cost-query.json"
+"$B" settings --apply
 ```
 
-Set `from` to the first day of your current billing period and `to` to its last second. Update
-the dates whenever you rerun `trust` in a new billing period.
-
-Check the file: `jq . "$SF_INSTANCE_DIR/cost-query.json"` prints it again. With a typing mistake it prints
-`parse error` and the line, and `trust` refuses `cost-query.json is not valid JSON: line <n>, column <n>. ...`.
+If you do not use the command, change the two dates
+[by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand). With a typing mistake, `trust` refuses
+`cost-query.json is not valid JSON: line <n>, column <n>. ...`.
 
 ### A8. Create the vault and identities (`trust`)
 
@@ -763,11 +734,10 @@ Check the file: `jq . "$SF_INSTANCE_DIR/cost-query.json"` prints it again. With 
      --subscription <target-subscription-id> --resource-group <target-rg> --location <region>
    ```
 
-   **If `<vault-subscription-id>` equals `<target-subscription-id>`**, add
-   `--vault-mode same-subscription` to this command and to every later `trust` command (the mode
-   is not saved; without it `trust` defaults to `separate-subscription` and refuses
-   `vault_mode and selected subscriptions disagree`; with it and two different subscriptions it
-   refuses the same way). In that mode `trust` also reads the subscription's spending limit:
+   **If `<vault-subscription-id>` equals `<target-subscription-id>`**, `vault_mode` in `config/instance.tfvars.json` must be
+   `same-subscription`. The command in A5 has written it. Without it, `trust` refuses
+   `vault_mode and selected subscriptions disagree`; with it and two different subscriptions it refuses the same way.
+   The option `--vault-mode` replaces the value of the file for one run. In that mode `trust` also reads the subscription's spending limit:
 
    ```sh
    az rest --method get --url "https://management.azure.com/subscriptions/<target-subscription-id>?api-version=2022-12-01" --query subscriptionPolicies.spendingLimit -o tsv
@@ -1375,29 +1345,30 @@ pull request makes the new person a code owner, and you still need the bypass to
    subscriptions are in the same tenant. **If you see** `terraform-failed` at the host `init`
    with two different tenants, stop and report it.
 
-2. Create `<instance-dir>/config/host-<target>.tfvars.json`:
+2. Create `<instance-dir>/config/host-<target>.tfvars.json`. The bootstrap writes the values that it knows, for example the
+   ones that must be the same as in `config/instance.tfvars.json`, and the repository variable of item 3. Read the dry run,
+   then run it with `--apply`:
+
+   ```sh
+   "$B" settings --target <target>
+   "$B" settings --target <target> --apply
+   ```
+
+   Expected: `SET` lines, then one `FILL IN` line for each value that only you know. Add these values below the first `{` of
+   the file. This is an example. The list after it says what each value means:
 
    ```json
-   {
-     "$schema": "../schemas/host.tfvars.schema.json",
-     "name": "<target>",
-     "resource_group_name": "<target-rg>",
-     "subscription_resource_id": "/subscriptions/<target-subscription-id>",
-     "location": "<region>",
-     "rg_managed_by": "trust",
-     "ssh_public_key": "ssh-ed25519 AAAA... you@example",
-     "deallocator_role_id": "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>",
-     "operator_email": "<an inbox you read>",
-     "tenant_id": "<target-tenant-id>",
-     "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
-     "headroom": 80,
-     "monthly_credit": 150,
-     "pilot_monthly_cap": 80,
-     "timezone": "UTC",
-     "shutdown_time": "2200",
-     "backup_time": "2115"
-   }
+   "ssh_public_key": "ssh-ed25519 AAAA... you@example",
+   "operator_email": "<an inbox you read>",
+   "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
+   "pilot_monthly_cap": 80,
+   "timezone": "UTC",
    ```
+
+   Then run the first command again. Expected: `Nothing to write: ...` and no `FILL IN` line. `REFUSED` means the same as in
+   [A5](#a5-fill-in-the-instance-configuration). The command has offline tests only. Releases up to v0.11.0 do not have it.
+   Then, or if you do not want to use it, copy the whole file from step 3 of
+   [Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand).
 
    - `ssh_public_key`: Azure requires one for the VM's administrator. Create a key pair with
      `ssh-keygen -t ed25519 -f ~/.ssh/sf-<target>` and paste the one line of `~/.ssh/sf-<target>.pub`.
@@ -1423,10 +1394,8 @@ pull request makes the new person a code owner, and you still need the bypass to
      accepts some old names that Ubuntu does not have, and the host then refuses the install with
      `install-settings-refused`.
    - `shutdown_time` and `timezone` must be the same in this file and in `config/instance.tfvars.json`,
-     or a first install refuses `schedule-mismatch`. The instance template already sets
-     `"shutdown_time": "2200"` there, so change both files together. A `timezone` that only this file
-     has is fine: the workflows read the instance file first and this file when the key is absent
-     there.
+     or a first install refuses `schedule-mismatch`: change both files together. A `timezone` that only this file
+     has is fine.
    - `backup_time` must be at least 45 minutes before `shutdown_time`. The host itself does not read
      it: its nightly backup always starts 45 minutes before `shutdown_time`. Only the first install
      writes the schedule to the host. If you change it later, Azure follows your change, but the
@@ -1476,7 +1445,8 @@ pull request makes the new person a code owner, and you still need the bypass to
      must be an owner of the app; here that would be the `id-sf-deploy` managed identity. Do not
      add it as an owner without a decision, because an owner can add credentials to the app.
 
-3. Set the receipt account variable:
+3. The command of item 2 has set the repository variable `SF_RECEIPT_ACCOUNT` too. Only if you did not use it, set the
+   variable yourself:
 
    ```sh
    gh variable set SF_RECEIPT_ACCOUNT --repo <org>/<instance-repo> --body <prefix>backups
