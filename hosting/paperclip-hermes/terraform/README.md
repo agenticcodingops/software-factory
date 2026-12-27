@@ -300,6 +300,14 @@ Its unsigned runtime invoke URL comes from Azure
 must pass self-test before budgets authorize deallocation. The authoritative real-billing-period cost
 workflow remains a later package. Code never changes the subscription's spending limit.
 
+`budget_webhook = false` in the host file leaves out the Logic App, its role assignment and the action group that calls it,
+and needs no `alert_application`. All thresholds stay and only send mails. The setting selects the source of
+`module.guardrails`: `modules/guardrails`, or `modules/guardrails-mail`, whose `main.tf` and `variables.tf` are links to the
+first. So the resources of an existing host keep their addresses, which `count` would change. Terraform needs a
+[constant variable](https://developer.hashicorp.com/terraform/language/modules/configuration) for this, and `terraform init`
+needs `-var=budget_webhook=false` too. Without it, `plan` stops with `Module source has changed`. Files that only the webhook
+needs go into `modules/guardrails/webhook.tf`.
+
 The race mitigation is a **second ARM GET and maintenance check immediately before the deallocate
 POST**, with no automatic POST retries. A failed recheck cannot reach the POST. The 100% actual
 notification still overrides maintenance, with the same subscription billing-month gate. This is

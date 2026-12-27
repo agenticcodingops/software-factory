@@ -168,7 +168,9 @@ contract, plan and region you need.
 3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
    Administrator** role, to create the app registration for the budget alert webhook and give
    Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
-   procedure requires that role.
+   procedure requires that role. After v0.11.0, you need the role only with the budget webhook, which is on by
+   default. If you cannot get it, read [Install without the budget webhook](#install-without-the-budget-webhook)
+   now: Azure then does not stop the server when it costs too much.
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
@@ -396,6 +398,7 @@ You need these numbers too. You write the same ones in [A5](#a5-fill-in-the-inst
 | `--monthly-credit`, `--headroom` | `monthly_credit` and `headroom` in A5 |
 | `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Cost](cost.md#check-your-budget-before-the-first-month) says how to choose it |
 | `--vm-size` | Only if you do not want `Standard_B4as_v2`, the size for both apps |
+| `--no-budget-webhook` | Only if you will [install without the budget webhook](#install-without-the-budget-webhook). It has no value. The command then says which protection is missing, and refuses `--hours 24` |
 
 ```sh
 "$B" check --org <org> --operator-login <operator-login> --vault-subscription <vault-subscription-id> \
@@ -1437,11 +1440,14 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `apps` is optional. Without it you get both apps. For one app, add `"apps": ["paperclip"]` or
      `"apps": ["hermes"]` to this file. The `apps` key in `config/instance.tfvars.json` does not
      change what is installed.
+   - `budget_webhook` is optional, and this example leaves it out: the webhook is then on. Only if you cannot get the
+     role Application Administrator, do what [Install without the budget webhook](#install-without-the-budget-webhook)
+     says, and skip `alert_application`.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is
      `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
-     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Create the app
+     `appid` is `monitor_application_id` (`terraform/modules/guardrails/webhook.tf`). Create the app
      once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
      Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's
      [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
@@ -1515,6 +1521,44 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
   `<target>` even with `default_target` unset. It waits for `production` approval: reject it
   unless you meant it. In this guide only a fix from
   [B4](first-deploy.md#b4-when-the-run-stops) can do this, when it changes nothing but the host file.
+
+#### Install without the budget webhook
+
+Only for releases after v0.11.0. The budget webhook lets an Azure budget stop the server. It is the only part that needs the
+Entra role Application Administrator. Keep it if you can get the role, also if a colleague runs `alert-app.py` for you.
+
+**What is missing without it:**
+
+- No Azure budget stops the server. The budgets only send their mails to `operator_email`.
+- A stop because of cost then depends on GitHub Actions alone: `ph-ops` and `ph-cost-guard`. If GitHub Actions does not run,
+  nothing stops the server because of its cost. Azure still stops it every day at `shutdown_time`.
+- [`always_on`](first-deploy.md#run-the-server-24-hours-a-day) is not possible: `ph-plan` and `ph-deploy` refuse it with
+  `always_on needs the budget webhook`.
+
+**For a new server**, add this line to `config/host-<target>.tfvars.json`, without quotes around `false`. Leave out the line
+`alert_application`, and do not run `alert-app.py`:
+
+```json
+"budget_webhook": false,
+```
+
+Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops the server, ...`.
+
+**To turn it off on a server that exists**, or on again later:
+
+1. Change the line in a pull request. To turn the webhook on, remove the line and fill in `alert_application`.
+2. Read the output of `ph-plan`. When you turn the webhook off, exactly three lines that start with `module.guardrails` end
+   with `delete`: `module.deallocator...`, `azurerm_role_assignment.deallocator` and `module.action_group["deallocate"]...`.
+   The two budgets have `update`, because their mails lose one receiver. If anything else has `delete`, do not merge, and
+   report it.
+3. Merge it, and let `ph-deploy` run to its end with `host` in `stacks`. You do not need `override_replace`. The server, its
+   disk and the mails stay.
+4. Do not [park or destroy](teardown.md) the server between the merge and the end of that run: `ph-teardown` refuses a plan
+   that also has this change. Do not change the setting while the server is parked.
+5. If you turned the webhook off for good, delete its Entra app by hand
+   ([Remove everything](remove-everything.md#6-the-app-registration-for-the-budget-alert)).
+
+This has offline tests only: nobody has done it on a real server.
 
 ### A13. Tailnet baseline and hardening
 

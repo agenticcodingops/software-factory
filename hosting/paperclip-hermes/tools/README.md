@@ -176,7 +176,7 @@ variables from `config.load_host_variables` or `config.host_variables`, never fr
   Any other missed day is a finding. A stop without a backup leaves `dead-man` when a later backup exists.
 - `host-off` is open while the host exists and does not run. No workflow starts it again.
 - `ph-plan` estimates 24 hours a day. `ph-plan` and `ph-deploy` refuse the setting without `operator_email` and the
-  three values of `alert_application`. `ph-deploy` also refuses it before the first install and the handoff of the ops
+  three values of `alert_application`, and with `budget_webhook` false. `ph-deploy` also refuses it before the first install and the handoff of the ops
   callers are complete, and a VM that `ph-restore` or `ph-move` makes keeps the daily shutdown until a later `ph-deploy`,
   because until then no ops workflow is sure to stop it. `ph-deploy` still refuses from 150 minutes before `shutdown_time`, because the
   nightly backup starts 45 minutes before it.
