@@ -450,16 +450,16 @@ Shared rules:
 
 **What `ph-selftest` tests:**
 
-1. A protected parameter carrying a dummy value is not echoed by GET, the Activity Log or `/var/lib/waagent`. This is now defence in depth, because the path carries only ciphertext. Reported `unavailable` (non-blocking) until a harmless protected-parameter command exists (P-G).
+1. A protected parameter carrying a dummy value is not echoed by GET, the Activity Log or `/var/lib/waagent`. This is now defence in depth, because the path carries only ciphertext. The test sends a random dummy value to a fixed script that only reads (`runcmd.ECHO_SCRIPT`). It looks for the plain text of the value, not for another encoding of it. Reported `unavailable` (non-blocking) when nothing was found but the Activity Log did not show the command within 20 minutes.
 2. The kit requires `sp=cw` for Put Block and Put Block List with its pinned
    `x-ms-version: 2023-11-03`. Accepting `sp=c` alone requires a protocol update
    to `2026-04-06` or later and tests of both block operations.
 3. The 30-day retention is inherited by the container.
 4. The production federated identity can mint a key for `tag:pcpilot`. For now this is a speculative plan of the key with `tag:pcpilot` and does not prove a mint: a weakening, open until a live mint is shown. Now that the workflow verifies the applied policy and the host writes the join-tailnet receipt (P-F), live test (c) can show a real mint through a first install.
 5. The plan identity's read-only Tailscale scopes are enough for a `tailscale_acl` plan with validation.
-6. The plan identity's settings scopes are enough for a `tailscale_tailnet_settings` plan.
+6. The plan identity's settings scopes are enough for a `tailscale_tailnet_settings` plan. A setting that Tailscale leaves out without a refusal shows only when its configured value is not empty, 0 or false.
 7. Budget `time_grain = BillingMonth` is accepted by the offer. For now this is a speculative plan, which does not ask Azure: a weakening, open until Azure has accepted such a budget. AzureRM 4.81.0 replaces the subscription budget on this switch; review the temporary gap. Budget creation/replacement uses the current apply month's first day (`timestamp()` with `ignore_changes` on the existing start), never a static `budget_start` input.
-8. The mint identity inside approved production mints a delegation SAS (key at account scope), and the target's latest `ph-ops` canary receipt binds a canary upload within the SAS lifetime.
+8. The mint identity inside approved production mints a delegation SAS (key at account scope), and the target's latest `ph-ops` canary receipt binds a canary upload within the SAS lifetime. Reported `unavailable` while the newest SAS receipt is not from `ph-ops` and its credential has 72 hours or more left, because `ph-ops` renews it only after that, and for 18 hours more, because `ph-ops` renews only from 07:00 to 23:00 local time.
 9. A TCP scan of the public IP from the runner (`nmap -Pn`, top 1,000 ports plus 22, 443 and 9443) finds nothing open. This scan also runs at the end of every `ph-deploy`.
 
 Each failure flips its documented fallback in `instance.tfvars.json` through the push job; no fallback key exists yet (P-H), so every failure is mandatory.
@@ -794,7 +794,7 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 
 ## Risks and open questions
 
-1. **Protected parameters.** Only ciphertext travels this way; self-test 1 is defence in depth. Tracked in [#275](https://github.com/agenticcodingops/software-factory/issues/275).
+1. **Protected parameters.** Only ciphertext travels this way; self-test 1 looks for an echo as defence in depth. It has not run on a real server yet. Tracked in [#275](https://github.com/agenticcodingops/software-factory/issues/275).
 2. **Uploads with `sp=c` alone** require a newer upload API version; the kit requires `cw`.
 3. **Retention inheritance** is untested; the `azapi` fallback is ready.
 4. **Tailscale.** Three items are unverified:

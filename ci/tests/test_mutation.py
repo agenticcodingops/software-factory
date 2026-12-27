@@ -143,7 +143,7 @@ class MutationGateTests(unittest.TestCase):
                 for number in numbers.split(", "):
                     guard[f"x_{function.strip('`')}__mutmut_{number}"] = reason
         guards = tomllib.loads((CI / "mutation.toml").read_text(encoding="utf-8"))["guards"]
-        self.assertEqual(set(guards), {"plan-guard", "policy-lint", "deny-list"})
+        self.assertEqual(set(guards), {"plan-guard", "policy-lint", "deny-list", "check-mock-plans"})
         self.assertEqual(set(documented), set(guards))
         for name, settings in guards.items():
             with self.subTest(guard=name):

@@ -624,6 +624,10 @@ def sas_receipt_times(value, target, vm, now):
     return minted, expiry
 
 
+# ph-ops replaces a backup credential of 7 days that ends sooner than this. Self-test 8 uses the same limit.
+REMINT_BELOW = timedelta(hours=72)
+
+
 def remint(run, *, force=False):
     if not host_initialized(run.state) or run.power != "running" or run.mode == "refuse":
         run.lines.append("re-mint: skipped: host state or mode")
@@ -647,7 +651,7 @@ def remint(run, *, force=False):
     if newest and not force and not invalid_receipt:
         try:
             value = max(newest, key=lambda pair: pair[0])[1]
-            if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= timedelta(hours=72):
+            if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= REMINT_BELOW:
                 run.lines.append("re-mint: not due")
                 return True
         except (KeyError, ValueError, TypeError):

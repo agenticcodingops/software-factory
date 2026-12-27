@@ -44,6 +44,22 @@ INSTALL_PROVIDER_SETTINGS = {"--hermes-provider": r"openai|azure-openai|anthropi
 GRACE, POLL = 600, 30
 # Azure returns only the last 4096 bytes of the output.
 OUTPUT_LIMIT, STATUS_CUT = 4096, "The answer of sfctl status is longer than the 4 KB that Azure returns"
+# Self-test 1: this script is no program of the kit or the agent, it only reads. It searches the files of the Azure agent for
+# the last 48 characters of the parameter, which are a random value. The value reaches grep over a pipe, so it is in no argument
+# list. The output is the SHA-256 of the value and the exit code of grep: 0 found, 1 not found, 2 the search failed.
+# A file that goes away during the search also gives 2, so there are three attempts.
+ECHO_CHECK = "sf-echo-check"
+ECHO_SCRIPT = """set -eu
+test "${#ciphertext}" -ge 48
+sum=$(printf '%s' "$ciphertext" | tail -c 48 | sha256sum | cut -c 1-64)
+for attempt in 1 2 3; do
+  found=0
+  printf '%s' "$ciphertext" | tail -c 48 | grep -rqaF -f - /var/lib/waagent || found=$?
+  test "$found" = 2 || break
+  sleep 5
+done
+echo "$sum $found"
+"""
 # Issue 58: while set, the seconds a host command may run, from the seconds it asks for (limited()).
 _LIMIT = None
 
@@ -120,6 +136,10 @@ def validate(argv, mode="normal", *, canary=False):
         else:
             raise ValueError("agent argv refused")
         return [c["path"], *args], c["max_runtime_seconds"][args[0]] + 120, "agent"
+    if argv == [ECHO_CHECK]:
+        if mode == "recovery":
+            raise ValueError("command refused in recovery")
+        return argv, 600, "check"
     if argv == ["bash", KIT + "/bootstrap.sh", "--non-interactive", "/data"]:
         if mode == "recovery":
             raise ValueError("initialization refused in recovery")
@@ -217,12 +237,13 @@ class RunCommand:
         self.target, self.name, self.mode = target, name, mode
         self.identity = identity
 
-    def run(self, argv, *, protected=None, canary=False):
+    def run(self, argv, *, protected=None, canary=False, answers=None):
+        """answers: a list that gets what Azure answers to the create and show calls, for self-test 1."""
         context.require_host(self.target)
         command, timeout, kind = validate(argv, self.mode, canary=canary)
         if protected is not None and not isinstance(protected, envelope.Ciphertext):
             raise ValueError("protected parameters accept only Ciphertext")
-        accepts = (command[:2] in ([KIT + "/sfctl", "set-backup-credential"], [KIT + "/sfctl", "join-tailnet"])
+        accepts = (kind == "check" or command[:2] in ([KIT + "/sfctl", "set-backup-credential"], [KIT + "/sfctl", "join-tailnet"])
                    or kind == "kit" and command[0].endswith("/sfctl") and command[1] == "fetch-staged")
         if (protected is not None) != accepts:
             raise ValueError("ciphertext required only for delivery commands")
@@ -244,7 +265,9 @@ class RunCommand:
         if kind == "kit":
             home = command[0].rsplit("/", 1)[0] if _matches(VERSIONED_SFCTL, command[0]) else KIT
             script += "KIT=" + shlex.quote(home) + '\ncd "$KIT"\n'
-        if protected:
+        if kind == "check":
+            script = ECHO_SCRIPT
+        elif protected:
             script += 'printf \'%s\' "$ciphertext" | base64 --decode | ' + shlex.join(command) + "\n"
             if canary:
                 # The host may have no config.json with its identity yet.
@@ -264,12 +287,16 @@ class RunCommand:
         try:
             late = False
             try:
-                azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + GRACE)
+                created = azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + GRACE)
+                if answers is not None:
+                    answers.append(created)
             except Exception:
                 # The script may have run all the same, or still run: the call also fails when its token ends.
                 late = True
             while True:
                 result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
+                if answers is not None:
+                    answers.append(result)
                 view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
                 if late and timeguard.instant(view["startTime"]) < started:
                     raise ValueError("the result of an earlier command of this name, whose removal failed")
