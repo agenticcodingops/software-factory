@@ -72,6 +72,8 @@ while IFS= read -r -d '' stack; do
     # The same host without the budget webhook. That setting selects a module source, so init needs it too.
     terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly -var=budget_webhook=false -test-directory=tests-no-webhook
     mock_test "$stack" -var=budget_webhook=false -test-directory=tests-no-webhook
+    # Go back to the default source. Otherwise the next command stops with "Module source has changed".
+    terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly
   fi
   if [[ "$stack" == "$stacks/tailnet" ]]; then
     # Mocks cannot show what the provider makes of a real answer, so also run the real provider against a local fake API.
