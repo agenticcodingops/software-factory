@@ -101,6 +101,8 @@ class Fixture:
         self.patch(mock.patch.object(azure, "clear_recovery_tags", side_effect=AssertionError("tag removal")))
 
     def contents(self, path, *args, **kwargs):
+        if "/config/targets/" in path:  # config.status_on_main
+            return {"status": "active"}
         file = path.split("/workflows/")[1].split("?")[0]
         permissions = {"contents":"read", "id-token":"write", "issues":"write", "statuses":"read"}
         if file == "ph-cost-guard.yml":

@@ -2524,7 +2524,7 @@ v['targets']['beta']=dict(v['targets']['primary'], resource_group_name='rg-secon
 p.write_text(json.dumps(v))
 mode=sys.argv[1]
 (home/'config/targets').mkdir(exist_ok=True)
-(home/'config/targets/beta.json').write_text(json.dumps({'status': mode if mode in ('parked','decommissioned') else 'active'}))
+(home/'config/targets/beta.json').write_text(json.dumps({'status': mode if mode in ('parked','decommissioned','fenced') else 'active'}))
 cloud=json.loads(db.read_text()); cloud['empty_vm_rgs']=['rg-second']; db.write_text(json.dumps(cloud))
 if mode=='removed':
  (home/'config/receipts/destroy-beta.json').write_text(json.dumps({'target':'beta','destroyed':True}))
@@ -2557,6 +2557,20 @@ PYCASE
   run trust --apply
   [ "$status" -eq 0 ]
   grep -F 'vm list --resource-group rg-second' "$CALLS"
+  assert_clean
+}
+
+@test 'trust keeps the status of a fenced target' {
+  wp6_config ops
+  wp6_second_target fenced
+  run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-second --location example-region --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+target=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/targets/beta.json').read_text())
+assert target['status']=='fenced' and target['client_ids'], target  # the command wrote the file and kept the status
+PY
   assert_clean
 }
 

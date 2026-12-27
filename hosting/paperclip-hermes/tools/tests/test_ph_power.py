@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from test_ph_ops import Fixture, RESOURCE
-from sfwf import azure, context, ops, opscheck, runcmd
+from sfwf import azure, config, context, ops, opscheck, runcmd
 
 
 class PowerTests(Fixture, unittest.TestCase):
@@ -189,6 +189,22 @@ class PowerTests(Fixture, unittest.TestCase):
         with mock.patch.object(azure,"vm_show",return_value=None):
             with self.assertRaises(context.WorkflowError) as failure:ops.power("primary")
             self.assertEqual(failure.exception.outcome,"invalid-request")
+
+    def test_start_refuses_a_target_that_main_calls_fenced_now(self):
+        for power_state in ("deallocated", "running"):
+            with self.subTest(power_state), mock.patch.object(config, "status_on_main", return_value="fenced"):
+                self.power_state = power_state
+                self.log.clear()
+                with self.assertRaisesRegex(context.WorkflowError, "target-fenced"):
+                    ops.power("primary", sleep=self.sleep)
+                self.assertNotIn(("start",), self.log)
+                self.assertFalse(self.commands())
+
+    def test_stop_works_for_a_fenced_target(self):
+        self.action("stop")
+        with mock.patch.object(config, "status_on_main", return_value="fenced"), mock.patch.object(config, "target", return_value={"status": "fenced"}):
+            self.assertIsNotNone(self.power())
+        self.assertEqual(self.power_state, "deallocated")
 
     def test_restored_catch_up_without_canary(self):
         self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}

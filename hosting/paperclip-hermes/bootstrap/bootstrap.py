@@ -2543,7 +2543,9 @@ class Bootstrap:
             self.save("bootstrap.json", self.config)
             self.save("config/instance.tfvars.json", variables)
             ops_refs = variables.get("workflow_refs", {}).get("ops", {})
-            self.save(f"config/targets/{target}.json", dict(targets.get(target, {}), status="removed" if self.a.remove_target else "active",
+            # A fenced server must stay off. Only a reviewed change makes its target active again, never this command.
+            status = "fenced" if self.load(f"config/targets/{target}.json", {}).get("status") == "fenced" else "active"
+            self.save(f"config/targets/{target}.json", dict(targets.get(target, {}), status="removed" if self.a.remove_target else status,
                                                          tenant=target_tenant, client_ids=clients, role_home_target=variables["role_home_target"],
                                                          plan_inputs={"vault": {"client_id": clients["vault"]["plan"]}, "target": {"target_client_id": clients["target"]["plan"]}}, authorization=auth,
                                                          ops_workflow_refs=ops_refs))
