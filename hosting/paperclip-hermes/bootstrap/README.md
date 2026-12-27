@@ -703,8 +703,15 @@ Prerequisites: an instance `ph-vault-move.yml` caller with workflow refs for it
 entry per target at a release that contains the vault move (the barrier dispatches
 it with `delegation_probe=true`).
 
-1. Make a separate instance directory for the destination: a private copy of the
-   instance directory. In the copy, set a new `prefix` and a new
+1. First read `targets` in `config/instance.tfvars.json`. If a target there has
+   `rg_managed_by` `trust`, which is the default, or no `rg_managed_by`, stop here:
+   this release cannot move that vault. The destination trust starts with an empty
+   Terraform state, so it would create the resource group of that target. But the
+   group exists already, with the running host in it: the apply would fail when a
+   part of the destination exists. Do not import the group, because then two trusts
+   would own it. Issue #93 tracks this case.
+   If every target has `host`, make a separate instance directory for the
+   destination: a private copy of the instance directory. In the copy, set a new `prefix` and a new
    `state_account_name` in `config/instance.tfvars.json`. Rerun the ordinary full
    `trust` command with `--instance-dir` naming the copy, `--vault-subscription`
    naming the destination subscription and `--apply`, so the destination vault

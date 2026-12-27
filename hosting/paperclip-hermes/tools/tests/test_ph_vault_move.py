@@ -1271,7 +1271,8 @@ class RunOrderDocsTests(unittest.TestCase):
         """Issue 93: trust overwrites the configuration of its directory, and prevent_destroy stops a destroy of the old trust."""
         steps = [" ".join(item.split()) for item in self.steps(self.DOCS[0])]
         (first,) = [item for item in steps if item.startswith("1. ") and "fill `vault_move.destination`" in item]
-        self.assertIn("Make a separate instance directory for the destination", first)
+        self.assertIn("If a target there has `rg_managed_by` `trust`, which is the default, or no `rg_managed_by`, stop here", first)
+        self.assertIn("make a separate instance directory for the destination", first)
         self.assertIn("`trust` command with `--instance-dir` naming the copy", first)
         (last,) = [item for item in steps if item.startswith("10. Old trust:")]
         self.assertIn("do not set `vault_move.old_trust_destroyed` to `true`", last)
