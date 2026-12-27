@@ -110,7 +110,7 @@ All of these were open on 2026-12-27. The link shows the state now.
 | [212](https://github.com/agenticcodingops/software-factory/issues/212) | Changing the size of the host: what must be proven on a real server |
 | [186](https://github.com/agenticcodingops/software-factory/issues/186) | The stop by an Azure budget takes no backup. The missing mail is solved in the code |
 | [187](https://github.com/agenticcodingops/software-factory/issues/187) | After the first deploy, `ph-tailnet-import` cannot repair the policy of the tailnet. [Break glass](../operator/break-glass.md) has another way, which nobody has tried on a real tailnet |
-| [200](https://github.com/agenticcodingops/software-factory/issues/200) | No workflow deletes a server that another one replaced. You can mark it so that no workflow starts it |
+| [200](https://github.com/agenticcodingops/software-factory/issues/200) | No workflow deletes a server that another one replaced. The status `fenced` alone does not stop every start: [the restore guide](../operator/restore.md#cases-1-and-2-make-a-replacement-server) also locks the old server and rejects its waiting runs |
 | [280](https://github.com/agenticcodingops/software-factory/issues/280) | Two risks that the operator of this project must accept or change: new versions of actions, Terraform and npm packages have no waiting time, and a hacked server could hide that its backups stopped |
 | [283](https://github.com/agenticcodingops/software-factory/issues/283) | Install, upgrade, rollback, park and destroy must be proven on a real server |
 | [284](https://github.com/agenticcodingops/software-factory/issues/284) | The restore of an old backup after a change of the backup key, and a vault move, must be proven on real Azure |
