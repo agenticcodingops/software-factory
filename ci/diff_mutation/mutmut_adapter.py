@@ -302,7 +302,8 @@ def _gaps(found, unit, answer, mutated):
     lines = tuple((line, found.code[line]) for line in sorted((lines | skipped) - inside))
     if lines or not mutated:
         code = _line_code(name, dict(lines)) if mutated else f"function {name}, which has nothing to mutate"
-        gaps.append(Gap(found.path, name, code, ONLY_T3 if lines else NO_TIER, lines=lines, skipped=frozenset(skipped)))
+        gaps.append(Gap(found.path, name, code, ONLY_T3 if lines else NO_TIER, lines=lines, skipped=frozenset(skipped),
+                        old=tuple(found.old_code[line] for line in answer["gone"].get(name, ()))))
     for part in answer["removed"]:
         if part["name"] == name:
             # All statements with such a call, before and after: the same call can go from another place later.
@@ -396,10 +397,10 @@ class Mutmut(Adapter):
         for gap in gaps:
             code = dict(gap.lines)
             unrun = code.keys() - gap.skipped - ran.get(gap.path, set())
-            for lines, why in ((gap.skipped, "where mutmut skips the code that changed"), (unrun, unrun_text)):
+            for lines, old, why in ((gap.skipped, gap.old, "where mutmut skips the code that changed"), (unrun, (), unrun_text)):
                 if lines:
-                    # The digest stops an old reason from covering another line of the function.
-                    digest = _digest("\n".join(code[line] for line in sorted(lines)))
+                    # The digest stops an old reason from covering another line of the function, or the same line in place of other code.
+                    digest = _digest("\n".join([*(code[line] for line in sorted(lines)), *old]))
                     result.append(Gap(gap.path, f"{gap.name}#{digest}", f"{_line_code(gap.name, lines)}, {why}", ONLY_T3))
             if rest := code.keys() - gap.skipped - unrun:
                 whole = gap.code != _line_code(gap.name, code)

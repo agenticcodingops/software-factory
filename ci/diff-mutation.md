@@ -134,8 +134,9 @@ mutmut mutates only some code. The gate asks mutmut itself what it can mutate, a
 - The only way past "fails" is an entry with a reason in `accepted_unmutated` or `accepted_removals` **of the base commit**. The report
   prints the key to use. The key is the path, `::` and the name, or `<module>` for all code of the file outside functions. The name of
   a function inside another one has both names, such as `create_app.order`. No entry counts for a path that no rule of the risk map matches.
-- **The key for lines also has a digest** of the statements on them, such as `may_delete#42c73f9f`. It covers these lines only. Another changed
-  line of the function, or the same line with another type in its `isinstance()`, has another key. An entry without a digest covers no line.
+- **The key for lines also has a digest** of the statements on them, such as `may_delete#a27e0188`. It covers these lines only. Another changed
+  line of the function, or the same line with another type in its `isinstance()`, has another key. For code that mutmut skips, the digest also
+  has the statements that lost such code, so an entry for one replacement covers no other. An entry without a digest covers no line.
 - **The key for a removed call has a digest too,** of all statements of the function with an `isinstance()` or `len()` call, before and after the
   change. So an entry covers that one removal, and the next one needs its own.
 - Any other entry stays valid for every later change to that code, and nothing reports an entry that is no longer needed. Remove it when it has done
@@ -161,9 +162,10 @@ At T3, a line of the second case always fails. A line of the first case fails wh
 
 **A removed `isinstance()` or `len()` call** also fails at T3, whether or not a mutant touches its line. When
 `isinstance(user, Account) and isinstance(user, LimitedAccount)` loses its second half, the tests can still kill every mutant of the rest.
-The gate names the function that lost the call. This includes fewer calls in place of more, such as one `isinstance()` with two types instead of
-two calls, and a call that went to another function. It does not include a call that only moved within the function, a change of layout, or a
-call that went together with the function around it.
+The gate names the function that lost the call. Only a call with the same name and the same first argument takes the place of another one,
+so a new `len(log)` does not hide that `isinstance(user, Account)` went. A removal includes fewer calls in place of more, such as one
+`isinstance()` with two types instead of two calls, and a call that went to another function. It does not include a call that only moved
+within the function, a change of layout, or a call that went together with the function around it.
 
 **How the gate knows which lines run.** Before the mutants, it runs the selected tests once without a mutant, under the `coverage` package that
 mutmut brings. It ignores the coverage settings of the repository. It does this only for a T3 file with such a line. A line that it is
@@ -295,8 +297,9 @@ shop.price.x_refund__mutmut_1#c8467931
   condition over several lines counts for all its lines. In `limited = isinstance(user, Account)`, only the call is compared, not `limited`.
 - **These changes in a function are never listed:** a removed line without an `isinstance()` or `len()` call, a removed default of a parameter, a
   removed decorator inside a function, another order or name of the parameters, `else:` that becomes `finally:`, and a docstring or type hint
-  that the program reads. A removed call is not listed either when mutmut could not mutate the function before the change, for example
-  because the same change also removes its decorator.
+  that the program reads.
+- **A removed call is not listed when the gate has nothing to compare with:** the file has a new name, Python cannot parse the version before the
+  change, or mutmut could not mutate the function then, for example because the same change also removes its decorator.
 - **A change of layout can be listed.** When a line is split or joined, or gets brackets, next to a real change in the same function, and no
   mutant touches it, it counts as changed.
 - **Files outside the repository stay.** The gate does not clean `/tmp`, the home folder, a cache or a database between two runs. A test
@@ -350,8 +353,8 @@ It needs Linux (on another system, use a container) and Python 3.11 or later. It
   planted changes from [ci/tests/fixtures/diff-mutation](tests/fixtures/diff-mutation/scenarios.json): among others a strong test
   that must pass, and tests without assertions that must fail although they use a fixed port, leave a folder behind, need an earlier test
   or look for the active mutant. Others change a decorated function inside a function, a type in `isinstance()`, a default, or a line that no test
-  runs, remove an `isinstance()` call, or have a snapshot that nobody committed or no record of the lines. It runs on pull requests that touch
-  the gate, weekly and by hand.
+  runs, remove an `isinstance()` call, also next to a new `len()` call that the base commit accepts, or have a snapshot that nobody committed
+  or no record of the lines. It runs on pull requests that touch the gate, weekly and by hand.
 - **To add a language,** write an adapter for the interface in [adapters.py](diff_mutation/adapters.py), add it to `ADAPTERS` in
   `cli.py`, and add a strong and a weak scenario.
 - **To update mutmut,** change `requirements-mutation.txt`, and record the answers of the tool again with

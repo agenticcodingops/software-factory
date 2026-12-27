@@ -522,13 +522,16 @@ class RemovedCallTests(unittest.TestCase):
             spec.loader.exec_module(cls.plan)
 
     def removed(self, before, after, names=("f", "f.g")):
-        """Each part is the code of a call and the function around it, or the name of a function that mutmut skips."""
+        """Each part is the code of a call and the function around it, or the name of a function that mutmut skips.
+
+        Capitals are calls about the same thing, and any other code is about itself.
+        """
         def parts(row):
             return [{"of": place.partition(".")[0], "function": 1, "start": line, "end": line, "name": None if code else place,
-                     "in": place, "content": code or "def", "call": code not in ("", "default")}
+                     "in": place, "content": code or "def", "call": None if code in ("", "default") else "same" if code.isupper() else code}
                     for line, (code, place) in enumerate((part if isinstance(part, tuple) else (part, "f") for part in row), 1)]
 
-        with patch.object(self.plan, "watched", side_effect=[([], parts(before), {"f", "f.g", "h"}), ([], parts(after), set(names))]):
+        with patch.object(self.plan, "watched", side_effect=[([], parts(before), ["f", "f.g", "h"]), ([], parts(after), names)]):
             return [(row["name"], row["before"], row["after"]) for row in self.plan.fresh("a.py", "", "")["removed"]]
 
     def test_a_call_that_went_is_named_with_the_calls_before_and_after(self):
@@ -537,6 +540,18 @@ class RemovedCallTests(unittest.TestCase):
             with self.subTest(before=before, after=after):
                 calls = [line for line, part in enumerate(after, 1) if part != "default"]
                 self.assertEqual(self.removed(before, after), [("f", list(range(1, len(before) + 1)), calls)])
+
+    def test_a_call_about_something_else_takes_no_place(self):
+        for before, after in (("A", "x"), ("x", "A"), ("x", "y"), ("AB", "Cx"), ("Ax", "xy")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.removed(before, after), [("f", list(range(1, len(before) + 1)), list(range(1, len(after) + 1)))])
+        self.assertEqual(self.removed("Ax", "yB"), [("f", [1, 2], [1, 2])])
+        self.assertEqual(self.removed("Ax", "xB"), [("f", [1, 2], [1, 2])])  # two places: B is new, and nothing stands where A was
+
+    def test_a_function_that_shares_its_name_with_a_skipped_one_is_judged(self):
+        before, after = [("A", "f.g"), ("", "f.g")], [("", "f.g")]
+        self.assertEqual(self.removed(before, after, names=["f", "f.g", "f.g"]), [("f", [1], [])])
+        self.assertEqual(self.removed(before, after), [])  # mutmut skips every f.g
 
     def test_a_call_that_moved_or_changed_did_not_go(self):
         for before, after in (("A", "A"), ("AB", "BA"), ("ABC", "CAB"), ("A", "B"), ("AB", "CD"), ("A", "AB"), ("", "A"), (["default"], ""),

@@ -24,6 +24,7 @@ class Gap:
     # For changed lines of a function: (line, the code of its statement). At T3, Adapter.settle() must still judge them.
     lines: tuple = ()
     skipped: frozenset = frozenset()  # those of the lines where the tool skips the code that changed
+    old: tuple = ()  # the code of the statements before the change that had other code that the tool skips
 
 
 @dataclass(frozen=True)

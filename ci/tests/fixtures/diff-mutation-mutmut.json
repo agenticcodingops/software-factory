@@ -12,6 +12,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -272,6 +273,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -533,6 +535,7 @@
      17
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -718,6 +721,7 @@
      17
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -902,6 +906,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -1167,6 +1172,7 @@
      20
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -1469,6 +1475,7 @@
      17
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -1680,6 +1687,7 @@
      17
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -1940,6 +1948,7 @@
      7
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -2220,6 +2229,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -2484,6 +2494,7 @@
       "name": null
      }
     ],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -2673,6 +2684,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -2931,6 +2943,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -3173,6 +3186,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -3431,6 +3445,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -3697,6 +3712,7 @@
       "name": "require.decorate.wrapper"
      }
     ],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -3834,6 +3850,7 @@
       "name": "create_app.order"
      }
     ],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -4131,6 +4148,7 @@
       "name": "require.decorate.wrapper"
      }
     ],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -4290,6 +4308,7 @@
      15
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -4456,6 +4475,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -4587,6 +4611,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "may_delete": [
+      8
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -4763,6 +4792,11 @@
      8
     ],
     "skipped": [],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
     "removed": [
      {
       "name": "may_delete",
@@ -4852,6 +4886,120 @@
    }
   }
  },
+ "isinstance-unrelated": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     4
+    ],
+    "touched": [
+     5,
+     6
+    ],
+    "skipped": [
+     {
+      "function": 4,
+      "start": 5,
+      "end": 5,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [
+     {
+      "name": "may_delete",
+      "before": [
+       7
+      ],
+      "after": [
+       5
+      ]
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 5,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, log):",
+       "    log.append(None)",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 6,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, log):",
+       "    log.append(len(log))",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 6,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     4,
+     5,
+     6
+    ],
+    "traced": [
+     1,
+     4,
+     5,
+     6
+    ]
+   }
+  }
+ },
  "isinstance-accepted": {
   "mutant list": {
    "src/access/delete.py": {
@@ -4871,6 +5019,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -5036,6 +5189,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "is_limited": [
+      7
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -5150,6 +5308,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -5299,6 +5462,11 @@
       "name": null
      }
     ],
+    "gone": {
+     "may_delete": [
+      6
+     ]
+    },
     "removed": [],
     "mutants": [
      {
@@ -5442,6 +5610,7 @@
      11
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -5621,6 +5790,7 @@
      11
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -5761,6 +5931,7 @@
      11
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -5883,6 +6054,7 @@
      11
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -6025,6 +6197,7 @@
      13
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -6202,6 +6375,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {
@@ -6460,6 +6634,7 @@
      14
     ],
     "skipped": [],
+    "gone": {},
     "removed": [],
     "mutants": [
      {

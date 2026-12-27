@@ -341,10 +341,11 @@ class GapTests(GateTestCase):
     SHOP = "\n\nclass Shop:\n    def open(self):\n        return 1\n\n    def close(self):\n        return 2\n"
 
     def judge(self, after, tier="T2", before=None, config="", mutable=(6, 12), touched=range(1, 99), skipped=(),
-              ran=range(1, 99), status=0, removed=()):
+              ran=range(1, 99), status=0, gone=None, removed=()):
         """Change price.py. The recording of the tool knows the mutants of discount() only. The tests ran the lines of ran."""
         self.repo = self.folder / f"repo{len(list(self.folder.glob('repo*')))}"
-        listed = {path: {**answer, "mutable": list(mutable), "touched": list(touched), "skipped": list(skipped), "removed": list(removed)}
+        listed = {path: {**answer, "mutable": list(mutable), "touched": list(touched), "skipped": list(skipped), "gone": gone or {},
+                         "removed": list(removed)}
                   for path, answer in RECORDED["strong"]["mutant list"].items()}
         commits = self.change({"src/shop/price.py": after}, before={
             "src/shop/price.py": before or BASE["src/shop/price.py"], "ci/diff-mutation.toml": BASE["ci/diff-mutation.toml"] + config,
@@ -456,6 +457,15 @@ class GapTests(GateTestCase):
             with self.subTest(entry=entry, removed=removed):
                 listed = f'[accepted_unmutated]\n"{entry}" = "The shop tests try both."\n'
                 self.assertEqual(self.judge(CHANGED, "T3", config=listed, removed=[removed])["verdict"], verdict)
+
+    def test_an_entry_for_a_skipped_call_covers_no_other_replacement(self):
+        options = {"tier": "T3", "skipped": [{"function": 6, "start": 7, "end": 7, "name": None}]}
+        reason = self.judge(CHANGED, **options, gone={"discount": [7]})["reason"]
+        key = re.search(r"src/shop/price\.py::discount#[0-9a-f]{8}", reason)[0]
+        listed = f'[accepted_unmutated]\n"{key}" = "The shop tests try both."\n'
+        for gone, verdict in (({"discount": [7]}, "pass"), ({"discount": [6]}, "fail"), ({"discount": [7, 7]}, "fail"), ({"label": [7]}, "fail")):
+            with self.subTest(gone=gone):
+                self.assertEqual(self.judge(CHANGED, **options, config=listed, gone=gone)["verdict"], verdict)
 
     def test_a_function_that_mutmut_skips_inside_a_function_fails_in_both_tiers(self):
         part = {"function": 6, "start": 7, "end": 8, "name": "discount.inner"}

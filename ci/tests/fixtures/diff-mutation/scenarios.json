@@ -21,6 +21,7 @@
   "isinstance": {"before": ["delete-base"], "layers": ["delete-wide"], "verdict": "fail", "reason": "no mutant checks: line 7 of function may_delete", "exit": 1},
   "isinstance-swapped": {"before": ["types-base"], "layers": ["types-swapped"], "verdict": "fail", "reason": "no mutant checks: line 7 of function may_delete", "exit": 1},
   "isinstance-removed": {"before": ["pair-base"], "layers": ["pair-removed"], "verdict": "fail", "reason": "no mutant checks: function may_delete, where an isinstance() or len() call was removed", "exit": 1},
+  "isinstance-unrelated": {"before": ["log-base", "log-list"], "layers": ["log-unguarded"], "verdict": "fail", "reason": "no mutant checks: function may_delete, where an isinstance() or len() call was removed", "exit": 1},
   "isinstance-accepted": {"before": ["delete-base", "delete-list"], "layers": ["delete-wide", "delete-tested"], "verdict": "pass", "reason": "1 changed part of the code got no mutants", "exit": 0},
   "isinstance-alone": {"before": ["small-base"], "layers": ["small-wide"], "verdict": "fail", "reason": "no mutant checks: line 7 of function is_limited, where mutmut skips the code that changed", "exit": 1},
   "isinstance-later": {"before": ["delete-base", "delete-role", "role-list"], "layers": ["role-wide"], "verdict": "fail", "reason": "no mutant checks: line 7 of function may_delete, where mutmut skips the code that changed", "exit": 1},

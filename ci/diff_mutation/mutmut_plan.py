@@ -114,21 +114,26 @@ def watched(path, text):
             node = parent[node]
         return ".".join(reversed(names))
 
+    def subject(node):
+        """Return what a call asks about: its name and its first argument."""
+        return ast.dump(ast.parse(wrapper.module.code_for_node(node.with_changes(args=node.args[:1])), mode="eval"))
+
     skipped = []
     for function, node in watch.skipped:
         definition = isinstance(node, (cst.FunctionDef, cst.ClassDef))
         first = min(position[part].start.line for part in (node, *(node.decorators if definition else ())))
         skipped.append({"of": named(function), "function": position[function.name].start.line, "start": first,
                         "end": position[node].end.line, "name": named(node) if definition else None, "in": named(node),
-                        "content": content(wrapper.module, node), "call": isinstance(node, cst.Call)})
-    return sorted(touched), skipped, {named(node) for node in parent if isinstance(node, (cst.FunctionDef, cst.ClassDef))}
+                        "content": content(wrapper.module, node), "call": subject(node) if isinstance(node, cst.Call) else None})
+    return sorted(touched), skipped, [named(node) for node in parent if isinstance(node, (cst.FunctionDef, cst.ClassDef))]
 
 
 def lost(old, new, blocks, places):
     """Say whether an isinstance() or len() call of a function went without another one in its place.
 
-    old and new are the skipped parts of the function, and blocks compares them. A call that only moved did not go, and
-    neither did one that stood in a function inside this one that is none of the places.
+    old and new are the skipped parts of the function, and blocks compares them. Only a call about the same thing takes the
+    place of another one. A call that only moved did not go, and neither did one that stood in a function inside this one
+    that is none of the places.
     """
     changed = [[[part for part in side if part["call"]] for side in (old[a:b], new[c:d])]
                for kind, a, b, c, d in blocks if kind != "equal"]
@@ -146,14 +151,16 @@ def lost(old, new, blocks, places):
 
     moved, arrived = gone & added, gone & added
     left = [(rest(before, moved), rest(after, arrived)) for before, after in changed]
-    return any(sum(part["in"] in places for part in before) > len(after) for before, after in left)
+    return any(Counter(part["call"] for part in before if part["in"] in places) - Counter(part["call"] for part in after)
+               for before, after in left)
 
 
 def fresh(path, text, base):
     """Return what the change did to the parts that mutmut skips, next to the lines that a mutant touches.
 
-    skipped: the parts that are new in their function, or in another order. removed: each function that lost an isinstance()
-    or len() call, with the lines of all these calls in it before and after the change.
+    skipped: the parts that are new in their function, or in another order. gone: for each function, the lines before the
+    change of the parts that it no longer has there. removed: each function that lost an isinstance() or len() call, with the
+    lines of all these calls in it before and after the change.
     """
     def by_function(parts):
         found = {}
@@ -166,9 +173,11 @@ def fresh(path, text, base):
     except (cst.ParserSyntaxError, SyntaxError, ValueError):
         known = {}  # nothing to compare with, so all of it is new
     touched, parts, definitions = watched(path, text)
-    whole = tuple(f"{part['name']}." for part in parts if part["name"])  # the gate judges these functions as a whole
+    # The gate judges a function as a whole when mutmut skips every definition with its name.
+    left = Counter(definitions) - Counter(part["name"] for part in parts)
+    whole = tuple(f"{name}." for name in definitions if name not in left)
     places = {name for name in definitions if not f"{name}.".startswith(whole)}
-    parts, skipped, removed = by_function(parts), [], []
+    parts, skipped, gone, removed = by_function(parts), [], {}, []
     for function in dict.fromkeys((*parts, *known)):
         if function not in definitions:
             continue  # it went with all that is in it
@@ -178,10 +187,12 @@ def fresh(path, text, base):
                                          autojunk=False).get_opcodes()
         skipped += [{key: part[key] for key in ("function", "start", "end", "name")}
                     for kind, _, _, first, last in blocks if kind != "equal" for part in new[first:last]]
+        if lines := [part["start"] for kind, first, last, _, _ in blocks if kind != "equal" for part in old[first:last] if not part["name"]]:
+            gone[function] = lines
         if lost(old, new, blocks, places):
             before, after = ([part["start"] for part in side if part["call"]] for side in (old, new))
             removed.append({"name": function, "before": before, "after": after})
-    return {"touched": touched, "skipped": skipped, "removed": removed}
+    return {"touched": touched, "skipped": skipped, "gone": gone, "removed": removed}
 
 
 def listing(path, base):
