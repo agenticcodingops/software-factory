@@ -325,8 +325,46 @@ Use this if you give up the replacement and want the old server back. Only one o
    az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
    ```
 
-4. Start it with `ph-power`. After step 4 of the replacement, that does not work until the ops workflows of the old server are handed off again
-   ([B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). Report before you do that.
+4. Look up which release the old server has, and which one its four ops workflows have. `<old-target>` is the name of the old server. In `<instance-dir>`:
+
+   ```sh
+   git switch main && git pull
+   az tag list --resource-id <old-vm-id> --query properties.tags -o json
+   for f in ops power cost-guard backup-verify; do
+     sed -n '/^  target-<old-target>:/,/uses:/p' ".github/workflows/ph-$f.yml" | grep uses:
+   done
+   ```
+
+   Expected: `sf-approved-sha`, which is `<old-sha>` below, no `sf-recovery-sha`, and four `uses:` lines that all name one
+   release. If you see something else, stop and report it. Then:
+
+   - **`<old-sha>` is the release that `ph-deploy.yml` has now, and the four lines name it too:** start the server with `ph-power`. If you did
+     step 4 of the replacement but not its step 9, that does not work until its ops workflows are handed off again
+     ([B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). Report before you do that.
+   - **`<old-sha>` is an older release:** `ph-power` cannot start it. Do not do B6 again: it does not change the four lines. Upgrade the
+     old server with items 5 and 6.
+   - **`<old-sha>` is a later release:** stop and report it. No workflow can install an earlier release over it.
+5. Only if the four lines do not name `<old-sha>`, because you moved them in an [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6):
+   put them back. Otherwise `ph-deploy` refuses with `handoff-unresolved`. In the public checkout, `git tag --points-at <old-sha>` prints
+   `<old-tag>`. Then:
+
+   ```sh
+   PYTHONPATH=hosting/paperclip-hermes/tools python3 -c 'import sys; from sfwf import handoff; sys.stdout.buffer.write(handoff.manifest(*sys.argv[1:]))' \
+     <old-target> <old-sha> <old-tag> <source-repo> > "$HOME/back-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/back-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/back-<old-target>.json" --apply
+   ```
+
+   Expected: four `CHECK` lines, then `PR <number> <url>`. If it refuses with `main-moved` or `foreign-branch`, delete the old branch that it
+   names on GitHub, and repeat. Check that the pull request changes only one `uses:` line of `target-<old-target>` in each of the four files, to
+   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 6 is done, the scheduled runs of the old server fail.
+6. Do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server, with these differences:
+   - in step 4, skip items 1 and 2: the server is off. `<new-sha>` is the release that `ph-deploy.yml` has now. The run starts the server, and turns
+     it off again at its end;
+   - in step 6, do only item 4: Azure trusts these ops workflows already;
+   - then start the server with `ph-power`, check the applications as in step 5, and do step 7. The run of `ph-power` ends red until then.
+
+   A rollback is not possible when Azure no longer trusts `ph-deploy` at `<old-sha>`, which is so after step 8 of an earlier upgrade.
 
 ### Why not `ph-restore phase=rebuild`
 

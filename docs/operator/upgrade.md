@@ -261,6 +261,9 @@ Do this within the 24 hours.
    the server is fenced. Check yourself that it changes only one `uses:` line of `target-<old-target>` in each of the four files,
    to `<new-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Nobody has tried this item on a real installation yet.
 
+   After this, the workflows can stop and watch that server, but none can start or upgrade it: its VM still has the old release. If you want it
+   back, [Go back to the old server](restore.md#go-back-to-the-old-server) first puts the four lines back.
+
 From now on `ph-power` can start the server again. Until step 7 is done, that run still ends red, because the backup that it takes is refused.
 
 ## 7. Finalize
