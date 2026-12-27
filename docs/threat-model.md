@@ -144,7 +144,7 @@ In an instance repository, a gate lets agents merge only version bumps that it c
 | A plan of a pull request changes something, or signs in with values of the pull request (E) | It never applies. Its sign-in values come from the base branch | [test_ph_plan.py][plan]: `test_applies_nothing`, `test_credentials_from_trusted_base` |
 | State or a plan shows a secret (I) | No secret resources. The plan as JSON is not kept. Only the join key is in state: it works once, for one hour | [test_terraform_contract.py][contract]: `test_secret_resource_and_pem_rejections`; [test_sfwf_terraform.py][tf]: `test_guard_does_not_persist_sensitive_plan_json`, `test_tailnet_unknown_join_key_applied_then_encrypted` |
 | Terraform changes the tags that say which release is approved (T, E) | The guard and the module refuse it | [test_terraform_guards.py][guards]: `test_all_protocol_tags_changes_removals_and_unknown`; (plan) [host-negative.tftest.hcl][hostneg]: `reject_protocol_tag_injection` |
-| A temporary role stays after the bootstrap (E) | The bootstrap removes it, also after an error, and checks | [bootstrap.bats][bats]: `trust refuses unsafe storage, apply failure and drift with grant cleanup`. **Live: open**, audit in [issue 43][i43] |
+| A temporary role stays after the bootstrap (E) | The bootstrap removes it, also after an error, and checks | [bootstrap.bats][bats]: `trust refuses unsafe storage, apply failure and drift with grant cleanup`. The [audit command][audit] finds one that stayed: `audit accepts exactly the roles that trust --apply recorded, and changes nothing`. **Live: open**, audit in [issue 43][i43] |
 
 ## 7. Run command
 
@@ -254,6 +254,7 @@ there, but in the Paperclip container.
 [agent]: ../hosting/paperclip-hermes/tools/tests/test_host_agent.py
 [approve]: ../hosting/paperclip-hermes/tools/tests/test_sf_approve.py
 [azure]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_azure.py
+[audit]: operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind
 [backup]: ../hosting/paperclip-hermes/kit/tests/test_backup_restore.py
 [bats]: ../hosting/paperclip-hermes/bootstrap/tests/bootstrap.bats
 [ci-rules]: ci.md#require-green-checks-before-a-merge

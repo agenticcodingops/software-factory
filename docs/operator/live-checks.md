@@ -830,6 +830,42 @@ refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses yo
 > **Report back (self-tests):** the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
 > step 5, and whether the `cost thresholds:` line was there.
 
+## Look for roles and tags that stayed behind
+
+**What it proves.** The bootstrap removes its temporary Azure roles, and each upgrade ends its recovery window. `audit` asks Azure if
+that is true. It changes nothing: it only reads, and it has no `--apply`. **Nobody has run it on a real installation yet.**
+
+**When.** After [C5](#c5-finalize-the-upgrade), and later when a bootstrap command or an upgrade was cut off. Releases up to v0.11.0 do
+not have this command. It compares Azure with the list of roles that `trust --apply` writes, so run `trust --apply` once with a release
+that has `audit`.
+
+1. Sign in with `az login`. The role `Reader` on the vault subscription and on the target subscription is enough.
+2. If your last `trust --apply` stopped early, run it again first. Until then, `audit` can report a new and correct role as `FOUND`.
+3. Set `B` and `SF_INSTANCE_DIR` as in [A2](first-install.md#a2-create-the-instance-directory), and run no other bootstrap command:
+
+   ```sh
+   "$B" audit
+   ```
+
+   Expected: `READ` lines, then one line for each point, then `AUDIT: <n> CLEAN, 0 FOUND, 0 NOT KNOWN. ...`.
+
+| If you see | What it means, and what to do |
+| --- | --- |
+| `CLEAN` | Nothing to do |
+| `FOUND: Roles, ...` | A role that the design does not have. It can be a temporary role that stayed, or a role that somebody gave by hand. If you know why it is there, keep it. If not, check that no bootstrap command works on another computer, then run the command in the line. If Azure answers `ScopeLocked`, a lock protects the storage: do not remove the lock, stop and report |
+| `FOUND: Interrupted bootstrap runs: ...` | An earlier run could not clean up. Run `"$B" cleanup --apply` |
+| `FOUND: Tags, ...` | A recovery window that ended, or a tag with a value that no run writes. The line says what to do. If it says that a date is too late, first check the clock of your computer: a clock that is slow gives this line for a correct tag. For a recovery tag, first look at step 7 of [the upgrade](upgrade.md#7-finalize). After a rollback, do [C3](#c3-roll-back-inside-the-recovery-window) to its end instead |
+| `NOT KNOWN` | The point could not be read. **This does not mean that it is clean.** Do what the line says, and run `audit` again |
+| `Another bootstrap command works now` | Its temporary roles are normal. Wait until it ends |
+
+The exit code is 0 only if every point is `CLEAN`. Run `audit` again after you removed something.
+
+These states are normal, so `audit` does not report them: a recovery window that is still open, an old date in `sf-maintenance-until`, a
+date in `expires` that has passed (the [alert](alerts.md#cost-and-dates) is for that), your own role `Owner`, roles of other people on
+the whole subscription, and roles from a management group. It does not say who changed a tag.
+
+> **Report back (audit):** the lines with `FOUND`, `NOT KNOWN` and `AUDIT`, without your IDs.
+
 ## Live checks that can wait
 
 The [tools README](../../hosting/paperclip-hermes/tools/README.md) and ADR 0001 name more live checks. This is why they

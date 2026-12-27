@@ -504,6 +504,21 @@ by themselves, also when they only read; `az rest` does not. So `check` uses `az
 [register by default](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-services-resource-providers).
 The one exception, `az storage account list`, runs only after `az provider show` says that `Microsoft.Storage` is registered.
 
+### The audit after the setup
+
+`audit` finds what stayed behind ([how to use it](../../../docs/operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind)). It
+only reads, needs only `Reader`, and refuses `--apply`. While another bootstrap command holds the local lock, it stops before it asks Azure.
+The exit code is 1 if a point is `FOUND` or `NOT KNOWN`.
+
+| Point | `FOUND` | Source of what is right |
+| --- | --- | --- |
+| Interrupted bootstrap runs | an entry in `assignments.json` or `locks.json` | both files are empty after each run |
+| Roles, for each subscription | in our resource groups: every other role assignment. Elsewhere: one for an identity of the trust, or one of a custom role of this instance | `role_assignment_ids` in `config/receipts/trust-deallocator-roles.json`: `trust --apply` writes there the ID of every role assignment in the Terraform state. A change of a role that Terraform knows shows up in the next `trust` |
+| The role of the budget webhook | no Logic App in the resource group has this principal | the Logic Apps in Azure |
+| Tags, for each target and the drill | a recovery window that ended, half of the recovery tags, a malformed value, or a date later than `tools/sfwf/timeguard.py` allows | the tag writers in `tools/sfwf/azure.py` |
+
+It does not read the Activity Log, so it does not say who wrote a tag. It has offline tests only.
+
 ## Deploy handoff
 
 `ph-deploy` (per target; `target` required on dispatch, resolved from the changed
