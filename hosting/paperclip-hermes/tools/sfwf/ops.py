@@ -1685,10 +1685,11 @@ def old_trust(run):
     if line is not None:
         run.lines.append(line)
         return
-    run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault. "
-                "Confirm a successful ph-deploy for each repointed active host (this alert reads only the committed host "
-                "input), run the post-switch source check, then destroy the old trust, as PH/bootstrap/README.md section "
-                "\"Vault migration\" describes; then set vault_move.old_trust_destroyed to true through review.", "vault-move")
+    run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault, but "
+                "this release cannot do it. Confirm a successful ph-deploy for each repointed active host (this alert reads "
+                "only the committed host input) and run the post-switch source check. Then stop: keep the old trust, leave "
+                "this issue open and do not set vault_move.old_trust_destroyed. PH/bootstrap/README.md section "
+                "\"Vault migration\", step 10, says why.", "vault-move")
 
 
 def handoff(run):

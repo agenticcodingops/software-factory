@@ -87,7 +87,7 @@ closes the other issues that ask for a server in use.
 | `host-first-backup-failed` | a restored server has no first backup yet | report it | By hand |
 | `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Teardown](teardown.md) | By hand |
 | `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |
-| `old-trust-destroy` | after a move of the vault, the old one can go | do what the text says | Yes |
+| `old-trust-destroy` | after a move of the vault, the old one is not needed any more, but this release cannot remove it | do what the text says, and leave the issue open | Yes, but not in this release |
 | `barrier-leak` | a move of the vault found files that it did not expect | stop the move and report it | By hand |
 
 ## Names that you do not get

@@ -34,6 +34,8 @@ behaves differently, stop and report it.
 | A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |
 | The server is gone, or its data is bad | [Restore](restore.md) |
 | You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |
+| You want to move the server to another subscription | Not possible yet: `ph-move` stops at its first phase. The design is in [Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
+| You want to move the vault with the backups and keys | Not possible yet: do not start it, because its last check cannot pass. The design is in [Vault migration](../../hosting/paperclip-hermes/bootstrap/README.md#vault-migration) |
 | You want to stop paying | [Teardown](teardown.md) |
 | You tried the product and want nothing of it left | [Remove everything](remove-everything.md) |
 | A release turns on a feature that is off now | [Before a flag is turned on](before-flags.md) |
