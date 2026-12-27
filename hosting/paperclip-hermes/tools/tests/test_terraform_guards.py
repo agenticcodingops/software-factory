@@ -204,7 +204,7 @@ class PolicyTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
-    live_tags = ("sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until")
+    live_tags = ("sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until", "sf-public-ip")
 
     def findings_for(self, typ, *, override=False, **change):
         resource = {"type": typ, "address": "fixture", "change": change}

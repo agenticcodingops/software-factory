@@ -1147,12 +1147,12 @@ def _nmap(argv):
     return subprocess.run(argv, capture_output=True, text=True, timeout=3600)
 
 
-def port_scan(ip):
+def port_scan(ip, *options):
     """Two connect scans; any open port fails, any shortfall is incomplete (6.5 step 8, selftest test 9)."""
     found_open = []
     for args, expected in SCANS:
         try:
-            result = _nmap([NMAP, *args, ip])
+            result = _nmap([NMAP, *args, *options, ip])
             if result.returncode:
                 raise ValueError()
             root = ET.fromstring(result.stdout)
@@ -1181,6 +1181,17 @@ def port_scan(ip):
     if found_open:
         raise refused("port-scan-open", "open public ports: " + ",".join(str(port) for port in sorted(set(found_open))))
     return "port scan: no open port"
+
+
+def scan_host(job, vm):
+    """The port scan. The scanned address then goes to a tag, best effort, because ph-ops repeats the scan (ops.port_scan)."""
+    address = public_ip(job.target, vm)
+    job.line(port_scan(address))
+    if vm["tags"].get("sf-public-ip") != address:
+        try:
+            azure.set_public_ip(job.target, address)
+        except Exception:
+            job.line("port scan: the tag sf-public-ip was not written, so ph-ops cannot repeat the scan; the next ph-deploy run tries again")
 
 
 def tag_readback(target, expected):
@@ -1366,7 +1377,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         raise refused("deploy-failed", "the upgraded host is not healthy, so this run approves and hands over nothing; " + (
             "dispatch ph-deploy again, or roll back with ph-deploy at the recovery SHA " + rs if rs else
             "dispatch ph-deploy again, or go back by hand: run on the host: sudo " + runcmd.KIT + "/sfctl rollback"))
-    job.line(port_scan(public_ip(t, vm)))
+    scan_host(job, vm)
     if mode == "reapply":
         if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
                 and rolled_back_to(last, sha)):
@@ -2214,7 +2225,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
     refresh_maintenance(job)  # the bootstrap, and Azure's delay after each command, may have used most of it
     start_services(job, vm)
     check_health(job)
-    job.line(port_scan(public_ip(t, vm)))
+    scan_host(job, vm)
     # In every run: a backup of an earlier run may hold older settings.
     result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
     if result_backup.exit_code:
@@ -2270,7 +2281,7 @@ def finish_install(job, vm, names, source, tag):
         sas_receipt(job, vm, deliver(job, vm, canary=True))  # no backup follows that would prove the new SAS
         job.line("backup credential delivered")
     check_health(job)
-    job.line(port_scan(public_ip(t, vm)))
+    scan_host(job, vm)
     tags = azure.vm_tags(t)
     if tags.get("sf-approved-sha") != sha or any(key in tags for key in azure.RECOVERY_TAGS):
         raise refused("tags-changed", "protocol tags changed before the first install was finished")
@@ -2333,7 +2344,7 @@ def reauthorize(job, opts, vm, names, source, tag):
         complete_journal(job, sha, journal.get("operation_id"))
     else:
         check_health(job)
-    job.line(port_scan(public_ip(t, vm)))
+    scan_host(job, vm)
     tags = azure.vm_tags(t)
     entries = main_callers(t, source)
     if (tags.get("sf-approved-sha") not in (None, sha) or any(key in tags for key in azure.RECOVERY_TAGS)

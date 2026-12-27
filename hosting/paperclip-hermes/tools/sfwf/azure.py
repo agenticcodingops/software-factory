@@ -39,7 +39,7 @@ RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 # Only an approved ph-deploy run may move the date after which ph-ops stops the host; never a schedule or ph-power.
 EXPIRY_JOBS = {("ph-deploy.yml", "deploy", "production")}
 # The tags that the tools write: every host plan passes their live values through (terraform.host_plan).
-PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until", "expires")
+PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until", "expires", "sf-public-ip")
 SIZE_NAME = r"[A-Za-z0-9_-]{1,80}"
 def live_tags(tags):
     """The tags of the tools, each in the spelling that Azure returns: Azure compares tag names without their case.
@@ -354,6 +354,11 @@ def set_expires(target, *, now):
     until = (timeguard.instant(now) + timeguard.EXPIRY).isoformat()
     _write_tags(target, {"expires": until})
     return until
+
+
+def set_public_ip(target, address):
+    """Write the address that ph-ops scans. The ops identity can read the tags of the VM, but no network resource."""
+    return _write_tags(target, {"sf-public-ip": address})
 
 
 def _sign_delegation_sas(target, account, container, blob, permissions, expiry, *, now, identity):

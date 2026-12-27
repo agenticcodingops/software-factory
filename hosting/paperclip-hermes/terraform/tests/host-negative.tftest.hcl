@@ -86,6 +86,13 @@ run "reject_expires_from_ordinary_tags" {
   expect_failures = [terraform_data.invariants]
 }
 
+run "reject_public_ip_from_ordinary_tags" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { tags = { sf-public-ip = "203.0.113.10" } }
+  expect_failures = [terraform_data.invariants]
+}
+
 # Azure compares tag names without their case.
 run "reject_expires_in_another_case_from_ordinary_tags" {
   command = plan

@@ -1050,6 +1050,24 @@ class UpgradeTests(DeployTestCase):
         self.ok(self.run_deploy())
         self.assertEqual([entry[1] for entry in self.log if entry[0] == "nmap"], [SCAN_TOP, SCAN_LISTED])
 
+    def test_the_scanned_address_goes_to_a_tag_that_ph_ops_reads(self):
+        def refuse():
+            if "sf-public-ip" in self.pending_tags:
+                raise context.WorkflowError("azure-error")
+        for name, old, hooks, written in (("no tag yet", None, {}, True), ("another address", "203.0.113.99", {}, True),
+                                          ("the same address", w.IP, {}, False), ("the write fails", None, {"tags": refuse}, False)):
+            with self.subTest(name):
+                self.fresh()
+                self.tags.pop("sf-public-ip")
+                self.tags.update({"sf-public-ip": old} if old else {})
+                self.hooks.update(hooks)
+                self.ok(self.run_deploy())
+                writes = [i for i, e in enumerate(self.log) if e[0] == "tags" and "sf-public-ip" in e[1]]
+                self.assertEqual([self.log[i][1] for i in writes], [{"sf-public-ip": w.IP}] if written else [])
+                self.assertEqual(self.tags.get("sf-public-ip"), None if hooks else w.IP)
+                if written:
+                    self.assertLess(self.at("nmap", SCAN_LISTED), writes[0])
+
     def test_unresolved_handoff_ignores_issue_state(self):
         stale = {"sf-recovery-sha": w.OTHER, "sf-recovery-until": self.until(-1)}
         with self.subTest("upgrade to another SHA refused"):
@@ -1437,7 +1455,7 @@ class FirstInstallTests(DeployTestCase):
         self.ok(self.run_deploy())
         second = self.log[start:]
         # Only maintenance writes and the final approved-SHA write (the install now completes): the pin is kept.
-        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"}, {"expires"})])
+        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"}, {"expires"}, {"sf-public-ip"})])
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
