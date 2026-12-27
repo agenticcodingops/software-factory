@@ -14,7 +14,7 @@ One person can run it alone. That person then gives up the second pair of eyes o
 
 ## What this repository does
 
-It holds tooling and instructions to run Paperclip and Hermes with strict quality and security controls ([README](../../README.md)). This deployment is its only component today. It contains:
+It puts Paperclip and Hermes on one Ubuntu server, and adds the server setup, private access, approvals, encrypted backups and the tests ([README](../../README.md)). This deployment is its only component today. It contains:
 
 - a Docker Compose kit for one Ubuntu host;
 - Terraform modules and three stacks, which use Azure Verified Modules;

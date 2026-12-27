@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 854" width="760" height="854" role="img" aria-labelledby="title desc" font-family="&quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="22" fill="#E6E6E6">
+  <title id="title">Paperclip and Hermes on one server that you control</title>
+  <desc id="desc">A person approves each deployment of the server in GitHub. GitHub Actions then deploys to one Ubuntu server in your Azure subscription. The server runs Paperclip with its PostgreSQL database, and Hermes with a sandbox for its commands. You open Paperclip and Hermes through Tailscale, a private network. The server sends prompts to your AI provider, code changes to one GitHub repository and encrypted backups to your Azure storage. Other traffic to the internet is not blocked. This is a pilot: it has never run on a real Azure server.</desc>
+  <rect width="760" height="854" fill="#1F1F1F"/>
+
+  <rect x="28.5" y="22.5" width="703" height="96" rx="6" fill="#262626" stroke="#E0A84B"/>
+  <text x="54" y="61" font-size="26" font-weight="600" fill="#E0A84B">A person approves</text>
+  <text x="54" y="96" fill="#B4B4B4">GitHub holds each server deployment until then</text>
+
+  <path d="M380 120v38m-8-9 8 9 8-9" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <text x="404" y="149" fill="#B4B4B4">GitHub Actions deploys</text>
+
+  <rect x="28.5" y="170.5" width="703" height="352" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="54" y="212" font-size="26" font-weight="600" fill="#2BC2A9">One Ubuntu server</text>
+  <text x="54" y="245" fill="#B4B4B4">In your Azure subscription</text>
+
+  <g fill="#1F1F1F" stroke="#3C3C3C">
+    <rect x="54.5" y="266.5" width="317" height="84" rx="6"/>
+    <rect x="388.5" y="266.5" width="317" height="84" rx="6"/>
+    <rect x="54.5" y="366.5" width="317" height="84" rx="6"/>
+    <rect x="388.5" y="366.5" width="317" height="84" rx="6"/>
+  </g>
+  <g font-size="24" font-weight="600">
+    <text x="72" y="301">Paperclip</text>
+    <text x="406" y="301">Hermes</text>
+    <text x="72" y="401">PostgreSQL</text>
+    <text x="406" y="401">Sandbox</text>
+  </g>
+  <g fill="#B4B4B4">
+    <text x="72" y="333">Manages coding agents</text>
+    <text x="406" y="333">A separate AI agent</text>
+    <text x="72" y="433">Paperclip's database</text>
+    <text x="406" y="433">Runs Hermes commands</text>
+  </g>
+  <path d="M213 351v15M547 351v15" stroke="#2BC2A9" stroke-width="3"/>
+  <text x="54" y="493">You open Paperclip and Hermes through Tailscale</text>
+
+  <path d="M380 524v38m-8-9 8 9 8-9" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+
+  <rect x="28.5" y="574.5" width="703" height="222" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="54" y="616" font-size="26" font-weight="600" fill="#2BC2A9">What leaves the server</text>
+  <g>
+    <text x="54" y="658">Prompts</text>
+    <text x="54" y="694">Code changes</text>
+    <text x="54" y="730">Encrypted backups</text>
+    <text x="54" y="766">Other traffic</text>
+  </g>
+  <g fill="#B4B4B4">
+    <text x="290" y="658">to your AI provider</text>
+    <text x="290" y="694">to one GitHub repository</text>
+    <text x="290" y="730">to your Azure storage</text>
+    <text x="290" y="766">to the internet, not blocked</text>
+  </g>
+
+  <text x="28" y="830" fill="#B4B4B4">Pilot: never run on a real Azure server</text>
+</svg>
