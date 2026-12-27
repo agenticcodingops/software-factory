@@ -787,6 +787,8 @@ class UpgradeTests(DeployTestCase):
             "upgrade fails": (lambda: setattr(self, "upgrade_exit", 1), "deploy-failed", "deploy-failed"),
             "health fails": (hook("upgrade", lambda: self.health.update(healthy=False)), "deploy-failed", "deploy-failed"),
             "port open": (lambda: self.open_ports.append(8080), "port-scan-open", "port-scan-open"),
+            "port open, and the second scan fails": (lambda: (self.open_ports.append(8080), self.hooks.update(nmap=lambda: setattr(
+                self, "scan_mode", "exit" if self.log[-1][0] == "nmap" else None))), "port-scan-open", "port-scan-open"),
             "zero hosts": (lambda: setattr(self, "scan_mode", "zero-hosts"), "port-scan-incomplete", "deploy-failed"),
             "short port count": (lambda: setattr(self, "scan_mode", "short-count"), "port-scan-incomplete", "deploy-failed"),
             "nmap exit non-zero": (lambda: setattr(self, "scan_mode", "exit"), "port-scan-incomplete", "deploy-failed"),

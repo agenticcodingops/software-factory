@@ -1148,7 +1148,7 @@ def _nmap(argv):
 
 
 def port_scan(ip, *options):
-    """Two connect scans; any open port fails, any shortfall is incomplete (6.5 step 8, selftest test 9)."""
+    """Two connect scans; any open port fails, any other shortfall is incomplete (6.5 step 8, selftest test 9)."""
     found_open = []
     for args, expected in SCANS:
         try:
@@ -1177,7 +1177,8 @@ def port_scan(ip, *options):
                 if port_state.get("state") == "open":
                     found_open.append(int(entry.get("portid")))
         except (ValueError, TypeError, ET.ParseError, OSError, subprocess.SubprocessError):
-            raise refused("port-scan-incomplete", "re-run; the scan must cover every requested port") from None
+            if not found_open:
+                raise refused("port-scan-incomplete", "re-run; the scan must cover every requested port") from None
     if found_open:
         raise refused("port-scan-open", "open public ports: " + ",".join(str(port) for port in sorted(set(found_open))))
     return "port scan: no open port"
