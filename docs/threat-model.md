@@ -153,7 +153,7 @@ Run command is the Azure function that starts a program on the server as root. I
 | Threat | Control | Test |
 |---|---|---|
 | A workflow starts any command it likes (E) | Only listed commands and arguments go to Azure. This rule is in our code: Azure itself would allow more | [test_sfwf_runcmd.py][runcmd]: `test_kit_allowlist`, `test_plaintext_and_disallowed_commands_before_az` |
-| A secret stays in a log of Azure or of the server (I) | Only text that is encrypted for this server is sent | [test_sfwf_envelope.py][envelope]: `test_encrypt_only_pinned_age_and_ciphertext_type`. **Open**: self-test 1, which looks for an echo, only answers `unavailable`, [issue 275][i275] |
+| A secret stays in a log of Azure or of the server (I) | Only text that is encrypted for this server is sent | [test_sfwf_envelope.py][envelope]: `test_encrypt_only_pinned_age_and_ciphertext_type`. [test_ph_selftest.py][selftest]: `test_test1_finds_an_echo_in_each_place`. **Live: open**, [self-test 1][selftests] looks for an echo on a real server, [issue 275][i275] |
 | A secret is encrypted for the wrong server (S, I) | The public key is tied to the ID of the server, and checked before each secret | [test_sfwf_envelope.py][envelope]: `test_check_recipient_requires_current_binding`; [test_ph_deploy.py][deploy]: `test_recipient_checked_before_every_envelope`. **Live: open**, `L-pin` in [the later checks][live-later] |
 | The server runs code that is not a release (T, E) | The agent on the server checks the source, the commit and the release tag before it runs the kit | [test_host_agent.py][agent]: `test_fetch_requires_release_tag`, `test_fetch_verifies_before_execution`, `test_git_hardening` |
 | A failed upgrade counts as approved (T) | The tag of the approved release is written last | [test_ph_deploy.py][deploy]: `test_failures_never_advance_approved_sha` |
@@ -319,6 +319,7 @@ there, but in the Paperclip container.
 [security]: ../SECURITY.md
 [selfref]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_selfref.py
 [selftest]: ../hosting/paperclip-hermes/tools/tests/test_ph_selftest.py
+[selftests]: operator/live-checks.md#run-the-self-tests
 [tailnet]: ../hosting/paperclip-hermes/terraform/tests/tailnet.tftest.hcl
 [teardown]: ../hosting/paperclip-hermes/tools/tests/test_ph_teardown.py
 [tf]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_terraform.py
