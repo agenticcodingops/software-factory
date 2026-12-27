@@ -1173,11 +1173,12 @@ v['backends']['host-primary']=dict(v['backends']['trust'],key='host-primary.tfst
 root=Path.cwd()/'hosting/paperclip-hermes/terraform/stacks/host/variables.tf'
 import re
 v={k: 'fixture' for k,b in re.findall(r'^variable "([^"]+)" \{\n(.*?)^}',root.read_text(),re.M|re.S) if not re.search(r'^\s*default\s*=',b,re.M)}
-v.update(budget_start='obsolete input', always_on='true', allowed_vm_sizes=['Standard_B2as_v2','Standard_B4as_v2'], vm_size='Standard_B2as_v2', rg_managed_by='host',resource_group_name='rg-example',subscription_resource_id='/subscriptions/'+os.environ['TARGET_SUB'],protocol_tags={k:'original' for k in ('sf-approved-sha','sf-recovery-sha','sf-recovery-until','sf-delivery-recipient','sf-maintenance-until')},bootstrap_custom_data=base64.b64encode(b'original bootstrap').decode())
+v.update(budget_start='obsolete input', always_on='true', budget_webhook=False, allowed_vm_sizes=['Standard_B2as_v2','Standard_B4as_v2'], vm_size='Standard_B2as_v2', rg_managed_by='host',resource_group_name='rg-example',subscription_resource_id='/subscriptions/'+os.environ['TARGET_SUB'],protocol_tags={k:'original' for k in ('sf-approved-sha','sf-recovery-sha','sf-recovery-until','sf-delivery-recipient','sf-maintenance-until')},bootstrap_custom_data=base64.b64encode(b'original bootstrap').decode())
 (home/'config/host-primary.tfvars.json').write_text(json.dumps(v))
 PY
   run trust --scope subscription --apply
   [ "$status" -eq 0 ]
+  [[ "$output" == *'NOTICE primary: budget_webhook is false: no Azure budget stops the server'* ]]
   python3 - <<'PY'
 import json,os
 from pathlib import Path
@@ -1192,6 +1193,9 @@ assert 'budget_start' not in v
 # Terraform would read the string "true" as true. It gets the decision of the workflows; the file keeps the operator's text.
 applied=json.loads(next(l for l in lines[rg:] if l.startswith('TF_VARS ')).split(' ',1)[1])
 assert applied['always_on'] is False and v['always_on']=='true'
+# The webhook selects a module source: init of the host stack gets it too, and no other init does.
+assert applied['budget_webhook'] is False
+assert ['host init' in l for l in lines if '-var=budget_webhook=false' in l]==[True], [l for l in lines if ' init ' in l]
 # The workflows read allowed_vm_sizes. Terraform has no such variable, so it does not get it, and the file keeps it.
 assert 'allowed_vm_sizes' not in applied and v['allowed_vm_sizes']==['Standard_B2as_v2','Standard_B4as_v2']
 assert len(v['protocol_tags'])==5 and v['protocol_tags']['sf-maintenance-until']=='original'
@@ -5561,6 +5565,19 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
   [[ "$output" == *'OK: Budget: Standard_B4as_v2 costs GBP 93.31'*'needs override_cost true in its host file'* ]]
   PRICE=0.0648 SKUS=Standard_B2as_v2 checked 13 0 0 --hours 24 --monthly-credit 100 --headroom 20 --pilot-monthly-cap 90 --vm-size Standard_B2as_v2
   PRICE=0.1296 checked 12 1 0 --hours 24 --monthly-credit 160 --headroom 20 --pilot-monthly-cap 90
+}
+
+@test 'check without the budget webhook says which protection is missing, and refuses 24 hours a day' {
+  checked 13 0 0
+  [[ "$output" != *budget_webhook* ]]
+  checked 13 0 0 --no-budget-webhook
+  [[ "$output" == *'NOTICE budget_webhook is false: no Azure budget stops the server, the budgets only send mails. A stop because of cost then depends on GitHub Actions alone'* ]]
+  run check_setup --hours 24 --no-budget-webhook
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: --no-budget-webhook: a server that runs 24 hours a day needs the budget webhook'* ]]
+  run trust --no-budget-webhook
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'--no-budget-webhook applies to check mode only'* ]]
 }
 
 @test 'check never reports a point that it could not read as OK' {

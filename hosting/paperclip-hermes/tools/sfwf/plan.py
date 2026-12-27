@@ -701,6 +701,10 @@ def main():
             values = inputs[f"config/host-{target}.tfvars.json"]
             if isinstance(values, dict) and type(values.get("always_on", False)) is not bool:
                 lines.append(target + ": always_on has no effect: write true without quotes; the daily stop stays")
+            if isinstance(values, dict) and type(values.get("budget_webhook", True)) is not bool:
+                lines.append(target + ": budget_webhook has no effect: write false without quotes; the webhook stays")
+            elif isinstance(values, dict) and values.get("budget_webhook") is False:
+                lines.append(target + ": " + config.WEBHOOK_OFF)
     except Exception as exc:
         failure("head configuration refused", exc)
         summary("ph-plan.yml", lines)
