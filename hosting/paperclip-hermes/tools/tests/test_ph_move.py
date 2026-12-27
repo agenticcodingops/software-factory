@@ -372,6 +372,8 @@ class MoveTestCase(World, unittest.TestCase):
         self.power = "deallocated"
         self.tags["sf-approved-sha"] = S
         self.commit(move.fence_path("demo"), mw.fence_manifest("demo", "sample", vm_id=w.vm_id(), tailnet_node_id="n1"))
+        # Issue 139: an earlier release-source run printed the record, so this run may delete the device.
+        self.commit(move.release_path("demo"), mw.release_manifest("demo", "sample"))
         self.main_entries["sample"] = {caller: S for caller in mw.callers.CALLERS}
         self.holders = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")]
 
@@ -2284,6 +2286,14 @@ class ReleaseCutoverTests(MoveTestCase):
         self.refused(self.run_phase("cutover"), "old-device-present")
         self.assertFalse([e for e in self.log if e[0] in ("command", "tags", "start")])
         self.assertEqual(self.deleted, [])
+        with self.subTest("the source's device has another name"):
+            self.setup_world()
+            self.ready_cutover()
+            self.holders = [("n2", mw.HOSTNAME, "demo"), ("n1", mw.HOSTNAME + "-next", "primary")]
+            error = self.run_phase("cutover")
+            self.refused(error, "old-device-present")
+            self.assertIn("phase=release-source from_target=primary to_target=demo", error.guidance)
+            self.assertFalse([e for e in self.log if e[0] in ("command", "tags", "start")])
         with self.subTest("base seam"):
             self.setup_world()
             self.ready_cutover()
@@ -2442,21 +2452,20 @@ class ReleaseEvidenceTests(MoveTestCase):
 
     def test_release_source_prints_release_manifest(self):
         fence = mw.fence_manifest("demo", "sample", vm_id=w.vm_id(), tailnet_node_id="n1")
-        for outcome, holders in (("deleted", None), ("absent", [("n2", mw.HOSTNAME + "-next", "sample")])):
-            with self.subTest(outcome=outcome):
+        for following, holders in (("release-source", None), ("cutover", [("n2", mw.HOSTNAME + "-next", "sample")])):
+            with self.subTest(following=following):
                 self.setup_world()
                 self.holders, self.deleted = None, []
                 self.ready_release()
+                self.files.pop(move.release_path("demo"))
                 if holders is not None:
                     self.holders = holders
-                device_step = []
-                real = self.device_list
+                log_reads = []
 
-                def listing(hostname):
+                def read():
                     self.now += timedelta(minutes=1)
-                    device_step.append(self.now)
-                    return real(hostname)
-                self.patch(mock.patch.object(move, "device_holders", listing))
+                    log_reads.append(self.now)
+                self.hooks["activity-list"] = read
                 self.assertIsNone(self.run_phase("release_source"), self.stdout)
                 manifest = self.release()
                 self.assertTrue(move.release_manifest_valid(manifest, "demo", "sample"))
@@ -2465,13 +2474,57 @@ class ReleaseEvidenceTests(MoveTestCase):
                                   manifest["source_approved_sha"]),
                                  (fence["run_id"], fence["attempt"], fence["backup"]["backup_id"], fence["fenced_at"],
                                   fence["source_approved_sha"]))
-                self.assertEqual((manifest["device"], manifest["run_id"], manifest["attempt"], manifest["workflow_sha"]),
-                                 (outcome, w.RUN, w.ATTEMPT, S))
-                self.assertGreaterEqual(datetime_of(manifest["released_at"]), device_step[-1])
+                self.assertEqual((manifest["run_id"], manifest["attempt"], manifest["workflow_sha"]), (w.RUN, w.ATTEMPT, S))
+                # Never later than the last check: a start after it is not covered.
+                self.assertLess(datetime_of(manifest["checked_at"]), log_reads[-1])
+                self.assertEqual(self.deleted, [])
                 self.assertIn("NEXT commit config/receipts/move-release-demo.json with exactly this content through review",
                               self.stdout)
-                self.assertIn("next: dispatch ph-move phase=cutover from_target=demo to_target=sample", self.stdout)
+                self.assertIn("next: dispatch ph-move phase=" + following + " from_target=demo to_target=sample", self.stdout)
                 self.assertEqual(self.github_writes, [])
+
+    def test_the_device_is_deleted_only_after_the_record_is_committed(self):
+        """Issue 139: a run that dies after the deletion loses nothing that cutover needs."""
+        self.ready_release()
+        self.files.pop(move.release_path("demo"))
+        self.assertIsNone(self.run_phase("release_source"), self.stdout)
+        self.assertEqual(self.deleted, [])
+        record = self.release()
+        self.commit(move.release_path("demo"), record)
+
+        def dies(node):
+            self.deleted.append(node)
+            self.holders = [("n2", mw.HOSTNAME + "-next", "sample")]
+            raise RuntimeError("the runner is gone")
+        self.patch(mock.patch.object(move, "delete_device", dies))
+        self.assertIsNotNone(self.run_phase("release_source"))
+        self.assertEqual(self.deleted, ["n1"])
+        fence = self.files[move.fence_path("demo")]
+        self.assertEqual(move._release_evidence("demo", "sample", fence), record)
+        with self.subTest("a retry finds no device and prints no second record"):
+            self.stdout = ""
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            self.assertNotIn("RELEASE MANIFEST", self.stdout)
+            self.assertIn("tailnet device: already absent", self.stdout)
+            self.assertIn("next: dispatch ph-move phase=cutover", self.stdout)
+        for name, change in (("another fence", dict(fence_run_id="6")), ("the run of the fence", dict(run_id="7")),
+                             ("not valid", dict(extra=True))):
+            with self.subTest("a record that does not count: " + name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.patch(mock.patch.object(move, "delete_device", self.delete))
+                self.ready_release()
+                self.commit(move.release_path("demo"), mw.release_manifest("demo", "sample", **change))
+                self.assertIsNone(self.run_phase("release_source"), self.stdout)
+                self.assertEqual(self.deleted, [])
+                self.assertEqual(self.release()["fence_run_id"], "7")
+        with self.subTest("a record that cannot be read"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_release()
+            self.unreadable.add(move.release_path("demo"))
+            self.refused(self.run_phase("release_source"), "move-manifest-unreadable")
+            self.assertEqual(self.deleted, [])
 
     def test_release_source_no_manifest_while_operator_pending(self):
         self.ready_release()
@@ -2508,7 +2561,7 @@ class ReleaseEvidenceTests(MoveTestCase):
 
     def test_cutover_refuses_invalid_release_manifest(self):
         for name, change in (("extra key", dict(extra=True)), ("another destination", dict(to_target="sample")),
-                             ("device unknown", dict(device="pending")), ("malformed backup ID", dict(backup_id="x" * 32)),
+                             ("no time of the check", dict(checked_at=None)), ("malformed backup ID", dict(backup_id="x" * 32)),
                              ("source SHA null", dict(source_approved_sha=None)), ("malformed stamp", dict(run_id="0"))):
             with self.subTest(name):
                 self.setup_world()
@@ -2570,10 +2623,10 @@ class ReleaseEvidenceTests(MoveTestCase):
         fenced = datetime_of(mw.FENCED_AT)
         for minutes, valid in ((29, False), (30, True), (60, True)):
             with self.subTest(minutes=minutes):
-                value = mw.release_manifest(released_at=(fenced + timedelta(minutes=minutes)).isoformat())
+                value = mw.release_manifest(checked_at=(fenced + timedelta(minutes=minutes)).isoformat())
                 self.assertIs(move.release_manifest_valid(value, "primary", "demo"), valid)
         self.ready_cutover()
-        self.commit(move.release_path("primary"), mw.release_manifest(released_at=(fenced + timedelta(minutes=10)).isoformat()))
+        self.commit(move.release_path("primary"), mw.release_manifest(checked_at=(fenced + timedelta(minutes=10)).isoformat()))
         self.refused(self.run_phase("cutover"), "move-manifest-invalid")
         self.assert_no_host_change()
 

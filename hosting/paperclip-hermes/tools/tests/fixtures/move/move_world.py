@@ -89,7 +89,7 @@ def fence_receipt(f="primary", t="demo", **changes):
 def release_manifest(f="primary", t="demo", **changes):
     """PR15 (issue 97): release-source's RELEASE manifest for fence_manifest(f, t)'s fence (run 7, attempt 1)."""
     value = dict(from_target=f, to_target=t, fence_run_id="7", fence_attempt="1", backup_id=rw.BACKUP_ID, fenced_at=FENCED_AT,
-                 source_approved_sha=S, device="deleted", released_at="2026-11-30T11:30:00+00:00", run_id="8", attempt="1",
+                 source_approved_sha=S, checked_at="2026-11-30T11:30:00+00:00", run_id="8", attempt="1",
                  workflow_sha=S)
     value.update(changes)
     return value

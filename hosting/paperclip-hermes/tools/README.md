@@ -983,13 +983,15 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
 - Release (issue 97). Release-source prints the RELEASE manifest
   `config/receipts/move-release-<from>.json` (`move.RELEASE_KEYS`,
   `release_manifest_valid`: the fence's run, attempt, backup ID, `fenced_at` and
-  source SHA, the device outcome `deleted` or `absent`, and a `released_at` at
-  least `ACTIVITY_LAG` after `fenced_at`), only after a normal fence and a device
-  step. Cutover reads it before any host change and again just before the first
+  source SHA, and a `checked_at` at least `ACTIVITY_LAG` after `fenced_at`), only
+  after a normal fence. That run deletes nothing. The next run finds the manifest
+  on main (`_names_fence`), makes the checks again and deletes the device, so a
+  run that dies after the deletion loses no proof (issue 139). Cutover reads it before any host change and again just before the first
   one; it refuses `move-manifest-missing` or `move-manifest-invalid` like any
   manifest and `move-release-invalid` when it does not name the committed fence
   or comes from the fence's own run. Cutover logs a destination that already
-  holds the hostname and refuses `old-device-present` when two devices name it.
+  holds the hostname and refuses `old-device-present` when two devices name it or
+  when the source still owns a device.
 - Fence receipts (issue 98). `_trusted_fence_receipts` lists
   `receipts/<from>/move-fence-<run>-<attempt>.json`, reads each one's oldest blob
   version (`az storage blob list --include v`, then `download --version-id`),
