@@ -75,6 +75,24 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         config.SELECTIONS.clear()
         self.addCleanup(config.SELECTIONS.clear)
 
+    def test_an_archive_that_a_vault_switch_renamed_is_checked_under_its_new_name(self):
+        # Issue 93: the receipts keep the old name, and the destination vault has only the new one.
+        self.fencing()
+        self.values["vault_move"]["state"] = "switched"
+        old = self.backup(backup_id="b" * 32, completed_at=(self.now - timedelta(days=46)).isoformat(),
+                          blob="backups/paperclip-hermes-20261015T120000Z-" + "b" * 32 + ".tar.age")
+        self.records.append((old["backup_id"] + ".json", old))
+        entries = {record["blob"]: "backups/migrated/" + digit * 64 + ".age" for digit, (_, record) in zip("34", self.records)}
+        loads = config.load
+        self.patch(mock.patch.object(config, "load", side_effect=lambda path: (
+            {"entries": entries} if path == "config/migration/map.json" else loads(path))))
+        stored = [{"name": name, "properties": {"creationTime": self.now.isoformat()}} for name in entries.values()]
+        self.patch(mock.patch.object(azure, "blob_list", return_value=stored))
+        self.assertIsNotNone(self.verify(), self.status_text())
+        self.assertFalse(self.alert_kinds())
+        self.assertEqual({call.args[3] for call in self.props.call_args_list}, set(entries.values()))
+        self.assertEqual({args[args.index("--name") + 1] for args, _ in self.downloads}, set(entries.values()))
+
     def probe(self, code, value=True, *, cli=False):
         """Run verify with the probe flag; record every call that leaves the process boundary."""
         self.event.write_text(json.dumps({"inputs": {"delegation_probe": value}}))

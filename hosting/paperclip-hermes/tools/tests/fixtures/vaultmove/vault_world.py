@@ -7,12 +7,14 @@ every SAS, write and listing in the call log. Identifiers are placeholders built
 process.
 """
 
+import base64
 import copy
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
+import urllib.error
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -34,6 +36,7 @@ MIGRATED = "backups/migrated/" + "3" * 64 + ".age"
 RECEIPT = "receipts/" + TARGET + "/backup-50-1-" + "2" * 32 + ".json"
 # The migrated archive's bytes are the restore world's ciphertext; the receipt records their sha256 (6.8 step 2).
 CIPHERTEXT_SHA256 = hashlib.sha256(rw.CIPHERTEXT).hexdigest()
+KIT_CONTROL = "/contents/hosting/paperclip-hermes/kit/kit-control.py?ref="
 
 
 def guid(n):
@@ -126,8 +129,21 @@ class VaultWorld(rw.RestoreWorld):
         # The source Terraform states as the verified copy recorded them (move_receipt: lineage fixture, serial 1).
         self.tfstates = {b["storage_account_name"] + "/" + b["key"]: {"lineage": "fixture", "serial": 1, "resources": []}
                          for b in SOURCE_BACKENDS.values()}
+        # The kit at each commit that the switch asks GitHub for: this one, unless a test names another text or None (404).
+        self.kits = {w.OLD: (HERE.parents[3] / "kit" / "kit-control.py").read_text()}
         config.SELECTIONS.clear()
         self.addCleanup(config.SELECTIONS.clear)
+
+    def github(self, path, *args, **kwargs):
+        if KIT_CONTROL not in path:
+            return super().github(path, *args, **kwargs)
+        self.log.append(("github", path))
+        if "kit-control" in self.failing:
+            raise urllib.error.HTTPError(path, 500, "fixture", {}, None)
+        text = self.kits.get(path.split(KIT_CONTROL, 1)[1])
+        if text is None:
+            raise urllib.error.HTTPError(path, 404, "fixture", {}, None)
+        return {"content": base64.encodebytes(text.encode()).decode()}
 
     def use_phase(self, phase):
         self.job_id = phase
