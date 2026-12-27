@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.12.0](https://github.com/agenticcodingops/software-factory/compare/v0.11.0...v0.12.0) (2026-12-27)
+
+
+### Features
+
+* **bootstrap:** add a read-only check before the setup ([#260](https://github.com/agenticcodingops/software-factory/issues/260)) ([e55b145](https://github.com/agenticcodingops/software-factory/commit/e55b1451570f50c5acc5dc8d5450cd808c5b2861))
+* **bootstrap:** name an open carve-out pull request that must not be merged ([#294](https://github.com/agenticcodingops/software-factory/issues/294)) ([078352a](https://github.com/agenticcodingops/software-factory/commit/078352a93518222771ab1d71cdd5c5633fe51c47))
+* **bootstrap:** write the settings that the bootstrap already knows ([#268](https://github.com/agenticcodingops/software-factory/issues/268)) ([998f204](https://github.com/agenticcodingops/software-factory/commit/998f20453058a88dc39e1dea496849432467c173))
+* **ci:** add a diff-only mutation gate with a mutmut adapter ([#245](https://github.com/agenticcodingops/software-factory/issues/245)) ([ec42911](https://github.com/agenticcodingops/software-factory/commit/ec429116837a101c7e0cd2f961be1ad987d30ff9)), closes [#72](https://github.com/agenticcodingops/software-factory/issues/72)
+* **ci:** add a red-green job for new tests ([#247](https://github.com/agenticcodingops/software-factory/issues/247)) ([d23eaa3](https://github.com/agenticcodingops/software-factory/commit/d23eaa34c3abec93a991a0295e358587e69dbaf7)), closes [#73](https://github.com/agenticcodingops/software-factory/issues/73)
+* **ci:** add a test-count guard that any repository can use ([#258](https://github.com/agenticcodingops/software-factory/issues/258)) ([8820a34](https://github.com/agenticcodingops/software-factory/commit/8820a34c5b387c0e80e5ba85ec32b25d216c7b35))
+* **ci:** let callers of sf-red-green fail what it did not judge, which is now green by default ([#297](https://github.com/agenticcodingops/software-factory/issues/297)) ([8d7396c](https://github.com/agenticcodingops/software-factory/commit/8d7396cd35062dd3b7d947fe078770e82df33cae)), closes [#263](https://github.com/agenticcodingops/software-factory/issues/263)
+* **kit:** check a backup before a restore, and close an interrupted backup without its containers ([#267](https://github.com/agenticcodingops/software-factory/issues/267)) ([ccb5473](https://github.com/agenticcodingops/software-factory/commit/ccb5473a37387a102f77d8e5960268f28ab6bc25))
+* **kit:** skip the nightly reboot while a host operation runs ([#251](https://github.com/agenticcodingops/software-factory/issues/251)) ([4c33f6c](https://github.com/agenticcodingops/software-factory/commit/4c33f6c735d9120b09e9d98c675985a74db0be03))
+* **kit:** update Docker and Tailscale before work starts, and show when a restart waits ([#261](https://github.com/agenticcodingops/software-factory/issues/261)) ([a3670c4](https://github.com/agenticcodingops/software-factory/commit/a3670c4bffbcd769e0f3a5f494a6f262cde16d1b))
+* **ops:** keep a fenced server off, also in old runs, and report it when it runs ([#273](https://github.com/agenticcodingops/software-factory/issues/273)) ([3acfc0f](https://github.com/agenticcodingops/software-factory/commit/3acfc0f812514001cec174c603b03480c7a624f1))
+* **terraform:** let a server run without the budget webhook ([#265](https://github.com/agenticcodingops/software-factory/issues/265)) ([82eef2c](https://github.com/agenticcodingops/software-factory/commit/82eef2cd57abab6712fc97db653b7f4e8348a41e))
+
+
+### Bug Fixes
+
+* **ci:** close three gaps in the diff mutation gate ([#255](https://github.com/agenticcodingops/software-factory/issues/255)) ([#286](https://github.com/agenticcodingops/software-factory/issues/286)) ([bd9f39a](https://github.com/agenticcodingops/software-factory/commit/bd9f39a04b787ef5768002f4a4444a70663c6a9f))
+* **deploy:** close the first gaps of the vault move, and say when it cannot work ([#287](https://github.com/agenticcodingops/software-factory/issues/287)) ([a07958a](https://github.com/agenticcodingops/software-factory/commit/a07958a8c3874cdb77e90ae984cc6a99502082dd))
+* **deploy:** name the setting that is really wrong, and say what override_cost skipped ([#250](https://github.com/agenticcodingops/software-factory/issues/250)) ([cddd4da](https://github.com/agenticcodingops/software-factory/commit/cddd4daae8b1d8488020f1471c2921c140b1a977))
+* **deploy:** read the ops callers on main during an upgrade and a rollback ([#271](https://github.com/agenticcodingops/software-factory/issues/271)) ([dcae4b8](https://github.com/agenticcodingops/software-factory/commit/dcae4b832534d1b6d8e51ed99da516e00b1a0ea7))
+* **guard:** accept a known list or object in after_unknown ([#303](https://github.com/agenticcodingops/software-factory/issues/303)) ([4cdfe2a](https://github.com/agenticcodingops/software-factory/commit/4cdfe2aca1873efdbc2bac05b19e2b821716371c))
+* **kit:** check that the applications are stopped before a stop backup counts ([#269](https://github.com/agenticcodingops/software-factory/issues/269)) ([591852c](https://github.com/agenticcodingops/software-factory/commit/591852cf0819ef49d2e5e7390944323eaf8b53d9))
+* **kit:** replace the default Hermes model that OpenAI shut down ([#305](https://github.com/agenticcodingops/software-factory/issues/305)) ([eabc440](https://github.com/agenticcodingops/software-factory/commit/eabc44046f052b9fc65f65d0121d776ef9838754))
+* **move:** tie a fence receipt to its run, and keep the proof before the device is deleted ([#295](https://github.com/agenticcodingops/software-factory/issues/295)) ([ea7d734](https://github.com/agenticcodingops/software-factory/commit/ea7d734ebc7493713587a8ac9dd7a66265c6f9a3))
+* **ops:** close alert issues when their problem is over ([#266](https://github.com/agenticcodingops/software-factory/issues/266)) ([3b843f6](https://github.com/agenticcodingops/software-factory/commit/3b843f665bc1f998c4fe84da1f4f7c8c1b051712))
+* **ops:** close alerts that stayed open, and stop three false ones ([#301](https://github.com/agenticcodingops/software-factory/issues/301)) ([8b66b4f](https://github.com/agenticcodingops/software-factory/commit/8b66b4f70e8cd75fb2354f3eff126ca9cf1efad5))
+* **plan:** name the file and the setting that is wrong in ph-plan and the ph-move drill ([#256](https://github.com/agenticcodingops/software-factory/issues/256)) ([2c20209](https://github.com/agenticcodingops/software-factory/commit/2c20209331784f7872392b8253309c3584e47a3a))
+* **selftest:** keep all results, and look for a protected parameter in test 1 ([#292](https://github.com/agenticcodingops/software-factory/issues/292)) ([8c7aa18](https://github.com/agenticcodingops/software-factory/commit/8c7aa18cddf278ee68c7ff3bf68aed900cb79063))
+* **selftest:** make the self-tests prove what they say, with a guide ([#288](https://github.com/agenticcodingops/software-factory/issues/288)) ([2076075](https://github.com/agenticcodingops/software-factory/commit/2076075f61a9ec7f459e9e10e4a14df0d632ac71))
+* **teardown:** finish a park that stopped after the VM was deleted ([dcae4b8](https://github.com/agenticcodingops/software-factory/commit/dcae4b832534d1b6d8e51ed99da516e00b1a0ea7))
+
 ## [0.11.0](https://github.com/agenticcodingops/software-factory/compare/v0.10.1...v0.11.0) (2026-12-26)
 
 
