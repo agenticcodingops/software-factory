@@ -630,7 +630,8 @@ def destination_sha256(target, account, blob, version):
 
 def check_inventory(target, blob, block, receipt, mapping):
     """6.8 step 2 with the restore identity: the blob is a map destination of this target, present at the receipt's
-    version with the receipt's sha256, and every map destination of this target is in the destination listing."""
+    version with the receipt's sha256, and every map destination of this target is in the destination listing.
+    Returns that version."""
     account = block["destination"]["account"]
     try:
         entries = mapping["entries"]
@@ -651,6 +652,7 @@ def check_inventory(target, blob, block, receipt, mapping):
         own = [value for name, value in entries.items() if name.startswith("receipts/" + target + "/")] + [blob]
         if any(value not in names for value in own):
             raise ValueError("inventory")
+        return version
     except context.WorkflowError as exc:
         if exc.outcome == "invalid-request":
             raise
@@ -667,9 +669,9 @@ def _verify(job):
         raise deploy.refused("invalid-input", "blob")
     block = block_in("switched")
     receipt, mapping = load_move()
-    check_inventory(t, blob, block, receipt, mapping)
+    version = check_inventory(t, blob, block, receipt, mapping)
     job.stage = "restore"
-    restore._restore(job, dispatch_phase="verify", blob_pattern=MIGRATED)
+    restore._restore(job, dispatch_phase="verify", blob_pattern=MIGRATED, expected_version=version)
     run, attempt = job.stamp()
     manifest = dict(target=t, blob=blob, destination_account=block["destination"]["account"], verified_at=now().isoformat(),
                     run_id=run, attempt=attempt, workflow_sha=job.sha)

@@ -892,6 +892,19 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(self.kit["last-restore"]["blob"], v.MIGRATED)
         self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
 
+    def test_verify_restores_only_the_version_that_it_checked(self):
+        # Issue 93: the sha256 of the receipt was compared with one version; another version would restore unchecked bytes.
+        real = vaultmove.check_inventory
+
+        def replaced(*args):
+            version = real(*args)
+            self.blob_props["versionId"] = "2026-11-30T11:00:00.1234567Z"
+            return version
+        with mock.patch.object(vaultmove, "check_inventory", side_effect=replaced):
+            self.refused(self.verify(), "blob-metadata-invalid")
+        self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+        self.assertNotIn("VERIFY MANIFEST", self.stdout)
+
     def test_ph_restore_reads_an_older_archive_under_its_migrated_name(self):
         # Issue 93: the operator dispatches the name that the receipts give; only the reads from the vault use the new one.
         def ready():
