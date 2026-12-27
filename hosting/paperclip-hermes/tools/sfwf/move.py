@@ -823,9 +823,10 @@ UNTRUSTED = ("fence receipt {name} is not trusted and is ignored (unreadable, ma
              "run made it); it stays in the vault. Hosts can write receipts (the backups SAS), so investigate it as a "
              "possible host compromise.")
 UNCHECKED = ("fence receipt {name} may be the newest one and cannot be checked (the blob or its GitHub run is unreadable, or its "
-             "content is invalid); nothing was changed. Dispatch the phase again")
-UNCHECKED_FENCE = (". If it refuses again, investigate that receipt. To give up every earlier fence of this source, start it with "
-                   "ph-power and dispatch the fence again")
+             "content is invalid); nothing was changed. Dispatch the phase again. If it refuses again, investigate that receipt: "
+             "hosts can write receipts (the backups SAS), so it can be a sign of a host compromise")
+UNCHECKED_FENCE = (". To give up every earlier fence of this source, check that no device of the new target holds the configured "
+                   "hostname (bootstrap README, Abort after a fence), start the source with ph-power and dispatch the fence again")
 
 
 def _prefix(target):
@@ -931,8 +932,12 @@ def _trusted_fence_receipts(job, f, running=None):
         names = sorted({item["name"][len(prefix):] for item in items if item["name"].startswith(prefix)})
     except Exception:
         raise context.WorkflowError("invalid-state", "install-state-unreadable") from None
+
+    def ignore(short):
+        job.line("fence receipt " + short + ": untrusted, ignored")
+        job.alert("deploy-failed", UNTRUSTED.format(name=prefix + short), key="fence-receipt-untrusted-" + short)
     migrated = receipts.migration_map(f) or {}
-    trusted, unchecked, ignored = [], [], []
+    trusted, unchecked = [], []
     for short in names:
         match = re.fullmatch(FENCE_RECEIPT, short)
         if not match:
@@ -955,7 +960,7 @@ def _trusted_fence_receipts(job, f, running=None):
         if valid and real:
             trusted.append((short, value))
         elif real is False:
-            ignored.append(short)
+            ignore(short)
         else:
             unchecked.append((short, written))
     trusted.sort(key=lambda entry: (timeguard.instant(entry[1]["fenced_at"]), int(entry[1]["run_id"]), int(entry[1]["attempt"])))
@@ -968,10 +973,7 @@ def _trusted_fence_receipts(job, f, running=None):
         if not older and not (running is not None and running()):
             raise deploy.refused("fence-receipts-invalid", UNCHECKED.format(name=prefix + short)
                                  + (UNCHECKED_FENCE if running is not None else ""))
-        ignored.append(short)
-    for short in ignored:
-        job.line("fence receipt " + short + ": untrusted, ignored")
-        job.alert("deploy-failed", UNTRUSTED.format(name=prefix + short), key="fence-receipt-untrusted-" + short)
+        ignore(short)
     return trusted
 
 

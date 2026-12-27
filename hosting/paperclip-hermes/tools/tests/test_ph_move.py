@@ -1328,9 +1328,12 @@ class FenceTests(MoveTestCase):
         self.trusted_receipt("demo", "sample", vm_id=w.vm_id(), run_id="8", stop_operation_id="8-1",
                              backup=dict(mw.fence_receipt()["backup"], completed_at="2026-11-30T10:20:00+00:00"),
                              fenced_at="2026-11-30T10:40:00+00:00")
+        self.forged()
         self.power = "deallocated"
         error = self.run_phase("fence")
         self.refused(error, "fence-receipts-invalid")
+        # The alert of a false receipt comes before the refusal.
+        self.assertIn(("deploy-failed", "demo", "fence-receipt-untrusted-" + self.FORGED), self.alerts)
         self.assertFalse([e for e in self.log if e[0] in ("start", "deallocate", "command", "sas", "write")], self.log)
         self.assertNotIn("FENCE MANIFEST", self.stdout)
         for name, change in (("damaged receipt", lambda: self.records.update({"move-fence-9-1.json": ["damaged"]})),
@@ -1528,6 +1531,8 @@ class FenceTests(MoveTestCase):
                         continue
                     self.refused(error, "fence-receipts-invalid")
                     self.assertIn("receipts/demo/" + short + " may be the newest one and cannot be checked", error.guidance)
+                    self.assertIn("host compromise", error.guidance)
+                    self.assertIn("no device of the new target holds the configured hostname", error.guidance)
                     self.assertIn("ph-power", error.guidance)
                     self.assertFalse([e for e in self.log if e[0] in ("start", "deallocate", "command", "sas", "write")], self.log)
                     self.assertFalse(self.tag_writes())
@@ -1809,6 +1814,7 @@ class RestoreAuthorizeTests(MoveTestCase):
             error = self.run_phase("authorize")
             self.refused(error, "fence-receipts-invalid")
             self.assertIn("cannot be checked", error.guidance)
+            self.assertIn("host compromise", error.guidance)
             self.assertNotIn("ph-power", error.guidance)
             self.assertFalse([e for e in self.log if e[0] in ("vm_show", "start", "command", "tags")], self.log)
         with self.subTest("a hand-edited manifest refuses"):
@@ -2634,6 +2640,12 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
                 self.assert_closed(error, "fence-receipts-invalid" if invalid else "move-manifest-invalid")
                 self.assertFalse([e for e in self.log if e[0] == "vm_show"])
                 self.assertEqual(self.untrusted(), [])
+        with self.subTest("a false receipt keeps its alert when another one refuses"):
+            self.setUp()
+            self.records[receipt].pop("vm_guid")
+            self.records["move-fence-9-1.json"] = {}  # GitHub knows no run 9
+            self.assert_closed(self.decommission(), "fence-receipts-invalid")
+            self.assertEqual(self.untrusted(), ["fence-receipt-untrusted-move-fence-9-1.json"])
         with self.subTest("skipped fence"):
             self.setUp()
             self.commit(move.fence_path("demo"), mw.skipped_manifest("demo", "sample"))
