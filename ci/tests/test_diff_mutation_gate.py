@@ -65,7 +65,7 @@ class Replay:
                             if Path(cwd, path).exists()}
             if name == "version check":
                 return replay.versions
-            if name in ("mutant list", "mutants"):
+            if name in ("mutant list", "mutants", "record of lines"):
                 return json.dumps(replay.recording[name])
             if name == "mutmut run":
                 Path(cwd, "mutants").mkdir()
@@ -280,20 +280,79 @@ class ResultTests(GateTestCase):
 
 
 
+class FreshWorkspaceTests(GateTestCase):
+    def test_every_run_starts_from_the_exported_files(self):
+        """A test adds, changes, deletes, replaces and locks files, and the next run sees nothing of it."""
+        found = []
+
+        class Careless(Replay):
+            class Runner(Replay.Runner):
+                def attempt(self, command, cwd, name, limit=None, stdin="", environment=()):
+                    answer = super().attempt(command, cwd, name, limit, stdin, environment)
+                    root = Path(cwd)
+                    found.append({str(path.relative_to(root)): (path.lstat().st_mode, os.readlink(path) if path.is_symlink() else
+                                                                path.is_file() and path.read_bytes())
+                                  for path in root.rglob("*") if path.name != "price.py"})
+                    (root / "tests/prices.txt").write_text("new")
+                    (root / "tests/new/deep").mkdir(parents=True)
+                    (root / "tests/new/deep/file").write_text("new")
+                    (root / "README.md").write_text("changed")
+                    (root / "data/deleted").unlink()
+                    (root / "data/run.sh").chmod(0o600)
+                    (root / "link").unlink()
+                    (root / "link").write_text("a file now")
+                    (root / "whole/a").unlink()
+                    (root / "whole").rmdir()
+                    (root / "tests/new/deep").chmod(0)
+                    return answer
+
+        base, _ = self.change({}, before={"README.md": "Shop\n", "data/deleted": "a", "data/run.sh": "true\n", "whole/a": "a", "tests/a.txt": "a"})
+        (self.repo / "link").symlink_to("data/deleted")
+        (self.repo / "data/run.sh").chmod(0o755)
+        base = self.commit({})
+        result = self.gate((base, self.commit({"src/shop/price.py": CHANGED})), replay=Careless(RECORDED["strong"]))
+        self.assertEqual((result["verdict"], result["counts"]["killed"], len(found)), ("pass", 6, 13))
+        self.assertEqual(found[0]["README.md"][1], b"Shop\n")
+        self.assertEqual(found[0]["link"][1], "data/deleted")
+        self.assertTrue(found[0]["data/run.sh"][0] & 0o100)
+        for run in found[1:]:
+            self.assertEqual(run, found[0])
+
+    def test_what_the_first_run_of_mutmut_leaves_is_gone_too(self):
+        class Careless(Replay):
+            class Runner(Replay.Runner):
+                def __call__(self, command, cwd, name, stdin=""):
+                    if name == "mutants":
+                        self.replay.left = Path(cwd, "tests/prices.txt").exists()
+                    answer = super().__call__(command, cwd, name, stdin)
+                    if name == "mutmut run":
+                        Path(cwd, "tests").mkdir(exist_ok=True)
+                        Path(cwd, "tests/prices.txt").write_text("new")
+                    return answer
+
+        self.gate(self.change({"src/shop/price.py": CHANGED}), replay=Careless(RECORDED["strong"]))
+        self.assertIs(self.replay.left, False)
+
+
 class GapTests(GateTestCase):
     """Changed code without mutants, and removed code."""
     T3 = BASE["risk-map.json"].replace('"paths": ["src/**"], "tier": "T2"', '"paths": ["src/**"], "tier": "T3"')
     CONSTANT = CHANGED.replace("LIMIT = 100", "LIMIT = 120")
     SHOP = "\n\nclass Shop:\n    def open(self):\n        return 1\n\n    def close(self):\n        return 2\n"
 
-    def judge(self, after, tier="T2", before=None, config="", mutable=(6, 12)):
-        """Change price.py. The recording of the tool knows the mutants of discount() only."""
+    def judge(self, after, tier="T2", before=None, config="", mutable=(6, 12), touched=range(1, 99), skipped=(),
+              ran=range(1, 99), status=0, removed=()):
+        """Change price.py. The recording of the tool knows the mutants of discount() only. The tests ran the lines of ran."""
         self.repo = self.folder / f"repo{len(list(self.folder.glob('repo*')))}"
-        listed = {path: {**answer, "mutable": list(mutable)} for path, answer in RECORDED["strong"]["mutant list"].items()}
+        listed = {path: {**answer, "mutable": list(mutable), "touched": list(touched), "skipped": list(skipped), "removed": list(removed)}
+                  for path, answer in RECORDED["strong"]["mutant list"].items()}
         commits = self.change({"src/shop/price.py": after}, before={
             "src/shop/price.py": before or BASE["src/shop/price.py"], "ci/diff-mutation.toml": BASE["ci/diff-mutation.toml"] + config,
             **({"risk-map.json": self.T3} if tier == "T3" else {})})
-        return self.gate(commits, replay=Replay({**RECORDED["strong"], "mutant list": listed}))
+        record = {"unreadable": "planted"} if ran is None else {"src/shop/price.py": {"ran": list(ran), "traced": list(range(1, 99))}}
+        return self.gate(commits, replay=Replay({
+            **RECORDED["strong"], "mutant list": listed, "record of lines": record,
+            "runs": {**RECORDED["strong"]["runs"], "tests for the record of lines": [status]}}))
 
     def test_code_outside_a_function_fails_at_t3_and_is_listed_at_t2(self):
         result = self.judge(self.CONSTANT)
@@ -318,6 +377,99 @@ class GapTests(GateTestCase):
     def test_a_function_with_nothing_to_mutate_is_only_listed(self):
         result = self.judge(CHANGED + "\n\ndef same(value):\n    return value\n", "T3", mutable=(6, 12, 17))
         self.assertEqual((result["verdict"], result["not_mutated"][0]["code"]), ("pass", "function same, which has nothing to mutate"))
+
+    def test_the_lines_of_a_function_with_nothing_to_mutate_are_judged_too(self):
+        after = CHANGED + "\n\ndef same(value):\n    return value.ok\n"
+        listed = [("function same, which has nothing to mutate", False)]
+        part = {"function": 17, "start": 18, "end": 18, "name": None}
+        for options, rows in (({}, listed), ({"ran": (7, 8, 17)}, [("line 18 of function same, which no test runs", True)]),
+                              ({"skipped": [part]}, [("line 18 of function same, where mutmut skips the code that changed", True)])):
+            for tier in ("T2", "T3"):
+                result = self.judge(after, tier, mutable=(6, 12, 17), touched=(7, 8), **options)
+                self.assertEqual((self.rows(result), result["verdict"]), (rows if tier == "T3" else listed, "fail" if tier == "T3" and rows != listed else "pass"))
+
+    def rows(self, result):
+        return [(row["code"], row["fails"]) for row in result["not_mutated"]]
+
+    def test_a_changed_line_that_no_mutant_touches_and_no_test_runs_fails_at_t3_and_is_listed_at_t2(self):
+        text = "line 7 of function discount"
+        for tier, verdict, code in (("T2", "pass", text), ("T3", "fail", f"{text}, which no test runs")):
+            result = self.judge(CHANGED, tier, touched=(8,), ran=(6, 9))
+            self.assertEqual((result["verdict"], self.rows(result)), (verdict, [(code, tier == "T3")]))
+        self.assertIn(f"src/shop/price.py: changed, and no mutant checks: {text}", result["reason"])
+        key = re.search(r"src/shop/price\.py::discount#[0-9a-f]{8}", result["reason"])[0]
+        for entry, verdict in ((key, "pass"), (key.partition("#")[0], "fail"), (key[:-8] + "00000000", "fail")):
+            listed = f'[accepted_unmutated]\n"{entry}" = "The shop tests try both."\n'
+            self.assertEqual(self.judge(CHANGED, "T3", config=listed, touched=(8,), ran=(6, 9))["verdict"], verdict, entry)
+            # The entry is for line 7. Another line of the same function needs its own.
+            self.assertEqual(self.judge(CHANGED, "T3", config=listed, touched=(7,), ran=(6, 9))["verdict"], "fail")
+
+    def test_a_changed_line_that_a_test_runs_is_only_listed(self):
+        result = self.judge(CHANGED, "T3", touched=(8,), ran=(6, 7))
+        self.assertEqual((result["verdict"], self.rows(result)), ("pass", [("line 7 of function discount, which the tests run", False)]))
+        result = self.judge(CHANGED, "T3", touched=(), ran=(6, 7))
+        self.assertEqual(self.rows(result), [("line 8 of function discount, which no test runs", True),
+                                             ("line 7 of function discount, which the tests run", False)])
+
+    def test_a_record_that_cannot_be_read_counts_as_not_run(self):
+        for options, why in (({"ran": None}, "the record of the lines that the tests run cannot be read (planted)"),
+                             ({"status": 1}, "the tests did not pass while the gate recorded"), ({"status": 5}, "the tests did not pass")):
+            result = self.judge(CHANGED, "T3", touched=(8,), **options)
+            self.assert_fails(result, f"line 7 of function discount, which counts as not run: {why}")
+            self.assertEqual([name for name, _ in self.replay.shown], ["tests for the record of lines"])
+            self.assertEqual(self.judge(CHANGED, "T2", touched=(8,), **options)["verdict"], "pass")
+
+    def test_the_lines_are_recorded_once_without_the_settings_of_the_repository(self):
+        name = "tests for the record of lines"
+        self.judge(CHANGED, "T3", touched=(8,))
+        command, = [command for ran, command in self.replay.commands if ran == name]
+        workspace = Path(command[3].partition("=")[2]).parent / "workspace"
+        self.assertEqual(command[:3], [str(self.folder / "bin/coverage"), "run", f"--rcfile={os.devnull}"])
+        self.assertNotIn(str(workspace), command[3])
+        self.assertEqual((command[4], command[-1]), (str(self.folder / "bin/pytest"), "tests"))
+        for tier, touched in (("T2", (8,)), ("T3", (7, 8))):  # nothing to ask
+            self.judge(CHANGED, tier, touched=touched)
+            self.assertNotIn(name, [ran for ran, _ in self.replay.commands])
+
+    def test_a_line_that_did_not_change_is_not_listed(self):
+        self.assertEqual(self.judge(CHANGED, "T3", touched=(7, 8))["not_mutated"], [])
+
+    def test_an_expression_that_mutmut_skips_is_listed_although_a_mutant_touches_its_line(self):
+        part = {"function": 6, "start": 7, "end": 7, "name": None}
+        self.assert_fails(self.judge(CHANGED, "T3", skipped=[part]), "no mutant checks: line 7 of function discount")
+        self.assertEqual(self.judge(CHANGED, "T3", skipped=[{**part, "function": 12}])["verdict"], "pass")  # in an unchanged function
+
+    def test_a_removed_call_fails_at_t3_and_is_listed_at_t2(self):
+        text = "function discount, where an isinstance() or len() call was removed"
+        part = {"name": "discount", "before": [6, 7], "after": [7]}
+        for tier, verdict in (("T2", "pass"), ("T3", "fail")):
+            result = self.judge(CHANGED, tier, removed=[part])
+            self.assertEqual((result["verdict"], self.rows(result)), (verdict, [(text, tier == "T3")]))
+        self.assertIn(f"src/shop/price.py: changed, and no mutant checks: {text}", result["reason"])
+        self.assertEqual(self.judge(CHANGED, "T3", removed=[{**part, "name": "label"}])["verdict"], "pass")  # an unchanged function
+
+    def test_an_entry_for_a_removed_call_covers_no_other_removal(self):
+        part = {"name": "discount", "before": [6, 7], "after": [7]}
+        key = re.search(r"src/shop/price\.py::discount#[0-9a-f]{8}", self.judge(CHANGED, "T3", removed=[part])["reason"])[0]
+        for entry, removed, verdict in ((key, part, "pass"), (key.partition("#")[0], part, "fail"), (key, {**part, "before": [7, 7]}, "fail"),
+                                        (key, {**part, "after": []}, "fail"), (key, {**part, "before": [6], "after": []}, "fail")):
+            with self.subTest(entry=entry, removed=removed):
+                listed = f'[accepted_unmutated]\n"{entry}" = "The shop tests try both."\n'
+                self.assertEqual(self.judge(CHANGED, "T3", config=listed, removed=[removed])["verdict"], verdict)
+
+    def test_a_function_that_mutmut_skips_inside_a_function_fails_in_both_tiers(self):
+        part = {"function": 6, "start": 7, "end": 8, "name": "discount.inner"}
+        listed = '[accepted_unmutated]\n"src/shop/price.py::discount.inner" = "The shop tests cover it."\n'
+        for tier in ("T2", "T3"):
+            result = self.judge(CHANGED, tier, touched=(), skipped=[part])
+            self.assert_fails(result, "no mutant checks: function discount.inner, which mutmut cannot mutate")
+            self.assertEqual(len(result["not_mutated"]), 1)  # its lines are not listed again
+            self.assertEqual(self.judge(CHANGED, tier, config=listed, touched=(), skipped=[part])["verdict"], "pass")
+
+    def test_mutmut_gets_the_code_before_the_change_to_compare_with(self):
+        with patch.object(cli.ADAPTERS[0], "_ask", side_effect=GateError("stop")) as ask:
+            self.gate(self.change({"src/shop/price.py": CHANGED}))
+        self.assertEqual(ask.call_args.kwargs, {"list": {"src/shop/price.py": BASE["src/shop/price.py"]}})
 
     def test_a_change_without_any_mutant_fails_in_both_tiers(self):
         for tier in ("T2", "T3"):

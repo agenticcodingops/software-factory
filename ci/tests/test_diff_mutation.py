@@ -4,14 +4,17 @@ from fractions import Fraction
 import importlib.util
 import json
 from pathlib import Path
+import sys
+from types import ModuleType
 import unittest
+from unittest.mock import patch
 
 CI = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("diff_mutation_entry", CI / "diff-mutation.py")
 entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)  # it also puts ci/ on sys.path
 
-from diff_mutation import GateError, changes, config, mutmut_adapter, report, rules  # noqa: E402
+from diff_mutation import GateError, changes, config, mutmut_adapter, python_lines, report, rules  # noqa: E402
 from diff_mutation.adapters import MODULE, Mutant  # noqa: E402
 
 KEY = "shop.price.x_discount__mutmut_2#c52a4d96"
@@ -354,6 +357,119 @@ class InspectionTests(unittest.TestCase):
                 mutmut_adapter.inspect("a.py", None, content)
 
 
+class ChangedLineTests(unittest.TestCase):
+    BEFORE = "def f(user, a):\n    b = a + 1\n    return user.ok\n"
+
+    def fresh(self, after, before=BEFORE):
+        found = mutmut_adapter.inspect("a.py", before.encode(), after.encode())
+        return sorted(line for lines in found.fresh.values() for line in lines)
+
+    def edit(self, old, new):
+        self.assertIn(old, self.BEFORE)
+        return self.fresh(self.BEFORE.replace(old, new).replace("+ 1", "+ 2"))
+
+    def test_a_changed_line_counts(self):
+        for old, new, lines in (
+                ("user.ok", "user.no", [3]), ("user.ok", "user.ok and a", [3]), ("return user.ok", "return", [3]),
+                ("return user.ok", "pass", [3]), ("return user.ok", "raise Denied", [3]), ("a):", "a, c=None):", [1]),
+                ("a):", "a, *, c=(1, 2)):", [1]), ("return user.ok", "if a:\n        return user.ok", [3, 4]),
+                ("return user.ok", 'return """\n  x\n"""', [3, 4, 5]), ("return user.ok", "return [\n        user.ok,\n        a,\n    ]", [4, 5]),
+                ("return user.ok", "try:\n        a()\n    except E:\n        raise", [4, 5, 6]),
+                ("user, a", 'é: "ß", a="ü" ', [1])):
+            with self.subTest(new=new):
+                self.assertEqual(self.edit(old, new), [2, *lines] if lines[0] > 1 else [1, 2])
+
+    def test_a_line_without_code_that_does_something_does_not_count(self):
+        for old, new in (("user.ok", "user.ok  # note"), ("    return", "\n    # note\n    return"), ("(user, a)", "(user: User, a: 'int') -> bool"),
+                         ("(user, a)", "(\n    user,\n    b,\n)"), ("f(user", "g(user"), ("    return", "    c: int\n    return"),
+                         ("def f", "@staticmethod\ndef f")):
+            with self.subTest(new=new):
+                changed = self.fresh(self.BEFORE.replace(old, new).replace("+ 1", "+ 2"), "" if "g(" in new else self.BEFORE)
+                text = self.BEFORE.replace(old, new).split("\n")
+                self.assertEqual([text[line - 1].strip() for line in changed][:1], ["b = a + 1"])
+                self.assertLessEqual(len(changed), 2 if "g(" in new else 1)
+        self.assertEqual(self.edit("    b", '    """Doc."""\n    b'), [3])
+
+    def test_a_type_hint_next_to_code_does_not_make_its_line_count(self):
+        before = "def f(user, a=None):\n    b = a + 1\n    c = user\n    return c\n"
+        after = before.replace("a=None)", "a: 'A' = None) -> C").replace("c = user", "c: D = user").replace("+ 1", "+ 2")
+        self.assertEqual(self.fresh(after, before), [2])
+
+    def test_lines_that_only_structure_the_code_do_not_count(self):
+        after = "def f(user, a):\n    b = a + 1\n    if (\n        a\n    ):\n        c()\n    else:\n        d()\n    try:\n        e()\n    finally:\n        g()\n"
+        self.assertEqual(self.fresh(after), [4, 6, 8, 10, 12])
+
+    def test_the_part_of_a_statement_that_went_is_its_line(self):
+        long = "def f(a):\n    return [\n        a.b,\n        a.c,\n    ]\n"
+        self.assertEqual(self.fresh("def f(user, a):\n    b = a + 1\n    return user\n"), [3])
+        self.assertEqual(self.fresh(long.replace("        a.c,\n", ""), long), [3])
+        self.assertEqual(self.fresh(long.replace("a.c", "a.d"), long), [4])
+
+    def test_a_removed_line_has_no_line(self):
+        self.assertEqual(self.fresh("def f(user, a):\n    return user.ok\n"), [])
+
+    def test_the_body_of_an_overload_never_runs(self):
+        self.assertEqual(self.fresh("@overload\ndef f(a): ...\ndef f(a):\n    return a.b\n", ""), [4])
+
+
+class LinesThatRanTests(unittest.TestCase):
+    """What a real run records about a file, and what the gate makes of it."""
+
+    def ran(self, text, call=""):
+        """Run a file as an import does, then call something in it. Return the lines that count as run."""
+        recorded, scope = set(), {}
+
+        def trace(frame, event, _):
+            if frame.f_code.co_filename != "planted.py":
+                return None
+            if event == "line":
+                recorded.add(frame.f_lineno)
+            return trace
+
+        def lines(code):
+            return {line for _, _, line in code.co_lines() if line}.union(*(lines(part) for part in code.co_consts if hasattr(part, "co_lines")))
+
+        code, before = compile(text, "planted.py", "exec"), sys.gettrace()
+        sys.settrace(trace)
+        try:
+            exec(code, scope)
+            exec(call, scope)
+        finally:
+            sys.settrace(before)
+        return python_lines.run(text, recorded, lines(code))
+
+    def test_a_line_runs_only_when_a_test_gets_there(self):
+        text = "def f(a):\n    if a:\n        return 1\n    return 2\n"
+        self.assertEqual(self.ran(text, "f(0)"), {1, 2, 4})
+        self.assertEqual(self.ran(text, "f(1)"), {1, 2, 3})
+
+    def test_an_import_does_not_run_a_function(self):
+        text = "def f(a,\n      b=None):\n    return a\n"
+        self.assertEqual(self.ran(text), set())
+        self.assertEqual(self.ran(text, "f(1)"), {1, 2, 3})
+        self.assertEqual(self.ran("def f(a=None): return a\n", "f()"), set())  # one line: nobody can tell
+
+    def test_a_block_on_the_line_of_its_condition_is_not_proven(self):
+        for text in ("for a in b: c()\n", "while a: c()\n", "if a: c()\n", "if (a or\n    a): c()\n"):
+            with self.subTest(text=text):
+                lines = self.ran(f"a, b, c = 0, [], print\n{text}")
+                self.assertNotIn(1 + text.count("\n"), lines)
+        self.assertEqual(self.ran("try:\n    a\nexcept NameError: b = 1\n"), {1, 2})
+        self.assertEqual(self.ran("if 0:\n    a\nelse: b = 1\n") & {3}, {3})
+
+    def test_a_line_that_python_never_reports_goes_with_its_statement(self):
+        text = "def f(a):\n    global b\n    b = g(\n        'one',\n        'two'\n        'three',\n        a\n    )\n    pass\n\ndef g(*a): pass\n"
+        self.assertLessEqual({2, 3, 4, 5, 6, 7, 9}, self.ran(text, "f(1)"))
+        self.assertEqual(self.ran(text) & set(range(1, 10)), {2})  # "global" is no code that runs
+
+    def test_a_part_of_a_statement_that_did_not_run_is_not_proven(self):
+        text = "def f(a):\n    return (a.one\n            if a else\n            None.two)\n"
+        self.assertEqual(self.ran(text.replace("a.one", "a"), "f(1)") & {2, 4}, {2})
+
+    def test_code_that_python_drops_did_not_run(self):
+        self.assertNotIn(3, self.ran("def f():\n    if False:\n        raise PermissionError\n    return 1\n", "f()"))
+
+
 class MutmutTests(unittest.TestCase):
     def setUp(self):
         self.recorded = json.loads((CI / "tests/fixtures/diff-mutation-mutmut.json").read_text(encoding="utf-8"))
@@ -385,6 +501,53 @@ class MutmutTests(unittest.TestCase):
         for text in ('tool.mutmut.do_not_mutate = ["*"]\n', '[tool]\nmutmut = {do_not_mutate = ["*"]}\n', "x"):
             with self.subTest(text=text), self.assertRaisesRegex(GateError, "pyproject.toml"):
                 mutmut_adapter.settings(text, values)
+
+
+class RemovedCallTests(unittest.TestCase):
+    """Which isinstance() and len() calls went, from what mutmut skips before and after a change."""
+
+    @classmethod
+    def setUpClass(cls):
+        # The unit tests do not install mutmut, and fresh() needs none of it: watched() asks mutmut.
+        class Stub(ModuleType):
+            def __getattr__(self, name):
+                return type(name, (), {})
+
+        names = ("coverage", "coverage.exceptions", "libcst", "libcst.metadata", "mutmut", "mutmut.mutation", "mutmut.mutation.diff_apply",
+                 "mutmut.mutation.file_mutation", "mutmut.mutation.mutators", "mutmut.mutation.pragma_handling", "mutmut.utils",
+                 "mutmut.utils.format_utils")
+        spec = importlib.util.spec_from_file_location("mutmut_plan", CI / "diff_mutation/mutmut_plan.py")
+        cls.plan = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {name: Stub(name) for name in names}):
+            spec.loader.exec_module(cls.plan)
+
+    def removed(self, before, after, names=("f", "f.g")):
+        """Each part is the code of a call and the function around it, or the name of a function that mutmut skips."""
+        def parts(row):
+            return [{"of": place.partition(".")[0], "function": 1, "start": line, "end": line, "name": None if code else place,
+                     "in": place, "content": code or "def", "call": code not in ("", "default")}
+                    for line, (code, place) in enumerate((part if isinstance(part, tuple) else (part, "f") for part in row), 1)]
+
+        with patch.object(self.plan, "watched", side_effect=[([], parts(before), {"f", "f.g", "h"}), ([], parts(after), set(names))]):
+            return [(row["name"], row["before"], row["after"]) for row in self.plan.fresh("a.py", "", "")["removed"]]
+
+    def test_a_call_that_went_is_named_with_the_calls_before_and_after(self):
+        for before, after in (("A", ""), ("AB", "A"), ("AB", "B"), ("AA", "A"), ("AB", "C"), ("ABC", "DB"), ("ABC", "CA"), (["A"], ["default"]),
+                              ([("A", "f.g"), "B"], ["B"])):
+            with self.subTest(before=before, after=after):
+                calls = [line for line, part in enumerate(after, 1) if part != "default"]
+                self.assertEqual(self.removed(before, after), [("f", list(range(1, len(before) + 1)), calls)])
+
+    def test_a_call_that_moved_or_changed_did_not_go(self):
+        for before, after in (("A", "A"), ("AB", "BA"), ("ABC", "CAB"), ("A", "B"), ("AB", "CD"), ("A", "AB"), ("", "A"), (["default"], ""),
+                              (["A", "B"], [("A", "f.g"), "B"]), ([("A", "f.g"), "B"], ["B", "A"])):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.removed(before, after), [])
+
+    def test_a_call_that_went_with_its_function_is_not_named(self):
+        self.assertEqual(self.removed([("A", "h")], [], names=["f"]), [])
+        self.assertEqual(self.removed([("A", "f.g"), "B"], ["B"], names=["f"]), [])
+        self.assertEqual(self.removed([("A", "f.g")], [("", "f.g")]), [])  # mutmut now skips all of f.g, and the gate names that
 
 
 class ReportTests(unittest.TestCase):

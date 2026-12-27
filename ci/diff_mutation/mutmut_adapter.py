@@ -22,8 +22,8 @@ import time
 import tokenize
 import tomllib
 
-from . import GATE, GateError, risk_map
-from .adapters import BOTH_TIERS, MODULE, ONLY_T3, Adapter, Gap, Inspection, Mutant
+from . import GATE, GateError, python_lines, risk_map
+from .adapters import BOTH_TIERS, MODULE, NO_TIER, ONLY_T3, Adapter, Gap, Inspection, Mutant
 
 REQUIREMENTS = GATE / "ci/requirements-mutation.txt"
 SEPARATOR = "ǁ"  # mutmut writes x_function, and xǁClassǁmethod
@@ -91,12 +91,14 @@ class _Source:
 
     def __init__(self, text):
         tree = ast.parse(text)
+        self.text, self.statements = text, python_lines.statements(text, tree)
         for node in ast.walk(tree):
             # A docstring is text for a reader. mutmut does not mutate it either.
             if isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS)) and ast.get_docstring(node, clean=False) is not None:
                 node.body = node.body[1:] or [ast.Pass()]
         self.units = {}  # unit: the content of each definition, because Python lets a later one replace it
         self.lines = {}  # unit: the line of each definition with code
+        self.code = {}  # unit: the statements of each definition with code
         self.hidden = {}  # name: the content of each definition that mutmut never looks at
         self.classes = set()
         self.pieces = []  # (kind, key, line) of every part of the file
@@ -125,8 +127,10 @@ class _Source:
             unit = f"x{SEPARATOR}{owner}{SEPARATOR}{node.name}" if owner else f"x_{node.name}"
             self.units.setdefault(unit, []).append(ast.dump(node))
             self.lines.setdefault(unit, [])
+            self.code.setdefault(unit, [])
             if not _is_stub(node):
                 self.lines[unit].append(node.lineno)
+                self.code[unit] += [part for part in self.statements if _first_line(node) <= part.first <= node.end_lineno]
             self.spans.append((_first_line(node), node.end_lineno, display(unit)))
             self.pieces.append(("function", unit, node.lineno))
         elif not isinstance(node, ast.Pass):
@@ -169,11 +173,11 @@ def _numbers(lines):
 def inspect(path, base, head):
     try:
         after = _Source(head.decode("utf-8"))
-    except (SyntaxError, ValueError, RecursionError) as error:
+    except (SyntaxError, tokenize.TokenError, ValueError, RecursionError) as error:
         raise GateError(f"{risk_map.shown(path)}: cannot read it as Python: {risk_map.shown(str(error))}") from None
     try:
         before = _Source((base or b"").decode("utf-8"))
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, tokenize.TokenError, ValueError, RecursionError):
         before = _Source("")  # nothing to compare with, so all code of the head counts as changed
 
     def steered(name):
@@ -222,8 +226,10 @@ def inspect(path, base, head):
         elif owner in after.classes:
             gaps.append(Gap(path, name, f"method {name} of a class that still exists", ONLY_T3, removed=True))
     unchanged = None if changed or gaps else "only comments, docstrings or layout changed"
+    code, old_code = ({line: repr(part.key) for part in source.statements for line in part.lines} for source in (after, before))
     return Inspection(path=path, changed=frozenset(changed), units=frozenset(after.units), lines=after.lines, gaps=tuple(gaps),
-                      unchanged=unchanged)
+                      fresh={unit: frozenset(python_lines.changed(before.code.get(unit, []), after.code[unit])) for unit in changed},
+                      code=code, old_code=old_code, before=before.text, unchanged=unchanged)
 
 
 def neutral(text):
@@ -269,6 +275,42 @@ def describe(original, mutated):
     return "; ".join(f"{' '.join(old)} → {' '.join(new)}" for old, new in parts)
 
 
+def _digest(text):
+    """Return what a key ends with, so that an old reason does not cover something else that got the same name."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _line_code(name, lines):
+    return f"line {_numbers(lines)} of function {name}"
+
+
+def _gaps(found, unit, answer, mutated):
+    """Return a Gap for each function that mutmut skips inside this one, one for the changed lines that no mutant checks, and
+    one when an isinstance() or len() call went."""
+    name, gaps, inside = display(unit), [], set()
+    lines, skipped = set(found.fresh[unit]) - set(answer["touched"]), set()
+    for part in answer["skipped"]:
+        if part["function"] not in found.lines[unit]:
+            continue
+        if part["name"]:
+            gaps.append(Gap(found.path, part["name"], f"function {part['name']}, which mutmut cannot mutate", BOTH_TIERS))
+            inside.update(range(part["start"], part["end"] + 1))
+        else:
+            # Also when a mutant touches the line: "not isinstance(a, B)" loses its "not", but B stays.
+            skipped.add(part["start"])
+    skipped -= inside
+    lines = tuple((line, found.code[line]) for line in sorted((lines | skipped) - inside))
+    if lines or not mutated:
+        code = _line_code(name, dict(lines)) if mutated else f"function {name}, which has nothing to mutate"
+        gaps.append(Gap(found.path, name, code, ONLY_T3 if lines else NO_TIER, lines=lines, skipped=frozenset(skipped)))
+    for part in answer["removed"]:
+        if part["name"] == name:
+            # All statements with such a call, before and after: the same call can go from another place later.
+            digest = _digest(repr([[found.old_code[line] for line in part["before"]], [found.code[line] for line in part["after"]]]))
+            gaps.append(Gap(found.path, f"{name}#{digest}", f"function {name}, where an isinstance() or len() call was removed", ONLY_T3))
+    return gaps
+
+
 class Mutmut(Adapter):
     language = "python"
     level = "function-scoped"
@@ -298,8 +340,9 @@ class Mutmut(Adapter):
             wanted = [part for file in (REQUIREMENTS, *context.config.requirements) for part in ("-r", str(file))]
             context.execute([str(environment / "bin/python"), "-I", "-m", "pip", "install", "--no-input",
                              "--disable-pip-version-check", "--quiet", *wanted], context.workspace, "pip install")
-        context.python, context.mutmut, context.pytest = (str(Path(environment).resolve() / "bin" / name)
-                                                          for name in ("python", "mutmut", "pytest"))
+        # mutmut brings coverage with it.
+        context.python, context.mutmut, context.pytest, context.coverage = (
+            str(Path(environment).resolve() / "bin" / name) for name in ("python", "mutmut", "pytest", "coverage"))
         code = "import importlib.metadata as m, platform; print(platform.python_version(), m.version('mutmut'), m.version('pytest'))"
         versions = context.execute([context.python, "-I", "-c", code], context.folder, "version check").split()
         context.versions.update(zip(("python", "mutmut", "pytest"), versions, strict=True))
@@ -320,7 +363,7 @@ class Mutmut(Adapter):
             "pytest_add_cli_args": ["-p", "no:cacheprovider", *context.config.pytest_args],
             "pytest_add_cli_args_test_selection": list(context.config.tests),
         }), encoding="utf-8")
-        listed = self._ask(context, "mutant list", list=paths)
+        listed = self._ask(context, "mutant list", list={found.path: neutral(found.before) for found in inspections})
         names = Counter(row["name"] for answer in listed.values() for row in answer["mutants"])
         mutants, gaps = [], []
         for found in inspections:
@@ -334,16 +377,52 @@ class Mutmut(Adapter):
                 change = describe(row["original"], row["mutated"])
                 # The number of a mutant moves when its function changes. The digest stops an old reason from
                 # covering a different mutant that got the same number.
-                digest = hashlib.sha256(change.encode("utf-8")).hexdigest()[:8]
-                mutants.append(Mutant(key=f"{row['name']}#{digest}", path=found.path, unit=unit, line=row["line"], change=change))
+                mutants.append(Mutant(key=f"{row['name']}#{_digest(change)}", path=found.path, unit=unit, line=row["line"], change=change))
             mutated = {mutant.unit for mutant in mutants if mutant.path == found.path}
             for unit in sorted(found.changed):
                 name = display(unit)
                 if not found.lines[unit] or not set(found.lines[unit]) <= set(answer["mutable"]):
                     gaps.append(Gap(found.path, name, f"function {name}, which mutmut cannot mutate", BOTH_TIERS))
-                elif unit not in mutated:
-                    gaps.append(Gap(found.path, name, f"function {name}, which has nothing to mutate"))
+                    continue
+                gaps += _gaps(found, unit, answer, unit in mutated)
+        # No test ran yet: these are the files of the commit, what pip built from them, and the settings of the gate.
+        shutil.copytree(context.workspace, context.folder / "exported", symlinks=True)
         return mutants, gaps
+
+    def settle(self, context, gaps):
+        ran, problem = self._lines_run(context, sorted({gap.path for gap in gaps}))
+        unrun_text = "which no test runs" if problem is None else f"which counts as not run: {problem}"
+        result = []
+        for gap in gaps:
+            code = dict(gap.lines)
+            unrun = code.keys() - gap.skipped - ran.get(gap.path, set())
+            for lines, why in ((gap.skipped, "where mutmut skips the code that changed"), (unrun, unrun_text)):
+                if lines:
+                    # The digest stops an old reason from covering another line of the function.
+                    digest = _digest("\n".join(code[line] for line in sorted(lines)))
+                    result.append(Gap(gap.path, f"{gap.name}#{digest}", f"{_line_code(gap.name, lines)}, {why}", ONLY_T3))
+            if rest := code.keys() - gap.skipped - unrun:
+                whole = gap.code != _line_code(gap.name, code)
+                result.append(Gap(gap.path, gap.name, gap.code if whole else f"{_line_code(gap.name, rest)}, which the tests run"))
+        return result
+
+    def _lines_run(self, context, paths):
+        """Run the selected tests once without a mutant. Return the lines of each file that ran, or why nobody knows."""
+        file, name = context.folder / "lines.coverage", "tests for the record of lines"
+        sources = {path: (context.workspace / path).read_bytes() for path in paths}
+        # Not the settings of the repository: they could leave a file out.
+        record = [context.coverage, "run", f"--rcfile={os.devnull}", f"--data-file={file}"]
+        outcome, text = self._test(context, sources, context.config.tests, name, None, record)
+        if outcome != "survived":
+            context.execute.show(name, text)
+            return {}, "the tests did not pass while the gate recorded the lines that they run"
+        self._renew(context)
+        answer = self._ask(context, "record of lines", record=str(file), paths=paths)
+        if "unreadable" in answer:
+            context.execute.show(name, text)
+            return {}, f"the record of the lines that the tests run cannot be read ({answer['unreadable']})"
+        return {path: python_lines.run(sources[path].decode("utf-8"), set(rows["ran"]), set(rows["traced"]))
+                for path, rows in answer.items()}, None
 
     def _ask(self, context, name, **request):
         return json.loads(context.execute([context.python, "-I", str(Path(__file__).with_name("mutmut_plan.py"))],
@@ -353,11 +432,12 @@ class Mutmut(Adapter):
         if not mutants:
             return {}
         names = {mutant.key: mutant.key.rpartition("#")[0] for mutant in mutants}
+        self._renew(context)  # settle() may have run the tests
         # For the tests of each function. This also runs all tests without a mutant, and once with a function that always
         # raises, so mutmut stops here when the tests fail or do not reach the code. Its result for the one mutant is not used.
         context.execute([context.mutmut, "run", "--max-children", "1", names[mutants[0].key]], context.workspace, "mutmut run")
         stats = json.loads((context.workspace / "mutants/mutmut-stats.json").read_text(encoding="utf-8"))
-        shutil.rmtree(context.workspace / "mutants")
+        self._renew(context)
         wanted = {}
         for mutant in mutants:
             wanted.setdefault(mutant.path, []).append(names[mutant.key])
@@ -382,6 +462,17 @@ class Mutmut(Adapter):
                 self._control(context, originals, tests, function, f"after {name} ({outcomes[mutant.key]})")
         return outcomes
 
+    @staticmethod
+    def _renew(context):
+        """Start again from the exported files. A test may have added, changed or deleted any file, and must not find that later."""
+        context.workspace.chmod(0o700)
+        for folder, names, _ in os.walk(context.workspace):
+            for path in (Path(folder, name) for name in names):
+                if not path.is_symlink():
+                    path.chmod(0o700)  # a test may also have locked a folder
+        shutil.rmtree(context.workspace)
+        shutil.copytree(context.folder / "exported", context.workspace, symlinks=True)
+
     def _control(self, context, originals, tests, function, moment):
         """Run the same tests in the same order without a mutant, and return how long that took."""
         started = time.monotonic()
@@ -389,10 +480,12 @@ class Mutmut(Adapter):
         if outcome != "survived":
             context.execute.show(f"the tests of {function} without a mutant, {moment}", text)
             raise GateError(f"the tests of {function} fail on their own without any mutant, {moment}, so a failing test proves "
-                            "nothing. They may need another test first, or leave something behind, or be unstable")
+                            "nothing. They may need another test first, or leave something behind outside the repository, or be "
+                            "unstable")
         return time.monotonic() - started
 
-    def _test(self, context, files, tests, name, limit):
+    def _test(self, context, files, tests, name, limit, starter=()):
+        self._renew(context)
         for path, content in files.items():
             file = context.workspace / path
             file.write_bytes(content)
@@ -401,7 +494,7 @@ class Mutmut(Adapter):
                 compiled.unlink()
         folders = [context.workspace / name for name in ("source", "src", ".")]  # mutmut's order
         status, text = context.execute.attempt(
-            [context.pytest, *PYTEST, *context.config.pytest_args, *tests], context.workspace, name, limit, environment={
+            [*starter, context.pytest, *PYTEST, *context.config.pytest_args, *tests], context.workspace, name, limit, environment={
                 "PYTHONPATH": os.pathsep.join(str(folder.resolve()) for folder in folders if folder.is_dir()),
                 "PYTHONDONTWRITEBYTECODE": "1"})
         return OUTCOMES.get(status, "runtime_error"), text
