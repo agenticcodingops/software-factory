@@ -164,7 +164,11 @@ class AuditTests(unittest.TestCase):
         self.found("1 temporary roles and 1 storage locks", "sf-bootstrap.sh cleanup --apply")
 
     def test_a_bootstrap_command_that_works_now_is_not_reported(self):
-        self.roles[VAULT].append(role("now", VAULT_GROUP, "operator", "Storage Blob Data Contributor"))
+        now = role("now", VAULT_GROUP, "operator", "Storage Blob Data Contributor")
+        self.roles[VAULT].append(now)
+        # The lists of the command that works. The cleanup at the end of audit must not name them.
+        self.world["private"]["assignments.json"] = [{"id": now["id"], "subscription": VAULT}]
+        self.world["private"]["locks.json"] = [{"id": "lock", "subscription": VAULT, "properties": {}}]
         with open(self.home / ".bootstrap.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             code, lines = self.audit()

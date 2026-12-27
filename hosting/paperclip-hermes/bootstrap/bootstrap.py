@@ -4301,6 +4301,7 @@ class Bootstrap:
 
         A point that could not be read is NOT KNOWN, never CLEAN.
         """
+        self.ledger, self.lock_ledger = [], []  # in memory only: the cleanup in main has nothing to do for a command that reads
         with contextlib.ExitStack() as stack:
             path = self.home / ".bootstrap.lock"
             if path.exists():
@@ -4315,7 +4316,6 @@ class Bootstrap:
         from datetime import timedelta
         from sfwf import azure, envelope, timeguard
         ledger, locks = self.load("assignments.json", []), self.load("locks.json", [])
-        self.ledger, self.lock_ledger = [], []  # in memory only: the cleanup in main has nothing to do for a command that reads
         variables = self.load("config/instance.tfvars.json", {})
         trusts, current = self.load(TRUST_DEALLOCATOR_ROLES, {}), variables.get("state_account_name")
         # During a vault move both trusts exist, and their roles are normal.
