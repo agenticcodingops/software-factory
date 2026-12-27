@@ -417,7 +417,8 @@ your GitHub notification settings now. Within 24 hours:
    Before committing, check that `git status` lists no ledger file from
    [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
    [review and merge](first-install.md#review-and-merge) the PR. Merge it only when no `ph-deploy` run waits for approval
-   or works: such a run still uses the callers from before the merge.
+   or works: such a run still uses the configuration from before the merge, and a changed caller can stop it with
+   `handoff-unresolved` or `tags-changed`. If that happens, dispatch `ph-deploy` again.
 
    Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
    summary says `head configuration refused: untrusted-context: credential configuration changed:

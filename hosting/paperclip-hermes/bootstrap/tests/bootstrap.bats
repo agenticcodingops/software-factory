@@ -4470,7 +4470,9 @@ PY
       short|malformed-files|interrupted) [ -z "$listed" ] ;;
       diverged|unreadable)
         [ "$(printf '%s' "$listed" | fold -w1 | sort | tr -d '\n')" = 29 ]
-        [[ "$output" == *'NOTICE no old anchor on main to start from: the review list covers the whole history'* ]] ;;
+        why="the old anchor $(printf 'b%.0s' {1..40}) is not on main"
+        if [ "$scenario" = unreadable ]; then why="GitHub could not compare the old anchor $(printf 'b%.0s' {1..40}) with main"; fi
+        [[ "$output" == *"NOTICE $why: the review list covers the whole history"* ]] ;;
     esac
     case "$scenario" in
       good|long-files|diverged|unreadable) [ "$status" -eq 0 ]; rm -rf "$BATS_TEST_TMPDIR/receipts-before"; continue ;;
@@ -4591,7 +4593,7 @@ assert json.loads(json.loads(Path(os.environ['FAKE_DB']).read_text())['variables
 PY
       run carveout_boot --apply
       [ "$status" -eq 1 ]
-      [[ "$output" == *'An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first'* ]]
+      [[ "$output" == *'An interrupted clearance refresh was not checked for latches: rerun rulesets --apply or run gate-clear first'* ]]
       if [ "$scenario" = killed-clear ]; then
         # A latch job that read the unchecked value posted at its anchor: the review shows that latch too.
         cp "$FAKE_DB" "$BATS_TEST_TMPDIR/killed-cloud"

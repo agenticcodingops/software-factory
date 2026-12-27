@@ -832,14 +832,14 @@ class UpgradeTests(DeployTestCase):
             self.maintenance_cleared()
         with self.subTest("recovery deadline lapses just before the approved write"):
             self.fresh()
-            real, calls = deploy.caller_entries, []
+            real, calls = deploy.main_callers, []
 
             def entries(target, source):
                 calls.append(1)
                 if len(calls) == 3:  # existing(), then publish_tags' first and second reads
                     self.now += timedelta(hours=25)
                 return real(target, source)
-            with mock.patch.object(deploy, "caller_entries", entries):
+            with mock.patch.object(deploy, "main_callers", entries):
                 self.refused(self.run_deploy(), "recovery-expired")
             self.assertEqual(len(calls), 3)
             self.assertEqual(self.approved_writes(), [])
@@ -875,6 +875,25 @@ class UpgradeTests(DeployTestCase):
         self.assertNotIn("sas", [entry[0] for entry in second])
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         self.assertEqual(len(self.manifests()), 1)
+
+    def test_a_cancelled_run_says_whether_it_cleared_maintenance(self):
+        def fail():
+            raise RuntimeError("fixture")
+        for name, clears in (("the write works", True), ("the write fails", False)):
+            with self.subTest(name):
+                self.fresh()
+
+                def stop():
+                    self.hooks.pop("nmap")  # port_scan runs nmap twice
+                    if not clears:
+                        self.hooks["tags"] = fail
+                    raise KeyboardInterrupt()
+                self.hooks["nmap"] = stop
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                text = self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"]
+                self.assertEqual("maintenance was cleared" in text, clears)
+                self.assertEqual("ends by itself within 2 hours" in text, not clears)
 
     def test_who_stops_a_vm_that_a_cancelled_run_leaves_on(self):
         for always_on in (False, True):
@@ -3939,6 +3958,59 @@ class HandoffStateTests(DeployTestCase):
                 self.assertEqual(self.manifests(), [])
                 self.assertIn("deploy-failed", self.alert_kinds())
 
+    def test_a_merge_on_main_after_the_run_was_started(self):
+        # self.entries: the dispatch commit, which never changes. self.main_entries: main's head, where the merge is.
+        def merged(sha):
+            self.main_entries = {caller: sha for caller in self.entries}
+        with self.subTest("a handoff merged before the approval: no upgrade starts"):
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("sas")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a handoff merged while the upgrade works: no tag write"):
+            self.fresh()
+            self.hooks["nmap"] = lambda: merged(w.NEW)
+            self.refused(self.run_deploy(), "tags-changed")
+            self.at("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a handoff merged between the two tag writes"):
+            self.fresh()
+            self.hooks["tags"] = lambda: merged(w.NEW) if "sf-recovery-sha" in self.pending_tags else None
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("a later release was installed and handed over: the old run does not go back"):
+            self.fresh()
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.tags["sf-approved-sha"] = w.NEW
+            self.kit["last-op"] = w.journal("complete")
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("command", "sfctl", "upgrade")
+        with self.subTest("a rollback finds the forward handoff merged: it gives the manifest to go back"):
+            self.fresh()
+            self.rollback_world()
+            merged(w.NEW)
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(len(self.manifests()), 1)
+            self.absent("untag")
+        for hours in (10, -1):
+            with self.subTest("a rollback finds its own handoff merged: it finishes", hours=hours):
+                self.fresh()
+                self.rollback_world(approved=w.OLD, entries=w.NEW, hours=hours)
+                self.kit["last-op"] = w.journal("rolled-back")
+                merged(w.OLD)
+                self.ok(self.run_deploy())
+                self.at("untag")
+                self.assertEqual(self.manifests(), [])
+        with self.subTest("a merge between the kit rollback and the tag write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: merged(w.NEW)
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+
     def finalizable(self, hours=10):
         self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(hours)})
         self.entries = {caller: w.NEW for caller in self.entries}
@@ -4417,11 +4489,11 @@ class HandoffStateTests(DeployTestCase):
             self.absent("command", "sfctl", "rollback")
             self.absent("untag")
             self.assertEqual(self.protocol_writes(), [])
-        with self.subTest("main moves a caller entry after the dispatch: the cleanup keeps the tags"):
+        with self.subTest("main moves a caller entry while the run works: the cleanup keeps the tags"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.OLD)
             self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
-            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.NEW})
+            self.hooks["health"] = lambda: setattr(self, "main_entries", dict(self.entries, **{"ph-ops.yml": w.NEW}))
             self.refused(self.run_deploy(), "tags-changed")
             self.absent("untag")
             self.absent("command", "sfctl", "rollback")

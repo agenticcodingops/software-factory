@@ -228,6 +228,15 @@ class SelftestTestCase(World, unittest.TestCase):
         self.assertEqual({k: v for k, v in changed.items() if instance.get(k) != v}, {"selftest_fallback_example": True})
         self.assertEqual({k: changed[k] for k in instance}, instance)
 
+    def test_an_inactive_target_is_refused_before_any_test(self):
+        self.target_status = "retired"
+        for job in (selftest.production, selftest.plan):
+            with self.subTest(job.__name__), mock.patch.object(selftest, "evaluate") as evaluate:
+                with self.assertRaisesRegex(config.ConfigError, "inactive target"):
+                    job(self.transport)
+                evaluate.assert_not_called()
+        self.assertEqual((self.outputs(), self.alert_kinds()), ({}, []))
+
     def test_no_fallback_is_mandatory_failure(self):
         self.assertEqual(selftest.FALLBACKS, {})
         selftest.plan(Broken("error"))

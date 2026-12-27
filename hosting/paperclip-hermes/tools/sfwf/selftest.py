@@ -257,7 +257,8 @@ def report(target, results, *, lines=None):
 
 def _hostless(numbers, transport=None):
     target = os.environ.get("SF_TARGET", "")
-    config.target(target)
+    if config.target(target).get("status") != "active":  # these two jobs do not need the resolve job
+        raise config.ConfigError("inactive target")
     results = evaluate(numbers, transport or Transport(target))
     failed = report(target, results)
     flips = [number for number in failed if number in FALLBACKS]
