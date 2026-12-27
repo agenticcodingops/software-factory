@@ -340,17 +340,20 @@ server. Nobody has tried this on a real server.
    - The last command shows what Azure trusts. These six lines must be there, each with `@<now-sha>`: `deploy ph-deploy.yml`,
      `mint ph-deploy.yml`, `ops ph-ops.yml`, `ops ph-power.yml`, `ops ph-cost-guard.yml` and `ops ph-backup-verify.yml`. There can be more.
 
-   **If something is missing or different, stop here and report it.** You have changed nothing, so leave the new server as it is. The four
-   `ops` lines are missing, for example, when you have not done step 9 of the replacement yet.
+   **Only the four `ops` lines may be missing.** That is normal between step 6 and step 9 of the replacement: item 7 puts them back. If the
+   pull request of step 7 is not merged yet, do step 7 first, and then this item again.
+
+   **If something else is missing or different, stop here and report it.** You have changed nothing, so leave the new server as it is.
 
    In the public checkout, `git tag --points-at <old-sha>` prints `<old-tag>`. Compare it with the tag of `ph-deploy.yml`:
 
-   - **The same release, and the four lines name it too:** do items 2 to 7.
-   - **`<old-tag>` is older:** do items 2 to 6, then 8 and 9. They upgrade the old server, because `ph-power` cannot start it at its old
-     release. Look for `deploy ph-deploy.yml@<old-sha>` and `mint ph-deploy.yml@<old-sha>` in the last list. Without these two lines you cannot roll that
-     upgrade back. This is normal after step 8 of an earlier upgrade. If you do not want that risk, stop here and report it.
+   - **The same release, and the four workflows of the old server name it too:** do items 2 to 8.
+   - **`<old-tag>` is older:** if the four `ops` lines are missing, stop here and report it. If they are there, do items 2 to 6, then 9 and 10.
+     They upgrade the old server, because `ph-power` cannot start it at its old release. Look for `deploy ph-deploy.yml@<old-sha>` and
+     `mint ph-deploy.yml@<old-sha>` in the last list. Without these two lines you cannot roll that upgrade back. This is normal after step 8 of an
+     earlier upgrade. If you do not want that risk, stop here and report it.
    - **`<old-tag>` is later:** stop here and report it. No workflow can install an earlier release over it. Stop also when the release is the
-     same, but the four lines name another one.
+     same, but the four workflows name another one.
 2. Stop and fence the **new** server. Look if its VM exists:
 
    ```sh
@@ -380,10 +383,18 @@ server. Nobody has tried this on a real server.
    az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
    ```
 
-7. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
+7. **Only if the four `ops` lines of item 1 were missing:** do items 1 to 4 of
+   [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) for the old server. Not earlier: `trust` refuses with `Stale ops SHAs` while
+   the old server is fenced. The differences:
+   - `<release-sha>` is `<now-sha>`, and the branch is `chore/ops-callers-<old-target>`;
+   - the `trust` command is the one of [step 6](#cases-1-and-2-make-a-replacement-server), with the name, the resource group and the region of the **old**
+     server, and with `--apply`. It prints four lines that start with `Preserving existing <old-target>/`, and it does not change the four workflows.
+
+   Then run the last command of item 1 again. Expected: the four `ops` lines are there, with `@<now-sha>`.
+8. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
    until the run is green. Open Paperclip and Hermes, sign in, and look at your data. **Then you are finished.** Leave the new server off,
    locked and fenced.
-8. **Only for an older release, and only if the four lines of item 1 do not name `<old-sha>`,** because you moved them in an
+9. **Only for an older release, and only if the four workflows in item 1 do not name `<old-sha>`,** because you moved them in an
    [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6): put them back. Otherwise `ph-deploy` refuses with
    `handoff-unresolved`. In the public checkout:
 
@@ -396,14 +407,14 @@ server. Nobody has tried this on a real server.
 
    Expected: four `CHECK` lines, then `PR <number> <url>`. If it refuses with `main-moved` or `foreign-branch`, delete the old branch that it
    names on GitHub, and repeat. Check that the pull request changes only one `uses:` line of `target-<old-target>` in each of the four files, to
-   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 9 is done, the scheduled runs of the old server fail.
-9. **Only for an older release:** do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server. There, `<target>` is
-   `<old-target>`, `<release-sha>` is `<old-sha>` and `<new-sha>` is `<now-sha>`. The differences:
-   - in step 4, skip items 1 and 2: the server is off. The run starts the server, and turns it off again at its end;
-   - in step 6, do only item 4: Azure trusts these ops workflows already;
-   - then start the server with `ph-power`, check the applications as in step 5, and do step 7. The run of `ph-power` ends red until then.
+   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 10 is done, the scheduled runs of the old server fail.
+10. **Only for an older release:** do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server. There, `<target>` is
+    `<old-target>`, `<release-sha>` is `<old-sha>` and `<new-sha>` is `<now-sha>`. The differences:
+    - in step 4, skip items 1 and 2: the server is off. The run starts the server, and turns it off again at its end;
+    - in step 6, do only item 4: Azure trusts these ops workflows already;
+    - then start the server with `ph-power`, check the applications as in step 5, and do step 7. The run of `ph-power` ends red until then.
 
-   When step 7 is done, you are finished. Leave the new server off, locked and fenced.
+    When step 7 is done, you are finished. Leave the new server off, locked and fenced.
 
 ### Why not `ph-restore phase=rebuild`
 
