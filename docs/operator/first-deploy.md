@@ -952,8 +952,9 @@ sudo journalctl -f -u paperclip-hermes-update.service
 ```
 
 Your connection can stop when Tailscale restarts. Connect again and run the second command again. The first lines can come from an earlier run,
-so look at their time. Expected: a new line `Up to date:` with the names of the packages. A line `Postponed to the next run:` means that nothing
-was updated, also when `Finished paperclip-hermes-update.service` follows. The line gives the reason.
+so look at their time. Expected: a new line `Up to date:` with the names of the packages. A line `Postponed to the next run:` means that no
+new version was installed, also when `Finished paperclip-hermes-update.service` follows. The line gives the reason. If an earlier update was cut
+off, this run can have finished it first and restarted the apps.
 
 ### If an update of Docker or Tailscale fails
 

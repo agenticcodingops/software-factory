@@ -936,7 +936,11 @@ def test_the_applications_start_after_a_missed_update(waits):
         assert c.main() == 0 and events == ['wait', 'wait', 'start']
         # The unit still runs its health check, which needs the applications.
         phase.write_text('done')
+        states.append('ActiveState=activating\nJob=7\n')
         assert c.main() == 0 and events[3:] == ['start']
+        # A new run waits for another unit, and the file is of the last one.
+        states += ['ActiveState=inactive\nJob=7\n', 'ActiveState=inactive\nJob=\n']
+        assert c.main() == 0 and events[4:] == ['wait', 'start']
         phase.write_text('locked')
     with patch.object(r, 'run', side_effect=r.RecoveryError('no systemd')):
         r.wait_for_update()

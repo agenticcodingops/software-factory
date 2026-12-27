@@ -940,6 +940,9 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
 
 
+REAL_HEALTH = runcmd.health  # the fixture replaces it
+
+
 class UpdateTests(Fixture, unittest.TestCase):
     """Issue 230: the line about the updates of the host, and the alert host-update."""
 
@@ -983,11 +986,18 @@ class UpdateTests(Fixture, unittest.TestCase):
                     self.assertIn(problem, alerted[0])
 
     def test_the_health_counts_also_without_a_backup_or_restore_proof(self):
-        for health, expected in (({"healthy": False, "checks": {}}, (1, False)), (self.health, (0, True)), (None, (0, False))):
-            with self.subTest(health=health), mock.patch.object(ops, "host_state", return_value=("uninitialized", None)):
-                self.health = health
-                _, alerted, closed = self.observe("unhealthy")
-                self.assertEqual((len(alerted), closed), expected)
+        # What the host prints, with its exit code: 1 after "healthy": false.
+        for code, output, expected in ((1, '{"healthy":false,"checks":{}}', (1, False)), (0, '{"healthy":true,"checks":{}}', (0, True)),
+                                       (1, "", (0, False)), (1, '{"healthy":true}', (0, False)), (4, '{"healthy":false}', (0, False))):
+            def health(target, **options):
+                with mock.patch.object(runcmd, "RunCommand") as command:
+                    command.return_value.run.return_value = runcmd.CommandResult(code, output)
+                    return REAL_HEALTH(target, **options)
+            for state in (("uninitialized", None), ("unhealthy", "backup")):
+                with self.subTest(code=code, output=output, state=state), mock.patch.object(ops, "host_state", return_value=state), \
+                        mock.patch.object(runcmd, "health", side_effect=health):
+                    _, alerted, closed = self.observe("unhealthy")
+                    self.assertEqual((len(alerted), closed), expected)
 
     def test_a_long_run_does_not_take_an_ended_update_for_a_cut_off_one(self):
         self.kit["updates"] = {"result": "running", "at": self.now.isoformat()}

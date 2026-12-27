@@ -907,15 +907,16 @@ def wait_for_update():
     It can still wait for the network, or for the lock that this command would take, and restart Docker just after the start
     of the applications. This does not wait for the end of the unit: its health check needs the applications.
     """
-    while update_phase() != 'done':
+    while True:
+        ended = update_phase() == 'done'
         try:
             state = dict(line.split('=', 1) for line in run(['systemctl', 'show', '--property=ActiveState,Job', UPDATE_UNIT]).splitlines())
         except Interrupted:
             raise
         except (RecoveryError, ValueError):
             return
-        # A unit that waits for another one is still 'inactive', but it has a job.
-        if state.get('ActiveState') != 'activating' and state.get('Job', '0') in ('', '0'):
+        # A unit that waits for another one is still 'inactive', but it has a job. Then 'done' is of an older run.
+        if state.get('ActiveState') == 'activating' and ended or state.get('ActiveState') != 'activating' and state.get('Job', '0') in ('', '0'):
             return
         time.sleep(2)
 

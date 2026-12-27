@@ -383,8 +383,13 @@ def kit_status(target):
     return value
 
 
-def health(target):
-    return json_line(RunCommand(target, "sf-kit-health").run(["sfctl", "health"]))
+def health(target, *, unhealthy=False):
+    """The report of a healthy host, else None. unhealthy=True also returns the report of an unhealthy one: None is then no answer."""
+    result = RunCommand(target, "sf-kit-health").run(["sfctl", "health"])
+    if unhealthy and result.exit_code == 1:  # sfctl health ends with 1 after "healthy": false
+        report = json_line(CommandResult(0, result.stdout))
+        return report if report is not None and report.get("healthy") is False else None
+    return json_line(result)
 
 
 def host_initialized(status, vm_resource_id, vm_time_created):

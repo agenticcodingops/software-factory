@@ -507,7 +507,7 @@ class Run:
         if self.power == "running" and self.mode != "refuse" and not self.transport_failed:
             try:
                 self.kit, self.kit_at = runcmd.kit_status(self.target), self.now()
-                health = runcmd.health(self.target)
+                health = runcmd.health(self.target, unhealthy=True)
                 self.healthy = health.get("healthy") if isinstance(health, dict) else None
                 self.state, self.proof = host_state(self.kit, health, self.vm["id"], self.vm["timeCreated"])
             except runcmd.RunCommandTransportError:
