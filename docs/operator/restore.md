@@ -160,7 +160,8 @@ You install the release that **made the backup**. A kit only restores a backup o
       ```
 
       If it prints nothing, or says that the resource group is not found, the VM is gone. If the server is still listed
-      in Tailscale, [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand). Then go on with step 3.
+      in Tailscale, [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand). Skip items 2 to 4, and do only item 5. Do not skip that
+      one: while the target is `active`, a workflow could create the old server again, for example an old run that waits for your approval.
 
       If it prints a line, that is `<old-vm-id>`. Do the next four items. Keep its device in Tailscale.
    2. Stop it, and wait until the run has ended:
@@ -209,11 +210,11 @@ You install the release that **made the backup**. A kit only restores a backup o
       Expected: one changed file, then `"status":"fenced"`. [Review and merge](first-install.md#review-and-merge) it. After the merge, a push
       run of `ph-deploy` is red with `target-fenced`. That is right: it deployed nothing.
 
-   **You need both, the lock and the status.** Only the lock stops a start in the Azure portal. Only the status tells the
+   **If the VM still exists, you need both, the lock and the status.** Only the lock stops a start in the Azure portal. Only the status tells the
    workflows that this server must stay off: they then refuse to start it, also in an old run that waited for your approval. If
    GitHub does not answer at that moment, such an old run can go on, and then the lock stops it. Workflows of v0.11.0 or earlier
    refuse a fenced server only with `workflow request failed`, and an old run of them does not look at the new status.
-   So reject every run for the old server that waits for approval.
+   So reject every run for the old server that waits for approval, also when its VM is gone.
 
    **Not there yet** ([#200](https://github.com/agenticcodingops/software-factory/issues/200)): no workflow stops a fenced server that
    somebody started. `ph-ops` only opens an issue `fenced-running` with the command that stops it. No workflow parks or deletes a fenced
