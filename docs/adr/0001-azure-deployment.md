@@ -731,6 +731,7 @@ These are UK retail estimates for `Standard_B4as_v2`: about £0.142 an hour, plu
 - 14-hour uptime cap.
 - `always_on = false`. With `true`, the three defaults above do not stop the host, and `shutdown_time` only sets the time of the backup (decision 13).
 - Every host reboots at 04:00 local time when an installed update needs it, or 3 hours after the start of the nightly backup when the two are close. It skips the night while an operation holds `op.lock` (issue 222). `sfctl configure-host` writes the setting.
+- Every host updates Docker and Tailscale one hour before that time, or at its next start when it was off (issue 230). The update takes `op.lock`, and other operations wait for it. `sfctl docker-updates off` turns the Docker part off.
 - With both applications, each one may use at most 70 % of the memory of the host. With one application there is no limit. The number is not measured yet (issue 213).
 - `billing_period_start_day` = 17 for this operator.
 - **RG budget:**

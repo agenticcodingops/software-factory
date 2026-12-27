@@ -39,7 +39,7 @@ The operator decided this on 2026-12-25:
 4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. The three API keys are built. Azure OpenAI and Anthropic have offline tests only, and come after release v0.10.1. The Codex program is not built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
 5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
 6. **Option C is not built now.** The condition was that it is cheaper and easy to manage, and by list prices it is not cheaper ([Cost](#cost)). It gets a [one-day test](#a-one-day-test-of-option-c) for about £5, after option A works. The test answers what documents cannot.
-7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale. Until that is built, the operator does it [by hand once a month](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month).
+7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. [Automate the updates of Docker and Tailscale](../operator/first-deploy.md#docker-and-tailscale-update-by-themselves).
 
 ## Proposed
 
