@@ -942,7 +942,8 @@ class ChangeRuleTests(unittest.TestCase):
 class ReaderCheckTests(unittest.TestCase):
     """The checks of the tools' readers alone. ToolReaderTests runs them through main()."""
     HOST = ["first plan: creates the VM", "first plan: the name of the new data disk", "first plan: custom_data", "first plan: agent digest",
-            "host state: the VM's ID, type and tags", "host state: the data disk's ID", "host state: the VM holds no custom_data",
+            "host state: the VM's ID, type and tags", "host state: the VM's size", "host state: the data disk's ID",
+            "host state: the VM holds no custom_data",
             "host state: the accepted custom_data", "host state: the VM's fingerprint refuses other custom_data", "park plan: deletes only",
             "park plan: no read waits for the apply", "parked state: only the data disk is left", "parked state: the accepted custom_data", "self-test 7"]
     TAILNET = ["self-tests 4, 5 and 6", "output join_key", "baseline: no diff", "baseline: the live policy, settings and MagicDNS"]
