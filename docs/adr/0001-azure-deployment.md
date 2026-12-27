@@ -450,7 +450,7 @@ Shared rules:
 
 **What `ph-selftest` tests:**
 
-1. A protected parameter carrying a dummy value is not echoed by GET, the Activity Log or `/var/lib/waagent`. This is now defence in depth, because the path carries only ciphertext. Reported `unavailable` (non-blocking) until a harmless protected-parameter command exists (P-G).
+1. A protected parameter carrying a dummy value is not echoed by GET, the Activity Log or `/var/lib/waagent`. This is now defence in depth, because the path carries only ciphertext. The test sends a random dummy value to a fixed script that only reads (`runcmd.ECHO_SCRIPT`). It looks for the plain text of the value, not for another encoding of it. Reported `unavailable` (non-blocking) when nothing was found but the Activity Log did not show the command within 20 minutes.
 2. The kit requires `sp=cw` for Put Block and Put Block List with its pinned
    `x-ms-version: 2023-11-03`. Accepting `sp=c` alone requires a protocol update
    to `2026-04-06` or later and tests of both block operations.
@@ -794,7 +794,7 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 
 ## Risks and open questions
 
-1. **Protected parameters.** Only ciphertext travels this way; self-test 1 is defence in depth. Tracked in [#275](https://github.com/agenticcodingops/software-factory/issues/275).
+1. **Protected parameters.** Only ciphertext travels this way; self-test 1 looks for an echo as defence in depth. It has not run on a real server yet. Tracked in [#275](https://github.com/agenticcodingops/software-factory/issues/275).
 2. **Uploads with `sp=c` alone** require a newer upload API version; the kit requires `cw`.
 3. **Retention inheritance** is untested; the `azapi` fallback is ready.
 4. **Tailscale.** Three items are unverified:

@@ -4,6 +4,7 @@ Tests take an injected transport; the host job runs against the offline world
 (fixtures/deploy/world.py). selftest.now is patched; nothing leaves the process.
 """
 
+import base64
 import contextlib
 from datetime import timedelta
 import json
@@ -22,7 +23,7 @@ ROOT = TOOLS.parents[2]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests" / "fixtures" / "deploy"))
 
-from sfwf import alerts, config, context, envelope, status, timeguard  # noqa: E402
+from sfwf import alerts, config, context, envelope, runcmd, status, timeguard  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 
 # The base has no deploy module. Guarded so each named test reports its own failure there;
@@ -48,6 +49,7 @@ class Transport:
 
     def __init__(self, world):
         self.world, self.calls, self.target = world, [], w.TARGET
+        self.echo, self.late = None, 0
         self.receipt_values = [("sas-150-1.json", self.receipt(world.now - timedelta(days=1)))]
 
     def receipt(self, minted, writer="ph-ops", canary=True):
@@ -56,6 +58,26 @@ class Transport:
         if writer is not None:
             value.update(writer=writer, canary=canary)
         return value
+
+    def echo_check(self, value, name):
+        """Runs the real script on a directory of its own. echo names the place that shows the parameter."""
+        self.sent, self.name = base64.b64encode(value).decode("ascii"), name
+        waagent = self.world.directory / "waagent"
+        (waagent / "run-command-handler").mkdir(parents=True, exist_ok=True)
+        (waagent / "run-command-handler" / "0.settings").write_text(json.dumps({"value": self.sent if self.echo == "server" else "encrypted"}))
+        result = subprocess.run(["bash", "-c", runcmd.ECHO_SCRIPT.replace("/var/lib/waagent", str(waagent))],
+                                env=dict(os.environ, ciphertext=self.sent), capture_output=True, text=True)
+        answer = {"protectedParameters": [{"name": "ciphertext", "value": self.sent}] if self.echo == "answer" else None}
+        return [{}, answer], runcmd.CommandResult(result.returncode, result.stdout, result.stderr)
+
+    def activity(self, start):
+        self.calls.append(("activity",))
+        self.late -= 1
+        return [{"operationName": {"value": "Microsoft.Compute/virtualMachines/runCommands/write"}, "status": {"value": state},
+                 "category": {"value": "Administrative"}, "resourceId": w.vm_id() + "/runCommands/" + name,
+                 "eventTimestamp": self.world.now.isoformat(),
+                 "properties": {"requestbody": json.dumps({"value": self.sent}) if self.echo == "log" else ""}}
+                for name, state in ((self.name, "Started" if self.late >= 0 else "Succeeded"), ("sf-agent-status", "Succeeded"))]
 
     def sas(self, permissions, expires):
         self.calls.append(("sas", permissions))
@@ -84,7 +106,7 @@ class Broken:
         def method(*args, **kwargs):
             if self.mode == "error":
                 raise RuntimeError("transport")
-            return {"sas": "", "put": 500, "az": {}, "tailnet_plan": {}, "host_plan": {}, "vm": {},
+            return {"echo_check": ([], runcmd.CommandResult(0, "")), "sas": "", "put": 500, "az": {}, "tailnet_plan": {}, "host_plan": {}, "vm": {},
                     "receipts": [("sas-1-1.json", {})], "scan": None}[name]
         return method
 
@@ -243,7 +265,7 @@ class SelftestTestCase(World, unittest.TestCase):
         self.assert_lapse()
 
     def test_each_test_fails_closed(self):
-        for number in range(2, 10):
+        for number in range(1, 10):
             for mode in ("error", "malformed"):
                 with self.subTest(test=number, mode=mode):
                     transport = Broken(mode)
@@ -252,8 +274,6 @@ class SelftestTestCase(World, unittest.TestCase):
                             transport = Transport(self)
                         result, reason = selftest.evaluate([number], transport)[number]
                     self.assertEqual(result, "fail", reason)
-        with self.subTest(test=1):
-            self.assertEqual(selftest.evaluate([1], Broken("error"))[1][0], "unavailable")
         with self.subTest("a malformed result tuple"):
             with mock.patch.dict(selftest.TESTS, {2: lambda transport: ("pass", None)}):
                 self.assertEqual(selftest.evaluate([2], Broken("error"))[2][0], "fail")
@@ -383,7 +403,38 @@ class SelftestTestCase(World, unittest.TestCase):
                 self.scan_mode, self.open_ports = mode, []
                 self.assertEqual(selftest.test9(self.transport), ("fail", "port-scan-incomplete"))
 
+    def test_test1_finds_an_echo_in_each_place(self):
+        for echo, expected, reason in ((None, "pass", "no echo of a protected parameter"), ("answer", "fail", "the answer of Azure shows"),
+                                       ("server", "fail", "/var/lib/waagent on the server shows"), ("log", "fail", "the Activity Log shows")):
+            with self.subTest(echo=echo):
+                self.transport = Transport(self)
+                self.transport.echo, self.stdout = echo, ""
+                Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("")
+                error = self.host()
+                self.assertEqual(None if error is None else error.outcome, None if echo is None else "selftest-failed", self.log)
+                self.assertIn("test 1: " + expected + ": " + reason, self.summary())
+                for text in (self.stdout, self.summary(), repr(self.log)):
+                    self.assertNotIn(self.transport.sent[-48:], text)
+
+    def test_test1_needs_a_search_that_ended(self):
+        for text, code in (("", 0), ("0" * 64 + " 1\n", 0), (None, 1), ("2", 0)):  # no output, another value, a failed script, a failed search
+            with self.subTest(text=text, code=code):
+                check = Transport.echo_check
+
+                def changed(value, name):
+                    answers, result = check(self.transport, value, name)
+                    output = result.stdout if text is None else result.stdout[:-2] + "2\n" if text == "2" else text
+                    return answers, runcmd.CommandResult(code, output)
+                with mock.patch.object(self.transport, "echo_check", changed):
+                    self.assertEqual(selftest.test1(self.transport), ("fail", "the search on the server did not end"))
+
+    def test_test1_waits_for_the_activity_log(self):
+        self.transport.late = 3
+        self.assertEqual(selftest.test1(self.transport)[0], "pass")
+        self.assertEqual(self.transport.calls.count(("activity",)), 4)
+
     def test_test1_unavailable_is_non_blocking(self):
+        self.transport.late = 1000
         outcome = {}
         self.assertIsNone(self.run_deploy(lambda: outcome.update(selftest.host(self.transport))), self.log)
         self.assertEqual(outcome[1][0], "unavailable")

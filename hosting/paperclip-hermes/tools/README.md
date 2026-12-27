@@ -356,6 +356,8 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Self-test 1 sends `sf-echo-check`: one fixed script (`runcmd.ECHO_SCRIPT`) that only searches `/var/lib/waagent` for its own
+protected parameter, a random dummy value. It prints a SHA-256 and a result code, never the value.
 Azure can end the operation minutes after the script, so the create call waits 10 minutes longer than the
 script may run (`runcmd.GRACE`). If the call still fails, the result is read once more, and a script that
 still runs is waited for until the same limit. A result that began before the call is refused.

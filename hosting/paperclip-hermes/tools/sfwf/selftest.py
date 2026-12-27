@@ -15,19 +15,24 @@ https://learn.microsoft.com/en-us/rest/api/storageservices/put-block
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list
 https://learn.microsoft.com/en-us/cli/azure/storage/account#az-storage-account-show
 https://learn.microsoft.com/en-us/cli/azure/storage/container-rm#az-storage-container-rm-show
+https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log-schema
 """
 
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import urllib.parse
 import urllib.request
+import uuid
 
-from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, selfref, status, terraform, timeguard
+from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, runcmd, selfref, status, terraform, timeguard
 
 # {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
 FALLBACKS = {}
@@ -94,6 +99,16 @@ class Transport:
                 variables.update(bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={})
             return _speculative(directory, variables, self.target, "deploy", "target")
 
+    def echo_check(self, value, name):
+        """(what Azure answered, the result of the script) for a command with value as its protected parameter."""
+        answers = []
+        result = runcmd.RunCommand(self.target, name).run([runcmd.ECHO_CHECK], protected=envelope.Ciphertext(value), answers=answers)
+        return answers, result
+
+    def activity(self, start):
+        host = config.host(self.target)
+        return azure.activity_log(host["subscription_id"], host["resource_group_name"], start, now())
+
     def vm(self):
         return azure.vm_show(self.target)
 
@@ -124,7 +139,30 @@ def _changes(data, kind):
 # ---------------------------------------------------------------- tests
 
 def test1(transport):
-    return "unavailable", "needs a harmless protected-parameter run command (runcmd/kit follow-up)"
+    # A dummy, not a secret: random hex digits, so that JSON changes no character. The bytes before them are the form that
+    # runcmd accepts. dummy is what the parameter ends with after base64. No reason below may contain it.
+    dummy = secrets.token_hex(24)
+    value = base64.b64decode(base64.b64encode(b"age-encryption.org/v1\n--") + dummy.encode("ascii"))
+    name, start = runcmd.ECHO_CHECK + "-" + uuid.uuid4().hex, now() - timedelta(minutes=5)
+    answers, result = transport.echo_check(value, name)
+    if dummy in json.dumps(answers):
+        return "fail", "the answer of Azure shows a protected parameter"
+    output = result.stdout.split()
+    if result.exit_code or len(output) != 2 or output[0] != hashlib.sha256(dummy.encode("ascii")).hexdigest() or output[1] not in ("0", "1"):
+        return "fail", "the search on the server did not end"
+    if output[1] == "0":
+        return "fail", "/var/lib/waagent on the server shows a protected parameter"
+    # The log is late, so it proves something only when it shows that this command was created (as azure._read_watermarks).
+    for attempt in range(azure.WATERMARK_READS):
+        if attempt:
+            deploy.sleep(azure.WATERMARK_INTERVAL)
+        events = transport.activity(start)
+        if dummy in json.dumps(events):
+            return "fail", "the Activity Log shows a protected parameter"
+        if any(operation.endswith("/runcommands/write") and state == "succeeded" and resource.endswith("/runcommands/" + name)
+               for operation, state, _, resource, *_ in map(azure._event_fields, events)):
+            return "pass", "no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent"
+    return "unavailable", "no echo in the answer of Azure or on the server, but the Activity Log did not show the command within 20 minutes"
 
 
 def test2(transport):
