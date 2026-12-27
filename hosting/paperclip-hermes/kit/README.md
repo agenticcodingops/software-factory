@@ -1359,7 +1359,9 @@ A backup and a rollback point check that the writers really stopped before they 
 any data. They stop a writer that still runs once more, then fail instead of reading.
 A pre-stop or final backup does this again after the upload of the archive: it stops a writer
 that runs again. If the writer still runs after two stops, the backup fails before its receipt exists, so the
-stop does not count as backed up.
+stop does not count as backed up. A final backup is stricter, because a destroy deletes the disk after it: it
+also fails when `paperclip` or `hermes` started again since the data was read, even if it is stopped by then.
+A new final backup then holds the newer data.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never
