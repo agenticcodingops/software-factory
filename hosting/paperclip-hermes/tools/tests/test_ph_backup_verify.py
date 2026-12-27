@@ -217,6 +217,21 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.assertIsNotNone(self.verify())
         self.assertFalse(self.alert_kinds());self.assertIn("fenced: no backup from the last 45 days is left",self.status_text())
 
+    def test_a_fenced_server_that_is_gone_ran_until_ph_ops_saw_it(self):
+        self.patch(mock.patch.object(config,"target",return_value={"status":"fenced"}))
+        self.patch(mock.patch.object(azure,"vm_show",return_value=None))
+        lost=(self.now-timedelta(days=3)).isoformat()
+        self.records=[(self.backup()["backup_id"]+".json",self.backup(completed_at=lost)),
+                      ("start-90-1.json",dict(target="primary",vm_id=RESOURCE,started_at=lost,stop_due_at=self.now.isoformat()))]
+        ops.ops("primary");ops.ops("primary")
+        [(_,stopped)]=self.writes  # one receipt, also after the second run
+        self.assertEqual((stopped["vm_id"],stopped["stopped_at"],stopped["initialized"]),(RESOURCE,self.now.isoformat(),False))
+        # Nobody knows on which of the three days the server went away, so they keep their finding. The next week has none.
+        days={"day-"+(self.now-timedelta(days=age)).date().isoformat() for age in (2,1,0)}
+        self.now+=timedelta(days=7);self.log.clear()
+        self.assertIsNone(self.verify())
+        self.assertEqual({v[1][2] for v in self.log if v[0]=="alert"},days)
+
     def test_each_metadata_key_required(self):
         for key in backupcheck.METADATA:
             with self.subTest(key=key):

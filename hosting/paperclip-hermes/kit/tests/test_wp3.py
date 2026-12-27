@@ -868,6 +868,13 @@ def test_a_busy_host_postpones_the_update(host_update, capsys):
         assert host_update()[3]['current_at'] == record['current_at']  # the age of the last good run stays
 
 
+def test_the_record_keeps_the_time_of_the_first_run(host_update):
+    record = host_update(fails='update\n')[3]
+    assert record['first_at'] == record['at']
+    r.atomic_json(c.STATE / 'last-update.json', {**record, 'first_at': '2026-11-01T00:00:00+00:00'})
+    assert host_update()[3]['first_at'] == c.update_status()['first_at'] == '2026-11-01T00:00:00+00:00'
+
+
 @pytest.mark.parametrize('fails', ['update', '--download-only'])
 def test_a_source_that_does_not_answer_changes_nothing(host_update, fails):
     code, result, calls, record = host_update(new=host_update.new, fails=fails + '\n')
@@ -998,11 +1005,11 @@ def test_the_status_reports_the_updates(setting, switch, timer, package, expecte
     answers = {'APT::Periodic::Unattended-Upgrade': setting, 'APT::Periodic::Enable': switch, 'apt-daily-upgrade.timer': timer,
                'unattended-upgrades': package}
     with patch.object(c, 'probe', side_effect=lambda args: answers[args[-1]]):
-        assert c.update_status() == {'result': None, 'at': None, 'current_at': None, 'held': None, 'docker': True, 'security_updates': expected, 'reboot_waits': False}
+        assert c.update_status() == {'result': None, 'at': None, 'current_at': None, 'first_at': None, 'held': None, 'docker': True, 'security_updates': expected, 'reboot_waits': False}
         c.REBOOT_REQUIRED.touch()
-        r.atomic_json(c.STATE / 'last-update.json', {'result': 'ok', 'at': 'a', 'current_at': 'b', 'held': 1})
+        r.atomic_json(c.STATE / 'last-update.json', {'result': 'ok', 'at': 'a', 'current_at': 'b', 'first_at': 'c', 'held': 1})
         c.write_host_config({'docker_updates': False})
-        assert c.update_status() == {'result': 'ok', 'at': 'a', 'current_at': 'b', 'held': 1, 'docker': False, 'security_updates': expected, 'reboot_waits': True}
+        assert c.update_status() == {'result': 'ok', 'at': 'a', 'current_at': 'b', 'first_at': 'c', 'held': 1, 'docker': False, 'security_updates': expected, 'reboot_waits': True}
         (c.HOST / 'config.json').write_text('{')
         assert c.update_status()['docker'] is None
         (c.HOST / 'config.json').unlink()
@@ -4201,7 +4208,7 @@ def test_the_largest_status_fits_into_the_answer_of_azure(capsys):
             'github-token': {'expires_at': '2026-12-30 12:00:00 UTC', 'token_sha256': 'a' * 64},
             'last-restore': {'protocol': 1, 'backup_id': 'a' * 32, 'blob': 'backups/migrated/' + 'a' * 64 + '.age', 'vm_id': vm,
                              'activated': True, 'volumes_sha256': 'a' * 64, 'completed_at': now},
-            'last-update': {'result': 'postponed', 'at': now, 'current_at': now, 'held': 6},
+            'last-update': {'result': 'postponed', 'at': now, 'current_at': now, 'first_at': now, 'held': 6},
             'join-started': {'protocol': 1, 'started_at': now}}.items():
         r.atomic_json(c.STATE / (name + '.json'), record)
     memory = {name: {'killed_7d': 9999999, 'limit_mib': 9999999} for name in ('paperclip', 'hermes', 'other')}

@@ -148,6 +148,7 @@ def main():
 
     def write(result, **changes):
         record.update(result=result, at=datetime.now(timezone.utc).isoformat(timespec='seconds'), **changes)
+        record.setdefault('first_at', record['at'])
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile('w', prefix='.status-', dir=STATE, delete=False) as stream:
             json.dump(record, stream)
