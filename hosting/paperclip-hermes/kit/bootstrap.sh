@@ -69,7 +69,11 @@ apt_get() {
 # moves it. So create it only when it is missing, and never touch a link to another checkout.
 link_current() {
     local link=/opt/software-factory/current
-    if [[ -e $link || -L $link ]]; then return; fi
+    if [[ -e $link || -L $link ]]; then
+        [[ $(readlink -f -- "$link") == "$kit" ]] ||
+            printf '%s\n' "Warning: $link does not point to this kit ($kit). The nightly backup uses that link." >&2
+        return
+    fi
     if [[ ! -d ${link%/*} ]]; then install -d -m 0755 -o root -g root "${link%/*}"; fi
     ln -sT -- "$kit" "$link"
 }

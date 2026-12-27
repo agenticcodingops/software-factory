@@ -4041,7 +4041,7 @@ def run_bootstrap_end(tmp_path, prepare_only='no', age=True):
     kit, tools = tmp_path / 'kit', tmp_path / 'tools'
     for directory in (kit, tools, tmp_path / 'opt'):
         directory.mkdir(exist_ok=True)
-    for name in ('install', 'ln', *(['age'] if age else [])):
+    for name in ('install', 'ln', 'readlink', *(['age'] if age else [])):
         if not (tools / name).is_symlink():
             (tools / name).symlink_to('/bin/true' if name == 'age' else shutil.which(name))
     stubs = f'umask 077\nkit={kit}\nmount=/data\nprepare_only={prepare_only}\npython3() {{ :; }}\napt_get() {{ return 100; }}\n'
@@ -4055,6 +4055,7 @@ def test_bootstrap_creates_the_missing_link_to_its_own_kit(tmp_path, prepare_onl
     for _ in range(2):  # a second run keeps it
         result = run_bootstrap_end(tmp_path, prepare_only)
         assert result.returncode == 0, result.stderr
+        assert result.stderr == ''
         assert os.readlink(link) == str(tmp_path / 'kit')
     # The host agent and sfctl upgrade refuse a directory that others can write.
     assert link.parent.stat().st_mode & 0o777 == 0o755 and link.parent.stat().st_uid == 0
@@ -4072,6 +4073,8 @@ def test_bootstrap_never_changes_an_existing_link(tmp_path, prepare_only, other)
         link.mkdir()
     result = run_bootstrap_end(tmp_path, prepare_only)
     assert result.returncode == 0, result.stderr
+    # The nightly backup would use the other kit, or fail. So the installer must say it.
+    assert result.stderr.startswith(f'Warning: {link} does not point to this kit ') and result.stderr.count('\n') == 1
     assert link.is_symlink() == bool(other)
     if other:
         assert os.readlink(link) == str(tmp_path / other)
