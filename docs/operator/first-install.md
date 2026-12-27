@@ -1425,8 +1425,8 @@ pull request makes the new person a code owner, and you still need the bypass to
      says, and skip `alert_application`.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
-     webhook**, and the Logic App accepts only tokens whose issuer is
-     `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
+     webhook**, and the Logic App accepts a token only if its issuer is
+     `https://sts.windows.net/<target-tenant-id>/`, its audience is `identifier_uri` and its
      `appid` is `monitor_application_id` (`terraform/modules/guardrails/webhook.tf`). Create the app
      once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
      Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's
@@ -1529,6 +1529,12 @@ Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops
 
 1. If the server has `always_on`, turn that off first, and let `ph-deploy` finish. Then Azure stops the server every day before
    the webhook goes. Do not make both changes at once.
+
+   **Not during an upgrade.** If the server had v0.11.0 or older, first finish the upgrade to a later release, with
+   [step 7](upgrade.md#7-finalize). Then add only the line `budget_webhook`, and keep the line `alert_application`. v0.11.0 and older
+   releases need it for a rollback, and for [a server that you make from one of their backups](restore.md#cases-1-and-2-make-a-replacement-server).
+   If your pull request removes it, `ph-plan` warns you.
+
    Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
    ([A12](#a12-commit-the-instance-configuration), item 2) and replace `alert_application` with the line that it prints. Do
    not keep an old value: it can name an app that somebody deleted, and no check finds that.

@@ -539,6 +539,16 @@ class PlanTests(ReadonlyTestCase):
         self.assertEqual(self.run_cli(), 1)
         self.assertIn("always_on needs the budget webhook", self.output)
         self.assertFalse([r for r in self.records("terraform") if Path(r["directory"]).name == "host"])
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
+        for value, change, warned in ((False, "removed", True), (False, "kept", False), (True, "removed", False)):
+            with self.subTest(value=value, alert_application=change):
+                self.reset()
+                old = dict(original, alert_application={})
+                self.put(BASE, "config/host-a.tfvars.json", old)
+                self.put(HEAD, "config/host-a.tfvars.json", dict(original if change == "removed" else old, budget_webhook=value))
+                self.assertEqual(self.run_cli(), 0, self.output)
+                self.assertEqual("a: alert_application is removed" in self.output, warned)
 
     def test_a_refused_host_setting_is_named(self):
         # Azure allows the parentheses. The operator must read why this product refuses them.

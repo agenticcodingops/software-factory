@@ -705,6 +705,8 @@ def main():
                 lines.append(target + ": budget_webhook has no effect: write false without quotes; the webhook stays")
             elif isinstance(values, dict) and values.get("budget_webhook") is False:
                 lines.append(target + ": " + config.WEBHOOK_OFF)
+                if "alert_application" in json.loads(read_file(base, f"config/host-{target}.tfvars.json")).keys() - values.keys():
+                    lines.append(target + ": alert_application is removed: v0.11.0 and older need it for a rollback; put the line back")
     except Exception as exc:
         failure("head configuration refused", exc)
         summary("ph-plan.yml", lines)
