@@ -676,7 +676,11 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
 
    If you want to give up the check, do step 6. The apps then pause for a backup at once, also before tonight's time. Only if the server
    restarted after its last nightly backup, and it is still before tonight's time, no backup starts.
-5. Do the first command of step 1 again. Expected: a new `completed_at`, more than 26 hours after the one that you wrote down.
+5. Do both commands of step 1 again. Expected: a new `completed_at`, more than 26 hours after the one that you wrote down, and still
+   `0 timers listed.` While the timer is off, only `ph-ops` takes this backup. Write down the new `completed_at` too.
+
+   **If the timer is listed, the server restarted.** Then the timer itself can have taken the backup, and the check proves nothing. The timer
+   is on again, so leave out step 6. Report it, and start again on another day if you want.
 
    If you look at the Status issue before the next `ph-ops` run, its `ph-ops` section has the line
    `catch-up backup: the last data backup is too old; taking one now`. The issues of step 2 are not open.
@@ -692,22 +696,26 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
    ```
 
    Expected: a backup starts at once. If you also want to know how long the apps are away, start the loop of
-   [Change the size](#change-the-size-and-go-back), step 3, before this command. If the server restarted in the night, the timer is back already.
-   Then this command does nothing, no backup starts, and the check is complete with the next nightly backup.
+   [Change the size](#change-the-size-and-go-back), step 3, before this command.
 7. After some minutes, do both commands of step 1 again. Expected: `completed_at` is a few minutes ago, and the timer shows tonight's backup under
    `NEXT`. Open the apps. The next morning, check once more that the nightly backup came at its normal time.
+
+   If the server restarted after step 5, the timer was on again already, and step 6 started no backup. Then the `completed_at` of step 5 is
+   still the last one. That is good: only check that the timer shows the next backup, and that it comes.
 
 | If you see | Do this |
 | --- | --- |
 | No new backup in the afternoon of the next day | Read the lines in the `ph-ops` section of the Status issue. `catch-up backup: skipped: an operation on the host is not finished`, or `catch-up backup: deferred: per-run budget`: the next run tries again. With any other text, do step 6 and report it |
 | The issue `backup-failed: <target>` | The backup by `ph-ops` failed. Do step 6, then what [Alert issues](alerts.md#do-something-soon) says |
 | The issue `dead-man: <target>` is still open in the afternoon of the next day | Do step 6. The next `ph-ops` run closes the issue when the backup is good. If not, report it |
-| No new backup some minutes after step 6 | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) with `action=start`, which takes a backup and starts the apps, and report it |
+| No new backup some minutes after step 6, and the server did not restart | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) with `action=start`, which takes a backup and starts the apps, and report it |
 
 Do step 6 in every case. While the timer is off, no nightly backup runs, and `ph-ops` takes one only every 26 hours or later.
 
-The weekly `ph-backup-verify` run opens no issue for this night when `ph-ops` took the backup. If one whole day (UTC) has no backup, its section
-of the Status issue can have a line that starts with `missed backup: none is dated`.
+The weekly `ph-backup-verify` run looks at the days, not at this check. If one whole day (UTC) has no backup, and the two backups around it are at
+most 44 hours apart, its section of the Status issue has a line that starts with `missed backup: none is dated`. If they are further apart, for
+example because `ph-ops` had to try more than once, it opens an issue `backup-verify-failed` with `No data backup for a day the VM ran`. That is
+correct for this night and does not mean that the backup of step 5 is bad.
 
 > **Report back (missed backup):** `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the URL of
 > the `ph-ops` run that took the backup, each issue that opened and if it closed by itself, and how long the apps were away if you measured it.
