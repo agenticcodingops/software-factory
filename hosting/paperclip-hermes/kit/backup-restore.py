@@ -1326,9 +1326,11 @@ def data_backup(args):
                 process.wait()
                 raise
         name = 'paperclip-hermes-' + _utcnow().strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex + '.tar.age'
-        receipt = publish_backup(args, public_key, container, stage / 'backup.age', name, record)
-        if reason in ('pre-stop', 'final'):
-            stop_services(compose, [s for s in SERVICES if s in running])
+        def still_stopped():
+            if reason in ('pre-stop', 'final'):
+                stop_services(compose, [s for s in SERVICES if s in running])
+        receipt = publish_backup(args, public_key, container, stage / 'backup.age', name, record, still_stopped)
+        still_stopped()
         finish_service_operation(args)
         print('Backup published: ' + receipt['blob'])
 
@@ -1366,7 +1368,9 @@ def atomic_json(path, record):
 STATE_DIR = Path('/data/paperclip-hermes')
 
 
-def publish_backup(args, public_key, container, archive, name, record=None):
+def publish_backup(args, public_key, container, archive, name, record=None, still_stopped=lambda: None):
+    # Issue 168: still_stopped fails when a writer runs again. It comes before the receipt, because a stop counts as
+    # backed up as soon as its receipt exists. An archive without a receipt counts for nothing.
     reason = 'canary' if getattr(args, 'canary', False) else getattr(args, 'reason', 'nightly')
     schema = (record or {}).get('paperclip_schema', {})
     pins = image_pins(KIT)
@@ -1390,6 +1394,7 @@ def publish_backup(args, public_key, container, archive, name, record=None):
                'size': archive.stat().st_size, 'success': True, 'data_backup': reason != 'canary'}
     if container:
         receipt.update(upload(container, archive, receipt['blob'], metadata) or {})
+        still_stopped()
         receipt['completed_at'] = utc()
         # The receipt is an independent unique object, accessible without the VM.
         with tempfile.TemporaryDirectory(dir=archive.parent) as directory:
@@ -1397,6 +1402,7 @@ def publish_backup(args, public_key, container, archive, name, record=None):
             path.write_text(json.dumps(receipt) + '\n')
             upload(container, path, 'receipts/' + quote(metadata['target'], safe='') + '/' + metadata['backup_id'] + '.json')
     else:
+        still_stopped()
         publish_local(archive, args.local_dir, name)
     atomic_json(STATE_DIR / ('last-canary.json' if reason == 'canary' else 'last-backup.json'), receipt)
     return receipt

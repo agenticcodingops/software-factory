@@ -134,6 +134,22 @@ def test_metadata_and_durable_receipts(tmp_path, reason):
     assert ('stop_operation_id' in metadata) == (reason in ('pre-stop', 'final'))
 
 
+@pytest.mark.parametrize('offsite', [True, False])
+def test_a_writer_that_runs_again_leaves_no_receipt(tmp_path, offsite):
+    # Issue 168: the receipt alone makes a stop count as backed up. Only the encrypted archive may be left.
+    archive = tmp_path / 'blob'
+    archive.write_bytes(secrets.token_bytes(64))
+    args = SimpleNamespace(reason='pre-stop', target='fixture', vm_id='fixture-vm', stop_operation_id='stop-1', local_dir=tmp_path)
+    check = MagicMock(side_effect=r.RecoveryError('Services still run'))
+    with patch.object(r, 'STATE_DIR', tmp_path / 'status'), patch.object(r, 'upload', return_value={}) as upload, \
+         patch.object(r, 'publish_local') as local, pytest.raises(r.RecoveryError, match='still run'):
+        r.publish_backup(args, 'age1' + secrets.token_hex(29), r.sas_url(delegation()) if offsite else None, archive,
+                         'unique.age', {}, check)
+    assert [call.args[2] for call in upload.call_args_list] == (['backups/unique.age'] if offsite else [])
+    local.assert_not_called()
+    assert not (tmp_path / 'status').exists()
+
+
 def test_canary_does_not_touch_applications(tmp_path):
     args = SimpleNamespace(work_dir=tmp_path, target='test', vm_id='test', reason='canary')
     with patch.object(r, 'run') as run, patch.object(r, 'publish_backup', return_value={'blob':'canary'}) as publish, patch.object(r, 'Compose') as compose:

@@ -1354,6 +1354,8 @@ further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
 A backup and a rollback point check that the writers really stopped before they read
 any data. They stop a writer that still runs once more, then fail instead of reading.
+A pre-stop or final backup checks this again after the upload of the archive. If a writer
+does not stay stopped, the backup fails before its receipt exists, so the stop does not count as backed up.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never
