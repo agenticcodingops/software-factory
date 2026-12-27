@@ -393,7 +393,7 @@ server. Nobody has tried this on a real server.
    Then run the last command of item 1 again. Expected: the four `ops` lines are there, with `@<now-sha>`.
 8. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
    until the run is green. Open Paperclip and Hermes, sign in, and look at your data. **Then you are finished.** Leave the new server off,
-   locked and fenced.
+   locked and fenced. If you did item 7, no workflow watches the new server: only its lock and its status keep it off.
 9. **Only for an older release, and only if the four workflows in item 1 do not name `<old-sha>`,** because you moved them in an
    [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6): put them back. Otherwise `ph-deploy` refuses with
    `handoff-unresolved`. In the public checkout:
