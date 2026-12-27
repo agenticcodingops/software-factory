@@ -8,7 +8,8 @@ a fixed reason; any exception is fail. Tests 4-7 use the private saved-plan
 helpers plan.py uses (terraform._saved_plan and terraform._guard): host_plan
 needs a host job and tailnet_plan applies. Tests 5 and 6 plan as ph-plan does.
 Tests 4 and 7 make a speculative plan, without a refresh. Test 4 proves a plan
-of the tag:pcpilot key, not a live mint (a recorded weakening).
+of the tag:pcpilot key, not a live mint, and test 7 a plan of the BillingMonth
+budget, not that Azure accepts it (two recorded weakenings).
 
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list
@@ -178,8 +179,8 @@ def test7(transport):
     data = transport.host_plan()
     budgets = _changes(data, "azurerm_consumption_budget_subscription")
     if len(budgets) == 1 and (budgets[0]["change"].get("after") or {}).get("time_grain") == "BillingMonth":
-        return "pass", "subscription budget accepts BillingMonth"
-    return "fail", "BillingMonth not accepted"
+        return "pass", "speculative plan of the BillingMonth budget (Azure was not asked)"
+    return "fail", "BillingMonth budget not planned"
 
 
 def test8(transport):

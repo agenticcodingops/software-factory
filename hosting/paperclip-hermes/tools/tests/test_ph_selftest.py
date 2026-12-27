@@ -157,6 +157,13 @@ class SelftestTestCase(World, unittest.TestCase):
                 self.assertIn("-lock=false", args)
                 self.assertEqual(identity, "plan" if refresh else "deploy")
 
+    def test_test7_does_not_say_that_azure_accepts_the_budget(self):
+        budget = {"type": "azurerm_consumption_budget_subscription", "change": {"after": {"time_grain": "BillingMonth"}}}
+        self.transport.host_plan = lambda: {"resource_changes": [budget]}
+        result, reason = selftest.test7(self.transport)
+        self.assertEqual(result, "pass")
+        self.assertIn("Azure was not asked", reason)
+
     def test_job_placement(self):
         self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))
         self.assertEqual(sorted(selftest.HOST_TESTS + selftest.PRODUCTION_TESTS + selftest.PLAN_TESTS), list(range(1, 10)))
