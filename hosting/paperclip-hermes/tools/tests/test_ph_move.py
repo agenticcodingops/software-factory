@@ -184,6 +184,10 @@ class WorkflowGitTests(unittest.TestCase):
         allowlist = __import__("json").loads((ROOT / "hosting/paperclip-hermes/terraform/modules/trust/federation-allowlist.json").read_text())
         self.assertIn("ph-move.yml", __import__("json").dumps(allowlist))
         self.assertEqual(TABLE["release-source"][:2], ("production", "deploy"))
+        # Issue 139: GitHub makes the resolve job's name from the inputs, and move.py reads the targets from it.
+        self.assertEqual([job for job in jobs if "name" in jobs[job]], ["resolve"])
+        name = "run / " + jobs["resolve"]["name"].replace("${{ inputs.from_target }}", "old-1").replace("${{ inputs.to_target }}", "new-2")
+        self.assertEqual(re.fullmatch(move.RESOLVE_JOB, name).groups(), ("old-1", "new-2"))
         for name, (rule, helper, args) in VARIANTS.items():
             with self.subTest(variant=name):
                 found = policy.check(WORKFLOW, text=helper(text, *args) if helper is append_job else edit(text, *args))
@@ -1245,8 +1249,14 @@ class FenceTests(MoveTestCase):
     def assert_reprinted(self, short=OLD, value=None):
         self.assertEqual(self.printed(), self.expected(short, value))
         self.assertIn("fence receipt " + short + " found; re-printing its manifest", self.stdout)
-        self.assertFalse([e for e in self.log if e[0] in ("start", "sas", "command", "write", "deallocate")], self.log)
+        self.assertFalse([e for e in self.log if e[0] in ("start", "sas", "command", "deallocate")], self.log)
+        self.assert_claimed()
         self.assertFalse(self.tag_writes())
+
+    def assert_claimed(self):
+        """Issue 139: a fence run that fences nothing takes its own receipt name, so no host can fill it."""
+        self.assertEqual(self.writes(), ["move-fence-" + KEY + ".json"])
+        self.assertEqual(self.records["move-fence-" + KEY + ".json"], move._no_fence("demo", "sample", w.RUN, w.ATTEMPT))
 
     def assert_fresh(self):
         self.assertEqual(len([c for c in self.commands() if c[:3] == ("backup.sh", "--reason", "pre-stop")]), 1, self.log)
@@ -1426,6 +1436,8 @@ class FenceTests(MoveTestCase):
         for name, run in (("run attempt unknown to GitHub", {}),
                           ("fence job failed", {"conclusion": "failure"}),
                           ("not the fence job", {"name": "run / prepare"}),
+                          ("a fence of another source", {"targets": " primary to sample"}),
+                          ("a fence for another destination", {"targets": " demo to primary"}),
                           ("another workflow", {"path": ".github/workflows/ph-ops.yml"}),
                           ("the job did not run across fenced_at", {"fenced_at": "2026-11-30T08:00:00+00:00"})):
             for power in ("deallocated", "running"):
@@ -1475,6 +1487,40 @@ class FenceTests(MoveTestCase):
                 self.assert_fresh()
                 self.assertIn(short, self.records)
 
+    def test_a_fence_that_fences_nothing_takes_its_receipt_name(self):
+        """Issue 139: a run that skips or re-prints a fence succeeds without a fence record, so a host could write one for it."""
+        for name in ("re-printed", "skipped"):
+            for host_first in (False, True):
+                with self.subTest(name, host_first=host_first):
+                    self.setup_world()
+                    self.holders, self.deleted = None, []
+                    self.ready_fence()
+                    if name == "skipped":
+                        self.subscription = (200, {"state": "Disabled"})
+                        self.records[rw.BACKUP_ID + ".json"] = self.backup(w.NOW - timedelta(hours=2))
+                    else:
+                        self.old_receipt()
+                    self.power = "deallocated"
+                    if host_first:
+                        self.records["move-fence-" + KEY + ".json"] = {}
+                        self.assertIsNotNone(self.run_phase("fence"))
+                        self.assertNotIn("FENCE MANIFEST", self.stdout)
+                    else:
+                        self.assertIsNone(self.run_phase("fence"), self.stdout)
+                        self.assert_claimed()
+        with self.subTest("a later run reads past the claimed name"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_fence()
+            self.old_receipt()
+            self.records["move-fence-9-1.json"] = move._no_fence("demo", "sample", "9", "1")
+            self.receipt_versions["move-fence-9-1.json"] = [("2026-11-30T11:00:01Z", self.records["move-fence-9-1.json"])]
+            self.fence_run("9", "1", "2026-11-30T11:00:00+00:00")
+            self.power = "deallocated"
+            self.assertIsNone(self.run_phase("fence"), self.stdout)
+            self.assert_reprinted()
+            self.assertFalse(self.alerts)
+
     def test_overwritten_receipt_uses_oldest_version(self):
         self.ready_fence()
         self.old_receipt()
@@ -1511,6 +1557,8 @@ class FenceTests(MoveTestCase):
             versions(self.OLD, "2026-11-30T18:00:00Z", None)()
         for name, change, short in (
                 ("the GitHub run", lambda: self.failing.add("runs-unreadable"), self.OLD),
+                ("a run of an older release, which does not name its targets",
+                 lambda: self.fence_run("7", "1", mw.FENCED_AT, targets=""), self.OLD),
                 ("the blob", versions(self.OLD, "2026-11-30T10:30:01.5Z", None), self.OLD),
                 ("its versions", lambda: self.receipt_versions.update({self.OLD: []}), self.OLD),
                 ("its content", versions(self.OLD, "2026-11-30T10:30:01.5Z", b"not json"), self.OLD),
@@ -1543,6 +1591,7 @@ class FenceTests(MoveTestCase):
         """Issue 139: an unreadable blob is ignored when its run, the time of its write or a newer fence disproves it."""
         for name, written, run in (("no such run", "2026-11-30T11:00:01Z", None),
                                    ("a failed fence job", "2026-11-30T11:00:01Z", {"conclusion": "failure"}),
+                                   ("a fence of another source", "2026-11-30T11:00:01Z", {"targets": " primary to sample"}),
                                    ("written after a real fence job", "2026-11-30T11:30:00Z", {}),
                                    ("older than the newest trusted fence", "2026-11-30T10:20:00Z", {})):
             with self.subTest(name):

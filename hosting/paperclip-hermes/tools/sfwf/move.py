@@ -19,8 +19,8 @@ ops.event_input (the caller's workflow_dispatch event).
 
 Move evidence (PR15, issues 97, 98 and 99): cutover requires release-source's committed RELEASE manifest for the
 fence of record; only trusted vault fence receipts count (oldest blob version, a successful ph-move fence run on
-GitHub), and Azure evidence of a source start supersedes one; authorize requires the destination kit's
-last-restore.json to name the fence backup.
+GitHub that names the same source and destination), and Azure evidence of a source start supersedes one; authorize
+requires the destination kit's last-restore.json to name the fence backup.
 
 Seams (each fails closed at the base):
 - device_holders(hostname) and delete_device(node_id): no Tailscale device read or delete helper exists (PR9 P-U);
@@ -821,11 +821,14 @@ RECEIPT_KEYS = (FENCE_KEYS - {"receipt_blob"}) | {"vm_guid", "stop_operation_id"
 # The fence job's name in a run of the instance's ph-move caller: the template caller job "run" (templates/instance/
 # .github/workflows/ph-move.yml) calling the reusable job "fence" (live-probe assumption M-F, as ops.job_deadline's).
 FENCE_JOB = "run / fence"
+# The resolve job of the same run names the source and the destination (issue 139). GitHub makes that name from the inputs of
+# the run, so no host can write it. A run of v0.11.0 or older does not have it. Host jobs carry no name (workflow policy c).
+RESOLVE_JOB = "run / resolve (" + NAME + ") to (" + NAME + ")"
 WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
 RUN_JOB_PAGES = 10
 UNTRUSTED = ("fence receipt {name} is not trusted and is ignored (unreadable, malformed, or no successful ph-move fence "
-             "run made it); it stays in the vault. Hosts can write receipts (the backups SAS), so investigate it as a "
-             "possible host compromise.")
+             "run of this source and destination made it); it stays in the vault. Hosts can write receipts (the backups "
+             "SAS), so investigate it as a possible host compromise.")
 UNCHECKED = ("fence receipt {name} may be the newest one and cannot be checked (the blob or its GitHub run is unreadable, or its "
              "content is invalid); nothing was changed. Dispatch the phase again. If it refuses again, investigate that receipt: "
              "hosts can write receipts (the backups SAS), so it can be a sign of a host compromise")
@@ -887,8 +890,17 @@ def _receipt_valid(f, short, value):
         return False
 
 
-def _fence_run_real(run, attempt, at):
-    """A ph-move run attempt of this instance whose fence job concluded success and ran across at (M-F); at None: any time.
+def _no_fence(f, t, run, attempt):
+    """What a successful fence run writes under its own receipt name when it fences nothing (skipped or re-printed).
+
+    Issue 139: every successful fence run creates its own receipt name (blob_write never overwrites), so a receipt that a
+    host wrote first makes that run fail, and GitHub then disproves it."""
+    return dict(from_target=f, to_target=t, run_id=run, attempt=attempt, fenced=False)
+
+
+def _fence_run_real(run, attempt, at, f, t):
+    """A ph-move run attempt of this instance, for f and t, whose fence job concluded success and ran across at (M-F); at
+    None: any time; t None: any destination.
 
     https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt
     https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
@@ -917,8 +929,13 @@ def _fence_run_real(run, attempt, at):
     fences = [item for item in jobs if item["name"] == FENCE_JOB]
     if len(fences) != 1 or fences[0]["conclusion"] != "success":
         return False
-    return at is None or (timeguard.instant(fences[0]["started_at"]) < timeguard.instant(at)
-                          < timeguard.instant(fences[0]["completed_at"]))
+    if at is not None and not (timeguard.instant(fences[0]["started_at"]) < timeguard.instant(at)
+                               < timeguard.instant(fences[0]["completed_at"])):
+        return False
+    named = [match for item in jobs if (match := re.fullmatch(RESOLVE_JOB, item["name"]))]
+    if len(named) != 1:
+        raise ValueError("a run that does not name its targets")
+    return named[0][1] == f and t in (None, named[0][2])
 
 
 def _trusted_fence_receipts(job, f, running=None):
@@ -958,9 +975,11 @@ def _trusted_fence_receipts(job, f, running=None):
         # A vault move copied a migrated receipt later than its run, so the time of that write proves nothing.
         at = value["fenced_at"] if valid else None if prefix + short in migrated else written
         try:
-            real = _fence_run_real(match[1], match[2], at)
+            real = _fence_run_real(match[1], match[2], at, f, value["to_target"] if valid else None)
         except Exception:
             real = None
+        if real and isinstance(value, dict) and value == _no_fence(f, value.get("to_target"), match[1], match[2]):
+            continue
         if valid and real:
             trusted.append((short, value))
         elif real is False:
@@ -1019,12 +1038,14 @@ def _fence(job):
     state = subscription_state(f)
     job.line("source subscription: " + state)
     run, attempt = job.stamp()
+    name = receipts.naming(f, "move-fence", run + "-" + attempt)
     if state in SKIP_STATES:
         # Step 2: no VM call; the latest successful data backup in the vault.
         backup = latest_backup(f)
         manifest = dict(from_target=f, to_target=t, fence_skipped=True, subscription_state=state, vm_id=None, backup=backup,
                         source_approved_sha=None, tailnet_node_id=None, messaging=None, fenced_at=now().isoformat(),
                         receipt_blob=None, run_id=run, attempt=attempt, workflow_sha=job.sha)
+        azure.blob_write(f, ops.account(f), "backups", name, _no_fence(f, t, run, attempt), identity="mint")
         return _fence_done(job, manifest, f, t)
     # PR15 (issue 98): only trusted receipts count; the newest one is the fence of record unless Azure shows the source
     # started after it (an aborted fence), and then a fresh fence runs. Read before deploy.prepare starts anything, so
@@ -1040,6 +1061,7 @@ def _fence(job):
                                      "start may not be logged yet; retry after 30 minutes")
             if candidate["to_target"] != t:
                 raise deploy.refused("phase-finished", "source fenced for another destination")
+            azure.blob_write(f, ops.account(f), "backups", name, _no_fence(f, t, run, attempt), identity="mint")
             job.line("fence receipt " + short + " found; re-printing its manifest")
             return _fence_done(job, _fence_manifest(candidate, _prefix(f) + short), f, t)
     # Step 3; the backup window is checked before the VM is touched.
@@ -1092,7 +1114,6 @@ def _fence(job):
         # PR15 6.4.1: a malformed device list records no node; release-source refuses device-ambiguous on it.
         node = None
     # Step 6: the receipt only after the backup and the confirmed deallocation.
-    name = receipts.naming(f, "move-fence", run + "-" + attempt)
     record = dict(from_target=f, to_target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup=backup, stop_operation_id=op,
                   fenced_at=fenced_at, source_approved_sha=approved, tailnet_node_id=node, messaging="off",
                   fence_skipped=False, subscription_state=state, run_id=run, attempt=attempt, workflow_sha=job.sha)

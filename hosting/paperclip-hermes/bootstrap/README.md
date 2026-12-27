@@ -1113,7 +1113,8 @@ host is running or a start is logged. To retry:
 
 Only trusted receipts count: one whose oldest blob version is a complete fence
 record of the old target and whose run GitHub shows as a successful ph-move
-fence job. Hosts can write receipts (the backups SAS), so a receipt that is
+fence for the same two targets. GitHub writes the targets in the name of a job
+of that run (`run / resolve OLD to NEW`), so a host cannot forge them. Hosts can write receipts (the backups SAS), so a receipt that is
 shown to be false or out of date is ignored, stays in the vault and raises a
 `deploy-failed` alert keyed `fence-receipt-untrusted-<name>`: investigate it as
 a possible host compromise. A receipt for another destination refuses
