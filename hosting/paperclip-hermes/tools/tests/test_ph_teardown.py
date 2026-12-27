@@ -383,7 +383,7 @@ class ParkTests(TeardownTestCase):
         def event(operation, **changes):
             return lambda: self.extra_events.append(dict(self.event(operation, timestamp=self.now - timedelta(minutes=50)), **changes))
         cases = {
-            "an address that the park should have deleted": (lambda: self.extra_addresses.append(rw.PIP), "park state unexpected"),
+            "an address that no record names": (lambda: (self.extra_addresses.append(rw.PIP), self.records.pop(pending)), "park state unexpected"),
             "a second disk": (lambda: self.patch(mock.patch.object(deploy.azure, "az", lambda *a, **k: (
                 self.az(*a, **k) + ([{"id": "other"}] if a[:2] == ("disk", "list") else [])))),
                               "the resource group must hold only the data disk"),
@@ -433,6 +433,125 @@ class ParkTests(TeardownTestCase):
         self.disk_owned_at = (deleted + timedelta(minutes=2)).isoformat()
         self.assertIsNone(self.run_teardown(), self.stdout)
         self.assertIn("park-201-1.json", self.records)
+
+    def interrupt_the_park(self, *left):
+        """Azure deletes the VM, and the park apply then stops with these addresses still in state."""
+        def partial():
+            self.azure_deletes_the_vm()
+            self.vm_present, self.in_state, self.power, self.leftovers = False, False, None, list(left)
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        self.hooks["apply-park"] = partial
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        self.hooks.clear()
+        self.assertNotIn("park-" + KEY + ".json", self.records)
+        self.next_run()
+        self.log.clear()
+
+    def test_a_retry_finishes_a_park_that_stopped_after_the_vm_was_deleted(self):
+        """Issue 196: the retry deletes the rest and writes the receipt that a destroy needs."""
+        rest = (rw.NIC, rw.NSG, rw.VNET, rw.PIP)
+        for left in (*((address,) for address in rest), rest):
+            with self.subTest(left=left):
+                self.fresh()
+                os.environ["GITHUB_RUN_ID"] = w.RUN
+                self.interrupt_the_park(*left)
+                pending = self.records["park-pending-" + KEY + ".json"]
+                self.assertEqual(set(pending["deletes"]), {w.VM_ADDRESS, *rest})
+                with mock.patch.object(terraform, "host_plan", side_effect=terraform.host_plan) as planned:
+                    self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual([call.kwargs["override_replace"] for call in planned.call_args_list], [False])
+                self.assertIn("interrupted park finished: " + str(len(left)) + " deletes", self.stdout)
+                self.assert_order(self.index(lambda e: e[0] == "tf-plan" and e[2:5] == ("finish", False, True)),
+                                  self.index(lambda e: e[0] == "apply" and e[-1] == "finish"), self.written("park-201-1.json"))
+                self.assertEqual([e[-1] for e in self.log if e[0] == "apply"], ["finish"])
+                self.assertFalse([e for e in self.log if e[0] in ("start", "deallocate", "command", "tags")], self.log)
+                self.assertFalse([a for a in self.addresses() if a.startswith(teardown.PARK_DELETES)])
+                self.assertTrue(self.data_disk_present)
+                record = self.records["park-201-1.json"]
+                self.assertEqual({key: record[key] for key in ("vm_id", "vm_guid", "backup_id", "pending")},
+                                 {"vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": pending["backup_id"], "pending": KEY})
+        self.destroy_inputs(record["backup_id"])
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.data_disk_present)
+        with self.subTest("the run was cut off before it saved the state: Azure has nothing left to delete"):
+            self.fresh()
+            os.environ["GITHUB_RUN_ID"] = w.RUN
+            self.interrupt_the_park(w.VM_ADDRESS, *rest)
+            self.park_edit = lambda data: data.update(resource_changes=[c for c in data["resource_changes"] if c["change"]["actions"] == ["no-op"]])
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertIn("interrupted park finished: 0 deletes", self.stdout)
+            self.assertIn("park-201-1.json", self.records)
+        with self.subTest("a first install that never held data"):
+            self.fresh()
+            os.environ["GITHUB_RUN_ID"] = w.RUN
+            self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+            self.interrupt_the_park(rw.PIP)
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertIsNone(self.records["park-201-1.json"]["backup_id"])
+
+    def test_a_retry_deletes_only_what_the_interrupted_park_planned(self):
+        """Issue 196: without that proof the retry deletes nothing and writes no receipt."""
+        pending, incomplete, unexpected = "park-pending-" + KEY + ".json", "park-receipt-incomplete", "park-plan-unexpected"
+
+        def record(**changes):
+            return lambda: self.records[pending].update(changes)
+
+        def plan(*args, **kwargs):
+            return lambda: setattr(self, "park_edit", lambda data: data["resource_changes"].append(self.change(*args, **kwargs)))
+
+        def without(data):
+            data["resource_changes"] = [c for c in data["resource_changes"] if c["address"] != teardown.DATA_DISK]
+        cases = {
+            "no pending record": (lambda: self.records.pop(pending), "park state unexpected"),
+            "a pending record that has its receipt": (lambda: self.records.update(
+                {"park-" + KEY + ".json": dict(self.records[pending], parked_at=self.now.isoformat())}), "park state unexpected"),
+            "a pending record of another target": (record(target="other"), incomplete),
+            "a pending record of another disk": (record(disk="other"), incomplete),
+            "a pending record of another VM": (record(vm_id=w.vm_id("other")), incomplete),
+            "a pending record of an older release": (lambda: self.records[pending].pop("deletes"), unexpected),
+            "a malformed list of deletes": (record(deletes=[rw.PIP]), unexpected),
+            "another resource at the same address": (lambda: self.records[pending]["deletes"].update({rw.PIP: "other"}), unexpected),
+            "an unknown disk in the resource group": (lambda: self.patch(mock.patch.object(deploy.azure, "az", lambda *a, **k: (
+                self.az(*a, **k) + ([{"id": "other"}] if a[:2] == ("disk", "list") else [])))), "park state unexpected"),
+            "a VM started since": (lambda: self.extra_events.append(self.event("start/action", timestamp=self.now - timedelta(minutes=50))),
+                                   incomplete),
+            "a log that may be late": (lambda: setattr(self, "disk_owned_at", (self.now - timedelta(minutes=29)).isoformat()), incomplete),
+            "a plan that deletes an unknown network": (plan(rw.VNET + "[1]", ["delete"], before={"id": "other"}), unexpected),
+            "a plan that creates a public IP": (plan(rw.PIP + "[1]", ["create"], before={}), unexpected),
+            "a plan that creates a VM": (plan(w.VM_ADDRESS, ["create"]), unexpected),
+            "a plan that deletes a VM": (plan(w.VM_ADDRESS, ["delete"]), "plan-refused"),
+            "a plan that updates something else": (plan(rw.TIME, ["update"]), unexpected),
+            "a plan that deletes something else": (plan(rw.TIME, ["delete"]), unexpected),
+            "a plan that deletes the data disk": (plan(teardown.DATA_DISK, ["delete"]), "plan-refused"),
+            "a plan without the data disk": (lambda: setattr(self, "park_edit", without), unexpected),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                os.environ["GITHUB_RUN_ID"] = w.RUN
+                self.interrupt_the_park(rw.VNET, rw.PIP)
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), expected, self.stdout)
+                self.assertFalse([e for e in self.log if e[0] in ("write", "apply", "start", "deallocate")], self.log)
+                self.assertIn("teardown-failed", self.alert_kinds())
+                self.assertEqual(self.leftovers, [rw.VNET, rw.PIP])
+                self.assertTrue(self.data_disk_present)
+
+    def test_a_retry_that_is_interrupted_too_is_dispatched_again(self):
+        """Issue 196: the record of the first run still names what is left; the second run writes none."""
+        self.interrupt_the_park(rw.NSG, rw.VNET, rw.PIP)
+
+        def partial():
+            self.leftovers = [rw.PIP]
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        self.hooks["apply-finish"] = partial
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        self.assertFalse([e for e in self.log if e[0] == "write"], self.log)
+        self.hooks.clear()
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="202"):
+            self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertIn("interrupted park finished: 1 deletes", self.stdout)
+        self.assertEqual(self.records["park-202-1.json"]["pending"], KEY)
 
     def test_park_records_its_intent_before_the_apply(self):
         with self.losing("park-pending-"):

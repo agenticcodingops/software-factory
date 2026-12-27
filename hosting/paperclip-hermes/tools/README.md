@@ -672,7 +672,10 @@ disk is the only disk left, and write a park receipt. When the run stops after t
 checks and writes the receipt from the pending record. It does so only when Azure's Activity
 Log is readable, shows the deletion of the parked VM and shows no VM created, started or changed since the record. The
 disk must have been last in use more than 30 minutes ago, and at most 2 minutes after that deletion; otherwise it refuses `park-receipt-incomplete` and writes nothing
-(`teardown.unproven_park`). Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
+(`teardown.unproven_park`). When the apply itself stopped after Azure deleted the VM, the state still lists the rest. The
+next `mode=park` then first makes the same checks, plans again and deletes the rest (`teardown.finish_park`). That plan may
+delete only the addresses and resource IDs in `deletes` of the pending record (parks by v0.11.0 or earlier recorded none),
+and plan-guard runs without `--override-replace`, so it may not delete a VM. Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an
 open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
@@ -1025,6 +1028,15 @@ are closed with fixed text. A failed reopen leaves the open duplicate visible. T
 notification text. Recipient-unproven requires a reason. Kit stderr generates
 fixed text to avoid echoing possible host secrets. KINDS lists all 44 protocol
 notification kinds, including display-only merge-gate-missing.
+
+The text of `backup-failed` holds the time of the failure (`Failed at ...`). `ph-ops` closes the issue when the receipts have a
+data backup of the same `vm_id` that completed after that time, and the failure is not older than the VM. Apart from the
+marker, this time is the only thing that a workflow reads from the text of an alert, and it only closes that one issue. A time that
+is missing or wrong keeps it open.
+
+A key with a day, a stop or a backup ID closes with its own text when its record is too old to be read, but only in a run that could
+read all receipts. For `dead-man` and a stop, there must also be a later backup. `ph-cost-guard` closes the cost alerts of a target
+that has no VM, but not when Azure did not answer.
 
 `memory-kill` comes from the key `memory` of `sfctl status`, which older kits do not have. `ph-ops` opens it while a count of
 the last 7 days is above 0, and closes it when all three are 0 or when the VM is gone. Like every alert it is one issue without

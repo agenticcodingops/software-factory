@@ -355,10 +355,15 @@ def changes(data):
         yield address, actions, entry
 
 
-def inspect_park(data):
+def inspect_park(data, recorded=None):
+    """{address: resource ID} of what the park plan deletes.
+
+    recorded: the same map from the pending record of an interrupted park. The plan that finishes it may delete less, never
+    anything else.
+    """
     try:
-        deletes, disk = [], None
-        for address, actions, _ in changes(data):
+        deletes, disk = {}, None
+        for address, actions, entry in changes(data):
             if address == DATA_DISK:
                 disk = actions
             if "create" in actions:
@@ -367,11 +372,19 @@ def inspect_park(data):
                 continue
             if actions != ["delete"] or not address.startswith(PARK_DELETES):
                 raise ValueError()
-            deletes.append(address)
-        if disk != ["no-op"] or terraform.VM_ADDRESS not in deletes or not any(a.startswith(PUBLIC_IP_PREFIX) for a in deletes):
+            deletes[address] = (entry["change"].get("before") or {}).get("id")
+        if disk != ["no-op"]:
+            raise ValueError()
+        if recorded is None:
+            if terraform.VM_ADDRESS not in deletes or not any(a.startswith(PUBLIC_IP_PREFIX) for a in deletes):
+                raise ValueError()
+        elif not deletes.items() <= recorded.items():
             raise ValueError()
         return deletes
     except (ValueError, AttributeError, TypeError):
+        if recorded is not None:
+            raise deploy.refused("park-plan-unexpected", "the plan must delete only what the interrupted park planned to delete; "
+                                 "nothing was deleted") from None
         raise deploy.refused("park-plan-unexpected", "the park plan must delete only the VM, OS disk, NIC, public IP, NSG and network") from None
 
 
@@ -490,6 +503,36 @@ def complete_park(job, disk):
              + ("final backup " + pending["backup_id"] if pending["backup_id"] else "no final backup"))
 
 
+def finish_park(job, directory, disk, state):
+    """Issue 196: delete the rest of a park that stopped after Azure deleted the VM.
+
+    Only the pending record of that park allows it. Any other leftover stays, and check_parked then refuses. This writes no
+    pending record of its own: if it is interrupted too, the first record still names everything that is left.
+    """
+    t = job.target
+    if not any(address.startswith(PARK_DELETES) for address in state_list(directory, t)):
+        return
+    pending = unfinished_park(t, deploy.record_names(t))
+    if pending is None or disks(t) != [disk.lower()]:
+        return
+    reason = unproven_park(t, pending, disk)
+    if reason is not None:
+        raise deploy.refused("park-receipt-incomplete", "the last park did not finish, and this run deleted nothing: " + reason)
+    variables = config.load_host_variables(t)
+    data, source = custom_data_bytes(t, pending["vm_guid"], directory, variables, state)
+    job.line("park custom_data: " + source)
+    # Without override_replace, plan-guard also refuses to delete a VM: Azure has none, so the plan must not have one.
+    saved = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,
+                                variables=dict(variables, parked=True), custom_data=data)
+    try:
+        deletes = inspect_park(saved.data, pending.get("deletes") or {})
+        # Also without deletes: a run that was cut off can leave deleted resources in the state, and the apply removes them.
+        terraform.tf(directory, "apply", "-input=false", str(saved.path), target=t, identity="deploy")
+    finally:
+        saved.close()
+    job.line("interrupted park finished: " + str(len(deletes)) + " deletes")
+
+
 def park(job):
     t = job.target
     run, attempt = job.stamp()
@@ -497,7 +540,8 @@ def park(job):
     if vm is None:
         job.line("already parked: no VM")
         with deploy.host_stack(t) as directory:
-            disk, _ = disk_id(directory, t)
+            disk, state = disk_id(directory, t)
+            finish_park(job, directory, disk, state)
             check_parked(directory, t, disk)
         job.line("the data disk is retained and protected")
         complete_park(job, disk)
@@ -552,7 +596,8 @@ def _park(job, vm, run, attempt):
         try:
             deletes = inspect_park(saved.data)
             record = dict(target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup_id=backup["backup_id"] if backup else None,
-                          never_used=unused, disk=disk, run_id=run, attempt=attempt, sha=job.sha, recorded_at=now().isoformat())
+                          never_used=unused, disk=disk, deletes=deletes, run_id=run, attempt=attempt, sha=job.sha,
+                          recorded_at=now().isoformat())
             try:
                 deploy.write_record(t, "park-pending", run + "-" + attempt, record, create_only=True)
             except Exception:
