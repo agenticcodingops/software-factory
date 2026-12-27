@@ -1167,7 +1167,8 @@ kit's policy at every start; named profiles keep theirs, with every messaging
 platform switched off until you turn messaging back on). Nothing checks their content, so restore only a blob
 you expect: confirm its name and time against the nightly runs. That trust
 rests on the container's time-based immutability policy and the host holding a
-Create/Write-only SAS that can add blobs but not read, list or replace them.
+Create/Write-only SAS that cannot read, list or delete blobs. It can write to the
+name of an existing blob: that adds a newer version, and Azure keeps the old one until it is 30 days old.
 
 **Backups are encrypted, not signed.** The manifest's hashes prove the payloads
 match each other, not who made them: anyone with the public age recipient can
