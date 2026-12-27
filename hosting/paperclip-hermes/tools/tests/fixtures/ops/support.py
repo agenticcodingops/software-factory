@@ -76,7 +76,7 @@ class Fixture:
         self.patch(mock.patch.object(azure, "deallocate", side_effect=self.deallocate))
         self.patch(mock.patch.object(azure, "start", side_effect=self.start))
         self.patch(mock.patch.object(runcmd, "kit_status", side_effect=lambda t: self.record("kit_status", copy.deepcopy(self.kit))))
-        self.patch(mock.patch.object(runcmd, "health", side_effect=lambda t: self.record("health", copy.deepcopy(self.health))))
+        self.patch(mock.patch.object(runcmd, "health", side_effect=lambda t, unhealthy=False: self.record("health", copy.deepcopy(self.health))))
         self.patch(mock.patch.object(runcmd, "agent", side_effect=lambda t,c: self.record(c, RECIPIENT)))
         self.patch(mock.patch.object(ops, "read_receipts", side_effect=lambda t,**kw: self.record("read_receipts", copy.deepcopy(self.records))))
         self.patch(mock.patch.object(azure, "user_delegation_sas", side_effect=fixture_sas))

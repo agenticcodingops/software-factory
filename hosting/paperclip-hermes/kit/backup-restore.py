@@ -37,6 +37,7 @@ spec = importlib.util.spec_from_file_location('hermes_providers', KIT / 'contain
 providers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(providers)
 LOCK_DIR = Path('/run/paperclip-hermes')
+UPDATE_UNIT = 'paperclip-hermes-update.service'
 BACKUP_ENV_FILE = Path('/etc/paperclip-hermes/backup.env')
 # The Compose project sfctl, the backups and upgrades manage.
 PROJECT = 'paperclip-hermes'
@@ -880,6 +881,46 @@ def clear_stale(parent):
             print('Removed stale private staging ' + path.name, file=sys.stderr)
 
 
+def update_phase():
+    try:
+        return (LOCK_DIR / 'update-phase').read_text()
+    except OSError:
+        return None
+
+
+def update_runs():
+    # The update of Docker and Tailscale often runs just after the start of the host, when a workflow sends its first
+    # commands. They wait while it holds the lock, for at most 50 minutes. The file alone can be left from a run that was killed.
+    if update_phase() != 'locked':
+        return False
+    try:
+        return run(['systemctl', 'show', '--property=ActiveState', '--value', UPDATE_UNIT]).strip() == 'activating'
+    except Interrupted:
+        raise
+    except RecoveryError:
+        return False
+
+
+def wait_for_update():
+    """Wait until the update that the host missed while it was off can restart nothing any more.
+
+    It can still wait for the network, or for the lock that this command would take, and restart Docker just after the start
+    of the applications. This does not wait for the end of the unit: its health check needs the applications.
+    """
+    while True:
+        ended = update_phase() == 'done'
+        try:
+            state = dict(line.split('=', 1) for line in run(['systemctl', 'show', '--property=ActiveState,Job', UPDATE_UNIT]).splitlines())
+        except Interrupted:
+            raise
+        except (RecoveryError, ValueError):
+            return
+        # A unit that waits for another one is still 'inactive', but it has a job. Then 'done' is of an older run.
+        if state.get('ActiveState') == 'activating' and ended or state.get('ActiveState') != 'activating' and state.get('Job', '0') in ('', '0'):
+            return
+        time.sleep(2)
+
+
 @contextmanager
 def locked():
     import fcntl
@@ -891,10 +932,19 @@ def locked():
     descriptor = os.open(LOCK_DIR / 'op.lock',
                          os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RecoveryError('Another host operation is running') from None
+        busy = False
+        while True:
+            # Asked before the next try: an update that has just ended is then no refusal.
+            updating = busy and update_runs()
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if busy and not updating:
+                    raise RecoveryError('Another host operation is running') from None
+            if updating:
+                time.sleep(2)
+            busy = True
         yield descriptor
     finally:
         os.close(descriptor)

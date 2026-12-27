@@ -32,6 +32,9 @@ CGROUP = Path('/sys/fs/cgroup')
 # apt reads this directory in the order of the names, and a later value wins: https://manpages.ubuntu.com/manpages/noble/en/man5/apt.conf.5.html
 APT_CONF = Path('/etc/apt/apt.conf.d')
 REBOOT_CONF = '52paperclip-hermes-reboot'
+# Ubuntu writes this file when an installed update needs a reboot. /run is empty after it.
+REBOOT_REQUIRED = Path('/run/reboot-required')
+SBIN = Path('/usr/local/sbin')
 DOCKER_DAEMON = Path('/etc/docker/daemon.json')
 # The host agent reads the same file with the same checks (terraform/modules/host/bootstrap/sf-host-agent).
 SOURCE_FILE = Path('/etc/software-factory-source')
@@ -656,7 +659,9 @@ def health(expected=None):
         checks['docker_ipv6_off'] = False
     hostname = settings().get('TAILSCALE_HOSTNAME')
     checks['tailscale_serve'] = bool(hostname) and bool(installed) and routes_saved(installed, hostname)
-    ok = all(value for key, value in checks.items() if key != 'metadata_drop_counters')
+    # Only shown: a setting of Ubuntu must not refuse an upgrade.
+    checks['security_updates'] = security_updates()
+    ok = all(value for key, value in checks.items() if key not in ('metadata_drop_counters', 'security_updates'))
     result = {'healthy': ok, 'checks': checks}
     encoded = json.dumps(result, separators=(',', ':'))
     if len(encoded.encode()) >= 4096:
@@ -1132,8 +1137,40 @@ def memory_status():
     return result
 
 
+def security_updates():
+    # Ubuntu installs its security updates when the setting and the main switch are on, the package is there and its timer
+    # runs. A main switch without a value is on.
+    value = probe(['apt-config', 'dump', '--format', '%v%n', 'APT::Periodic::Unattended-Upgrade'])
+    return (value not in (None, '', '0') and probe(['apt-config', 'dump', '--format', '%v%n', 'APT::Periodic::Enable']) not in (None, '0')
+            and probe(['systemctl', 'is-enabled', 'apt-daily-upgrade.timer']) == 'enabled'
+            and probe(['dpkg-query', '--show', '--showformat=${db:Status-Status}', 'unattended-upgrades']) == 'installed')
+
+
+def host_config():
+    return json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
+
+
+def write_host_config(config):
+    atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
+
+
+def update_status():
+    # The record of paperclip-hermes-update.service: how its last run ended, when, when a run was last complete, and how many
+    # packages it left out because they are held.
+    try:
+        record = json.loads(r.read_private(STATE / 'last-update.json'))
+    except (r.RecoveryError, OSError, ValueError):
+        record = {}
+    try:
+        docker = host_config().get('docker_updates', True)
+    except (OSError, ValueError):
+        docker = None  # status must still report
+    return {**{key: record.get(key) for key in ('result', 'at', 'current_at', 'held')}, 'docker': docker,
+            'security_updates': security_updates(), 'reboot_waits': REBOOT_REQUIRED.exists()}
+
+
 def configure_host(prepare_only=False, keep_timer=False):
-    config = json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
+    config = host_config()
     zone = config.get('timezone', 'Etc/UTC')
     if not re.fullmatch(r'[A-Za-z0-9_+/-]+', zone) or '..' in zone:
         r.fail('Invalid timezone')
@@ -1143,7 +1180,11 @@ def configure_host(prepare_only=False, keep_timer=False):
         r.fail('Invalid shutdown_time')
     hours, minutes = map(int, shutdown.split(':'))
     backup_minute = (hours * 60 + minutes - 45) % 1440
-    for unit, minute in (('paperclip-hermes-backup', backup_minute), ('paperclip-hermes-reboot', reboot_minute(backup_minute))):
+    reboot = reboot_minute(backup_minute)
+    # The update of Docker and Tailscale comes one hour before the reboot. At its next start, a server that was off does it.
+    atomic_write(SBIN / 'paperclip-hermes-update', (KIT / 'systemd/paperclip-hermes-update.py').read_bytes(), 0o755)
+    for unit, minute in (('paperclip-hermes-backup', backup_minute), ('paperclip-hermes-reboot', reboot),
+                         ('paperclip-hermes-update', (reboot - 60) % 1440)):
         timer = (KIT / f'systemd/{unit}.timer').read_text()
         timer = re.sub(r'OnCalendar=.*', f'OnCalendar=*-*-* {minute//60:02}:{minute%60:02}:00 {zone}', timer)
         for name, text in ((unit + '.timer', timer), (unit + '.service', (KIT / f'systemd/{unit}.service').read_text())):
@@ -1154,6 +1195,10 @@ def configure_host(prepare_only=False, keep_timer=False):
     # The timer comes first: a run that stops in between leaves both ways to reboot, never none.
     r.run(['systemctl', 'enable', '--now', 'paperclip-hermes-reboot.timer'])
     atomic_write(APT_CONF / REBOOT_CONF, REBOOT_SETTINGS, 0o644)
+    # This does not start an update now: a timer with Persistent=true counts from the first time that it is on.
+    r.run(['systemctl', 'enable', '--now', 'paperclip-hermes-update.timer'])
+    if not security_updates():
+        print('Warning: the automatic security updates of Ubuntu are off', file=sys.stderr)
     if keep_timer:
         return
     if not prepare_only and (HOST / 'backup.env').exists():
@@ -1181,8 +1226,8 @@ def configure_install(args):
     # bootstrap.sh follows and starts the applications: 'sfctl recover' needs the containers of a backup that was cut off.
     if r.interrupted_operation(STATE / 'service-op.json') is not None:
         r.fail('A backup or restore was cut off; run sfctl recover first')
-    config = {name: values[name] for name in ('target', 'vm_id', 'timezone', 'shutdown_time')}
-    atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
+    write_host_config({name: value for name, value in host_config().items() if name == 'docker_updates'}
+                      | {name: values[name] for name in ('target', 'vm_id', 'timezone', 'shutdown_time')})
     update_settings(COMPOSE_PROFILES=values['apps'], FIXTURE_REPOSITORY=values['fixture_repository'],
                     HERMES_MODEL=values['hermes_model'], HERMES_PROVIDER=provider if provider != 'openai' else None,
                     HERMES_AZURE_RESOURCE=chosen['hermes_azure_resource'])
@@ -1244,6 +1289,8 @@ def main():
     cmd.add_argument('name')
     cmd.add_argument('--stdin', action='store_true')
     sub.add_parser('start-services')
+    cmd = sub.add_parser('docker-updates')
+    cmd.add_argument('mode', choices=['on', 'off'])
     sub.add_parser('claim-url')
     sub.add_parser('set-backup-credential')
     sub.add_parser('delivery-recipient')
@@ -1290,6 +1337,7 @@ def main():
         # Issue 127: the workflow checks this key before it asks this kit for restore.sh --activate and restore-abort.
         result['restore-activate'] = True
         result['memory'] = memory_status()
+        result['updates'] = update_status()
         # Compact: Azure returns only 4 KB of the output.
         print(json.dumps(result, separators=(',', ':')))
         return 0
@@ -1309,6 +1357,8 @@ def main():
                 r.fail('Restored stack is unhealthy')
             journal('rolled-back', **operation_fields(read_operation()))
         return 0
+    if args.command == 'start-services':
+        r.wait_for_update()
     with r.locked() as lock_fd:
         if args.command == 'prepare-config':
             prepare_config()
@@ -1378,6 +1428,8 @@ def main():
             update_settings(KIT_MESSAGING_OFF='1' if args.mode == 'off' else None)
             try_install_slices()  # a restore can bring other applications than the host was prepared for
             r.Compose(KIT, 'paperclip-hermes')('up', '-d', '--wait')
+        elif args.command == 'docker-updates':
+            write_host_config(host_config() | {'docker_updates': args.mode == 'on'})
         elif args.command == 'start-services':
             start_services()
         elif args.command == 'claim-url':
