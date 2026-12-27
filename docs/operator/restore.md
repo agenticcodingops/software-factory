@@ -215,7 +215,7 @@ You install the release that **made the backup**. A kit only restores a backup o
    can refuse with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, `ph-power` does not
    work, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
    deletes each old one 45 days after it was made.
-5. Write new dates in `cost-query.json` ([A7](first-install.md#a7-create-the-cost-query)).
+5. Make `cost-query.json` again, with new dates ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
    [A8](first-install.md#a8-create-the-vault-and-identities-trust) with one more option,
    `--role-home-target`. Its value is `role_home_target` in `config/instance.tfvars.json`: the **first** target

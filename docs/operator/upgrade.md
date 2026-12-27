@@ -106,7 +106,7 @@ move a workflow.
 3. Do [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe). Stay on this branch, and do not run `git pull`
    after the merge in A6.
 4. Run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) again, first dry, then with
-   `--apply`. In a new billing period, first change the dates in `cost-query.json`
+   `--apply`. In a new billing period, first make `cost-query.json` again
    ([A7](first-install.md#a7-create-the-cost-query)).
 5. Do steps 4 and 5 of [A10](first-install.md#a10-federate-tailscale-tailscale), with a new Tailscale API token.
 
