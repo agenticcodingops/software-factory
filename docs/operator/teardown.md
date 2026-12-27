@@ -80,7 +80,7 @@ If the run stops:
 | --- | --- |
 | `refused: ... invalid-input: confirm` or `confirm_destroy` | retype the confirmation exactly |
 | `refused: ... backup-receipt-required` | nothing was deleted: there is no final backup and the host is not proved empty. Read the guidance on the line; for a stopped first install see [Remove a first install that stopped](#remove-a-first-install-that-stopped) |
-| `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
+| `refused: ... final-backup-failed` | nothing was deleted; dispatch again. One possible cause: Paperclip or Hermes started again while the backup ran. The backup then misses data, so it does not count |
 | any other stop after a line that starts with `deallocated` and before `preparatory apply`, without one of the lines below | nothing was deleted, the VM is off and its applications stay stopped. Dispatch again: the new run takes a new final backup if the host had one, and does not start the applications |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |

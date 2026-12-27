@@ -1744,15 +1744,29 @@ class PreStopRetakeTests(unittest.TestCase):
             with self.subTest(reason), contextlib.redirect_stderr(io.StringIO()):
                 self.retake('7-1', allowed=False, reason=reason, during_upload=['paperclip'] * 2)
 
+    def test_a_final_backup_fails_when_an_application_started_again(self):
+        # Issue 168: the application is stopped again before the receipt, but the archive misses what it wrote.
+        for service in ('paperclip', 'hermes'):
+            with self.subTest(service):
+                self.retake('8-1', allowed=False, reason='final', started_again=[service])
+
+    def test_other_starts_during_the_upload_do_not_fail_the_backup(self):
+        for reason, service in (('final', 'caddy'), ('final', 'sandbox'), ('pre-stop', 'paperclip'), ('pre-stop', 'hermes')):
+            with self.subTest(reason=reason, service=service):
+                self.retake('7-1', allowed=True, reason=reason, started_again=[service])
+
+    def test_a_repeated_final_backup_fails_when_an_application_started_again(self):
+        self.retake('8-1', allowed=True, reason='final', started_in_repeat=['hermes'])
+
     def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop', survivor=(),
-               during_upload=()):
+               during_upload=(), started_again=(), started_in_repeat=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upload, work, volume = root / 'upload', root / 'work', root / 'volume'
             for path in (upload, work, volume):
                 path.mkdir()
             running = {'postgres', *recovery.SERVICES}
-            calls, survivors = [], list(survivor)
+            calls, survivors, starts = [], list(survivor), dict.fromkeys(recovery.SERVICES, 0)
             def compose(*args, **kwargs):
                 calls.append(args)
                 if args[:3] == ('ps', '--services', '--status'):
@@ -1776,6 +1790,8 @@ class PreStopRetakeTests(unittest.TestCase):
             fake.hermes.side_effect = lambda stage, *args: (stage / 'hermes.zip').write_bytes(b'fixture')
             def run(args, **kwargs):
                 if args[:2] == ['docker', 'inspect']:
+                    if 'StartedAt' in args[3]:
+                        return args[4] + ' start ' + str(starts[args[4].removeprefix('fixture-')]) + '\n'
                     return 'healthy\n'
                 if '-cf' in args:
                     Path(args[args.index('-cf') + 1]).write_bytes(b'fixture files')
@@ -1791,10 +1807,12 @@ class PreStopRetakeTests(unittest.TestCase):
                                        reason=reason, stop_operation_id=stop, target=None, vm_id=None, canary=False,
                                        command='backup', _track_service_operation=True)
             operation = root / 'state/service-op.json'
-            published, outage = [], []
+            published, outage, again = [], [], list(started_again)
             def publish(args, key, container, archive, name, record, still_stopped):
                 if outage:
                     raise recovery.RecoveryError(outage.pop())
+                for service in again:  # it starts and is over before the check
+                    starts[service] += 1
                 running.update(during_upload)
                 survivors.extend(during_upload)
                 still_stopped()
@@ -1823,6 +1841,16 @@ class PreStopRetakeTests(unittest.TestCase):
                     self.assertEqual(running, {'postgres', *recovery.SERVICES})  # the applications run again
                     self.assertEqual(json.loads(operation.read_text())['phase'], 'complete')
                     return
+                if started_again and not allowed:
+                    with self.assertRaisesRegex(recovery.RecoveryError, 'Started again during the final backup: ' + started_again[0]):
+                        recovery.backup(arguments())
+                    self.assertEqual(published, [])
+                    self.assertEqual(running, {'postgres', *recovery.SERVICES})  # a new final backup needs the whole stack
+                    self.assertEqual(json.loads(operation.read_text())['phase'], 'complete')
+                    again.clear()
+                    recovery.backup(arguments(second))
+                    self.assertEqual((len(published), running), (1, {'postgres'}))
+                    return
                 recovery.backup(arguments())
                 self.assertEqual(len(published), 1)
                 self.assertEqual(running, {'postgres'})  # the writers stay stopped after a pre-stop backup
@@ -1837,13 +1865,19 @@ class PreStopRetakeTests(unittest.TestCase):
                         recovery.backup(arguments(second))
                     self.assertEqual(json.loads(operation.read_text())['phase'], 'complete')
                     self.assertEqual(running, {'postgres'})
+                if started_in_repeat:
+                    again.extend(started_in_repeat)
+                    with self.assertRaisesRegex(recovery.RecoveryError, 'Started again during the final backup: hermes'):
+                        recovery.backup(arguments(second))
+                    self.assertEqual((len(published), running), (1, {'postgres'}))  # the applications stay stopped
+                    again.clear()
                 if allowed:
                     recovery.backup(arguments(second))
                     self.assertEqual(len(published), 2)
                     self.assertEqual(running, {'postgres'})
                     self.assertEqual([call for call in calls if call[0] == 'up'], [])  # no writer ever starts
                     self.assertTrue(any('pg_dump' in call for call in calls))
-                    self.assertEqual(fake.hermes.call_count, 3 if fail_first else 2)
+                    self.assertEqual(fake.hermes.call_count, 3 if fail_first or started_in_repeat else 2)
                     # A crash of the retake recovers like one of the first backup: with every service.
                     record = json.loads(operation.read_text())
                     self.assertEqual((record['phase'], set(record['previous_running'])),
