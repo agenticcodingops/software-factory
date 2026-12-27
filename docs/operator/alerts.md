@@ -61,7 +61,7 @@ public. Leave out your names, addresses, IDs and the content of your data.
 | `trust-drift` (the title is `Trust drift`) | Azure differs from the trust configuration on `main` | if a pull request that changes `config/instance.tfvars.json` is open after a trust run, merge it first. Otherwise run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) with `--apply` | Yes, after the next daily run without a change |
 | `agent-unavailable` | the server did not answer the workflow | `ph-ops` tries again. If it stays for a day, start the server with `ph-power`. On a first install, see [B4](first-deploy.md#b4-when-the-run-stops) | Yes for the one from `ph-ops`. One from another workflow: by hand |
 | `host-uninitialized` | the server has no complete install and no backup yet | finish the install ([B4](first-deploy.md#b4-when-the-run-stops)) | Yes for the one from `ph-ops`. One from another workflow: by hand |
-| `selftest-failed` | a `ph-selftest` run found a fault | read the run and report it | By hand |
+| `selftest-failed` | a `ph-selftest` run found a fault. The text names the test | [Run the self-tests](live-checks.md#run-the-self-tests), the table at its end | By hand |
 
 ## Queue and cancelled runs
 
