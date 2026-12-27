@@ -548,6 +548,8 @@ class SwitchTests(VaultMoveTestCase):
             "a commit that the source does not have": (lambda: self.kits.clear(), "vault-move-no-restorable-archive"),
             "a kit that did not know its commit": (lambda: self.blob_props["metadata"].update(kit_commit="unknown"),
                                                    "vault-move-no-restorable-archive"),
+            "only a canary, which holds no data": (lambda: self.blob_props["metadata"].update(reason="canary"),
+                                                   "vault-move-no-restorable-archive"),
             "unreadable metadata": (lambda: self.failing.add("blob-show"), "archive-kit-unavailable"),
             "GitHub does not answer": (lambda: self.failing.add("kit-control"), "archive-kit-unavailable"),
         }

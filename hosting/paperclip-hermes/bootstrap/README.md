@@ -786,9 +786,9 @@ it with `delegation_probe=true`).
    paused, commit the new `config/receipts/vault-move.json`, then dispatch switch
    again. The check runs once per switch run; from then until the merge only
    the pause protects the states.
-   Switch also refuses `vault-move-no-restorable-archive` when no copied archive
-   comes from a kit of v0.10.0 or later: verify (step 8) could not restore any of
-   them. So take a good backup with such a kit before step 3. After the fence, new
+   Switch also refuses `vault-move-no-restorable-archive` when no copied backup
+   with data comes from a kit of v0.10.0 or later: verify (step 8) could not restore
+   any of them. A canary holds no data and does not count. So take a good backup with such a kit before step 3. After the fence, new
    backups go to the destination, and verify does not accept them.
    The switch job holds `deploy` on both sides only for this lineage and serial
    read, because `plan` has no `ph-vault-move` federation; the job stays in

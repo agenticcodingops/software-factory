@@ -388,7 +388,7 @@ def source_state_changes(target, receipt):
 
 
 KIT_CONTROL = "hosting/paperclip-hermes/kit/kit-control.py"
-NO_RESTORABLE = ("no copied archive comes from a kit that can activate a restore (restore-activate, v0.10.0 or later), so "
+NO_RESTORABLE = ("no copied backup with data comes from a kit that can activate a restore (restore-activate, v0.10.0 or later), so "
                  "phase=verify could never finish; nothing was pushed (README Vault migration, step 7)")
 
 
@@ -411,7 +411,10 @@ def require_restorable(target, account, archives):
     try:
         source = selfref.verify()["workflow_repository"]
         for name in archives:
-            sha = (azure.blob_properties(target, account, "backups", name, identity="mint")["metadata"] or {}).get("kit_commit")
+            meta = azure.blob_properties(target, account, "backups", name, identity="mint")["metadata"] or {}
+            if meta.get("reason") == "canary":
+                continue  # it proves the credential and holds no data
+            sha = meta.get("kit_commit")
             if not isinstance(sha, str) or not re.fullmatch(restore.SHA, sha):
                 continue  # the kit writes "unknown" when it does not know its commit
             if sha not in known:
