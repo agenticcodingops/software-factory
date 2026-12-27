@@ -5,10 +5,10 @@ job, 3, 5 and 6 in the hostless plan job (test 3 reads the backup account with
 the plan identity's Reader on the vault resource group; deploy has no read there). Each test is a function over an injected
 transport and returns (result, reason) with result pass, fail or unavailable and
 a fixed reason; any exception is fail. Tests 4-7 use the private saved-plan
-helpers plan.py uses (terraform._saved_plan(..., speculative=True) and
-terraform._guard): host_plan needs a host job and tailnet_plan applies. Test 4
-proves a speculative plan of the tag:pcpilot key, not a live mint (a recorded
-weakening).
+helpers plan.py uses (terraform._saved_plan and terraform._guard): host_plan
+needs a host job and tailnet_plan applies. Tests 5 and 6 plan as ph-plan does.
+Tests 4 and 7 make a speculative plan, without a refresh. Test 4 proves a plan
+of the tag:pcpilot key, not a live mint (a recorded weakening).
 
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block
 https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list
@@ -67,8 +67,9 @@ class Transport:
             (directory / "imports.tf").write_text(imports, encoding="ascii")
             if identity == "plan":
                 planmod.init(directory, "tailnet", self.target, "vault")
-            else:
-                deploy._init(directory, "tailnet", self.target, "vault")
+                # Not speculative: without a refresh the provider never reads the settings, so no scope for them is tested.
+                return _guarded(planmod.saved(directory, variables, self.target, "vault"))
+            deploy._init(directory, "tailnet", self.target, "vault")
             return _speculative(directory, variables, self.target, identity, "vault")
 
     def host_plan(self):
@@ -102,7 +103,10 @@ class Transport:
 
 
 def _speculative(directory, variables, target, identity, side):
-    saved = terraform._saved_plan(directory, variables, target=target, identity=identity, side=side, speculative=True)
+    return _guarded(terraform._saved_plan(directory, variables, target=target, identity=identity, side=side, speculative=True))
+
+
+def _guarded(saved):
     try:
         terraform._guard(saved)
         return saved.data

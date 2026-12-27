@@ -4,12 +4,14 @@ Tests take an injected transport; the host job runs against the offline world
 (fixtures/deploy/world.py). selftest.now is patched; nothing leaves the process.
 """
 
+import contextlib
 from datetime import timedelta
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -132,6 +134,28 @@ class SelftestTestCase(World, unittest.TestCase):
                     mock.patch.object(selftest, "_speculative") as plan:
                 selftest.Transport(w.TARGET).host_plan()
                 self.assertEqual(plan.call_args.args[1]["vm_size"], expected)
+
+    def test_the_plan_of_self_tests_5_and_6_reads_the_live_tailnet(self):
+        for environment, refresh in (("plan", True), ("production", False)):
+            calls = []
+
+            def tf(directory, *args, **auth):
+                calls.append((args, auth["identity"]))
+                return json.dumps({"resource_changes": []})
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            with self.subTest(environment), mock.patch.object(selftest.terraform, "tf", tf), \
+                    mock.patch.object(deploy, "tailnet_variables", return_value=({}, "")), \
+                    mock.patch.object(deploy, "tailnet_environment", contextlib.nullcontext), \
+                    mock.patch.object(selftest.planmod, "tailnet_environment", contextlib.nullcontext), \
+                    mock.patch.object(selftest.planmod, "stack_copy", lambda stack: contextlib.nullcontext(Path(directory.name))), \
+                    mock.patch.object(selftest.planmod, "terraform_path"), mock.patch.object(selftest.planmod, "init"), \
+                    mock.patch.object(deploy, "_init"):
+                selftest.Transport(w.TARGET).tailnet_plan(issue_join_key=False, environment=environment)
+                ((args, identity),) = [call for call in calls if call[0][0] == "plan"]
+                self.assertEqual("-refresh=false" not in args, refresh, args)
+                self.assertIn("-lock=false", args)
+                self.assertEqual(identity, "plan" if refresh else "deploy")
 
     def test_job_placement(self):
         self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))
