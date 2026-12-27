@@ -17,7 +17,7 @@ Read this page before you install. It says what the first installable release do
 | Restore a backup with a workflow | `ph-restore phase=restore` refuses `restore-fetch-unavailable` | [123](https://github.com/agenticcodingops/software-factory/issues/123) |
 | Let the workflows manage a restored or rebuilt host again | `ph-deploy` refuses `restore-required` | [124](https://github.com/agenticcodingops/software-factory/issues/124) |
 | Delete the host's tailnet device automatically | A teardown leaves the device, and [you delete it by hand](../operator/teardown.md#delete-the-tailnet-device-by-hand) | [125](https://github.com/agenticcodingops/software-factory/issues/125) |
-| Move a host to another subscription | `ph-move` refuses at its first phase, before it changes anything ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)) | [97](https://github.com/agenticcodingops/software-factory/issues/97), [139](https://github.com/agenticcodingops/software-factory/issues/139) |
+| Move a host to another subscription | `ph-move` refuses at its first phase, before it changes anything ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)) | [139](https://github.com/agenticcodingops/software-factory/issues/139) |
 | Finish a move of the vault | The last phase, verify, refuses, because it needs the same restore step. Do not start a vault move | [123](https://github.com/agenticcodingops/software-factory/issues/123) |
 
 What this means for you:
@@ -97,21 +97,23 @@ Risks that the design accepts:
 
 ## Open issues that matter to a user
 
-All of these were open on 2026-12-25. The link shows the state now.
+All of these were open on 2026-12-27. The link shows the state now.
 
 | Issue | What it means |
 | --- | --- |
 | [123](https://github.com/agenticcodingops/software-factory/issues/123) | Turn on the restore of a backup by workflow, after its live checks |
 | [124](https://github.com/agenticcodingops/software-factory/issues/124) | Let the workflows manage a restored host again, after the operator's decision |
 | [125](https://github.com/agenticcodingops/software-factory/issues/125) | Turn on the automatic delete of the tailnet device |
-| [97](https://github.com/agenticcodingops/software-factory/issues/97), [139](https://github.com/agenticcodingops/software-factory/issues/139) | What a move to another subscription still needs |
+| [139](https://github.com/agenticcodingops/software-factory/issues/139) | What a move to another subscription still needs |
 | [93](https://github.com/agenticcodingops/software-factory/issues/93) | Follow-ups for the vault move |
-| [90](https://github.com/agenticcodingops/software-factory/issues/90) | Follow-ups for teardown and restore |
-| [58](https://github.com/agenticcodingops/software-factory/issues/58), [86](https://github.com/agenticcodingops/software-factory/issues/86) | Follow-ups for the ops and deploy workflows |
 | [211](https://github.com/agenticcodingops/software-factory/issues/211) | The mode for 24 hours a day: what must be proven on a real server |
 | [212](https://github.com/agenticcodingops/software-factory/issues/212) | Changing the size of the host: what must be proven on a real server |
 | [186](https://github.com/agenticcodingops/software-factory/issues/186) | The stop by an Azure budget takes no backup. The missing mail is solved in the code |
-| [159](https://github.com/agenticcodingops/software-factory/issues/159) | What to do with a first install that stopped halfway |
+| [187](https://github.com/agenticcodingops/software-factory/issues/187) | After the first deploy, `ph-tailnet-import` cannot repair the policy of the tailnet. [Break glass](../operator/break-glass.md) has another way, which nobody has tried on a real tailnet |
+| [200](https://github.com/agenticcodingops/software-factory/issues/200) | No workflow deletes a server that another one replaced. You can mark it so that no workflow starts it |
+| [280](https://github.com/agenticcodingops/software-factory/issues/280) | Two risks that the operator of this project must accept or change: new versions of actions, Terraform and npm packages have no waiting time, and a hacked server could hide that its backups stopped |
+| [283](https://github.com/agenticcodingops/software-factory/issues/283) | Install, upgrade, rollback, park and destroy must be proven on a real server |
+| [284](https://github.com/agenticcodingops/software-factory/issues/284) | The restore of an old backup after a change of the backup key, and a vault move, must be proven on real Azure |
 | [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |
 | [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: the rest of the documentation |
 | [12](https://github.com/agenticcodingops/software-factory/issues/12) | Tracking issue. WP10 and WP12 to WP16 are tracked outside this repository |
