@@ -1302,7 +1302,7 @@ after installing the supplied default, before enabling it. Edit only the install
 copy and keep the kit checkout unmodified: restore compares the kit's code byte
 for byte with the checkout of the recorded commit, and the manifest's `kit_modified` flag
 records local changes under the kit directory (files elsewhere in the clone
-do not count). Restore does not compare or install the units.
+do not count). The blob metadata and the receipt show the same flag as text: `true`, `false` or `unknown`. Restore does not compare or install the units.
 
 ~~~sh
 sudo install -m 0644 systemd/paperclip-hermes-backup.service /etc/systemd/system/
@@ -1482,11 +1482,12 @@ sudo rm -f -- /run/paperclip-hermes/restore.key
 
 `--staged` requires the identity under `/run` and removes it on success or failure,
 and with it an archive in `/data/restore-staged`, which only that identity opens.
-`--verify-only` decrypts and validates the manifest and every payload hash without
-creating a Compose project or starting any service; it still requires `--fenced`
-and the required target argument. A verification with `--staged` consumes the
-identity too, so generate a new ephemeral identity and re-encrypt again before a
-subsequent full restore. Local offline drills use throwaway identities and may
+`--verify-only` decrypts the archive and makes every check that a restore makes before its
+import: the manifest, every payload hash, the archived kit code against this kit, the image
+pins and the settings. It also requires what `--activate` needs: an unmodified kit at a known
+commit. It creates no Compose project, starts no service, and leaves the target, the records
+and the one-use identity as they are, so you can run it beside the present project. It still
+requires `--fenced` and the target argument. Local offline drills use throwaway identities and may
 omit `--staged`.
 
 `--activate` makes the installed kit run the restored system (issue 127). The kit

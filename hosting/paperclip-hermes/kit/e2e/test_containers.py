@@ -211,9 +211,13 @@ def test_cross_version_restore(installation):
     times = {'backup': time.monotonic() - started}
     archive=next(uploads.glob('*.age'))
     candidate_control=load(candidate)
-    args=candidate_control.r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'wrong'),'--project','sf-e2e-wrong','--work-dir',str(root)])
-    with pytest.raises(candidate_control.r.RecoveryError,match='different kit code'):
-        candidate_control.r.restore(args)
+    for extra in ([], ['--verify-only']):
+        args=candidate_control.r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'wrong'),'--project','sf-e2e-wrong','--work-dir',str(root),*extra])
+        with pytest.raises(candidate_control.r.RecoveryError,match='different kit code'):
+            candidate_control.r.restore(args)
+    # Issue 199: beside the running project, and it creates nothing.
+    r.restore(r.parser().parse_args(['restore','--fenced','--verify-only','--archive',str(archive),'--identity',str(identity),'--target',str(root/'restored'),'--project','sf-e2e-restored','--work-dir',str(root)]))
+    assert not (root/'restored').exists() and not r.project_exists('sf-e2e-restored') and sentinel(compose)=='previous'
     args=r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'restored'),'--project','sf-e2e-restored','--work-dir',str(root)])
     compose('stop','--timeout','90')
     args._track_service_operation = True

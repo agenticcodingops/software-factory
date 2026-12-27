@@ -64,7 +64,7 @@ step gave it that right.
    az storage blob list --auth-mode login --subscription <vault-subscription-id> \
      --account-name <prefix>backups --container-name backups \
      --prefix backups/paperclip-hermes- --include m \
-     --query "sort_by([].{completed:metadata.completed_at, reason:metadata.reason, target:metadata.target, kit:metadata.kit_commit, name:name}, &name)" \
+     --query "sort_by([].{completed:metadata.completed_at, reason:metadata.reason, target:metadata.target, kit:metadata.kit_commit, modified:metadata.kit_modified, name:name}, &name)" \
      -o table
    ```
 
@@ -73,6 +73,10 @@ step gave it that right.
 2. Choose one:
    - the server is gone: the newest one;
    - the data is bad: the newest one that is **older** than the bad change.
+
+   Its `modified` must be `false`. With `true` or `unknown`, somebody may have changed the kit files on the server that
+   made it, and a restore can refuse it: choose another one. If there is none, stop and report, and delete nothing. If
+   `modified` is empty, the backup is from v0.11.0 or earlier: item 7 looks inside it.
 
 3. Write down its `name` and its `kit`. Set the name:
 
@@ -107,15 +111,15 @@ step gave it that right.
    `age` asks for the passphrase of the key file. Expected: `OPENS`. A message that no identity
    matched the recipients means that another key made this backup: look for the older key file.
 
-7. Check which kit made it. This writes nothing to the disk either:
+7. Only if `modified` was empty in item 1: look for the same value inside the backup. This writes nothing to the disk
+   either:
 
    ```sh
    age --decrypt --identity <key-file> "$HOME/sf-restore/backup.tar.age" | tar -xOf - manifest.json | grep '"kit_'
    ```
 
-   Expected: `"kit_commit"` with the `kit_commit` of item 4, and `"kit_modified": false`. With `true` or `"unknown"`,
-   somebody may have changed the kit files on that server. The restore can refuse such a backup, but only **after** you
-   deleted the present data. Choose another backup. If there is none, stop and report, and delete nothing.
+   Expected: `"kit_commit"` with the `kit_commit` of item 4, and `"kit_modified": false`. With another value, do what
+   item 2 says.
 
 `age` takes the encrypted key file directly and asks for the passphrase itself
 ([age manual](https://github.com/FiloSottile/age/blob/v1.4.0/doc/age.1.ronn), option `--identity`). Never write the plain key to
@@ -315,8 +319,9 @@ server, take a backup by hand and restore that file on a new target:
    ```
 
    Expected: `Backup published: backups/paperclip-hermes-<time>-<id>.tar.age`, then one line with the details of this
-   backup. If the first line is missing, stop and report. Write down `blob`, `backup_id` and `kit_commit` from the last
-   line. **Azure does not have this backup**, although `blob` looks like it. The only copy is on this server.
+   backup. If the first line is missing, stop and report. Write down `blob`, `backup_id`, `kit_commit` and `kit_modified`
+   from the last line. `kit_modified` must be `false`. A kit of v0.11.0 or earlier does not print it.
+   **Azure does not have this backup**, although `blob` looks like it. The only copy is on this server.
 2. **On the server**, make a copy that you can fetch. The file name is `blob` without `backups/`:
 
    ```sh
@@ -332,8 +337,8 @@ server, take a backup by hand and restore that file on a new target:
 
    On Windows with WSL, see the note about `scp` in [part 3](#3-encrypt-the-backup-again-for-this-server).
 
-   Then do items 6 and 7 of [Find and download the backup](#find-and-download-the-backup) with this file. Skip items 1 to
-   5 there. If a check fails, stop and report: the server still has its data.
+   Then do item 6 of [Find and download the backup](#find-and-download-the-backup) with this file, and also item 7 if
+   item 1 here printed no `kit_modified`. If a check fails, stop and report: the server still has its data.
 4. **On the server**, run `rm ~/backup.tar.age`.
 5. Do all steps of [Make a replacement server](#cases-1-and-2-make-a-replacement-server), and soon: what changes on this
    server after item 1 is not in the file. In part 6 of the restore, `<backup_id>` and `--blob` are the values of item 1.
@@ -403,22 +408,7 @@ key, Hermes does not answer until you set a new one in [step 7](#7-check-and-put
    [part 5](#5-delete-the-present-application-data) says if you can go on. If `last-op` shows `"operation": "upgrade"`, its
    phase must be `complete`, `rolled-back` or `prepare-failed`. With `healthy-awaiting-handoff`,
    [finalize the upgrade](live-checks.md#c5-finalize-the-upgrade) first. With anything else, stop and report.
-5. **On the server**, compare the kit. The restore needs exactly the same kit files as the server that made the backup:
-
-   ```sh
-   sudo git -C /opt/software-factory/current/ rev-parse HEAD
-   sudo git -C /opt/software-factory/current/ status --porcelain -- .
-   ```
-
-   The first command must print the `kit_commit` of your backup. If it is another one, this server cannot take this
-   backup. Choose a backup with the same commit, or turn the automatic runs on again
-   ([part 7](#7-check-and-put-it-back-into-service), item 5) and
-   [make a replacement server](#cases-1-and-2-make-a-replacement-server) at the release of the backup. Do not
-   switch the kit of a running server by hand.
-
-   The second command must print nothing. If it prints a file name, somebody changed the kit on this server, and the
-   restore refuses it. Stop and report.
-6. **On the server**, compare the space:
+5. **On the server**, compare the space:
 
    ```sh
    df -h /data /
@@ -503,12 +493,24 @@ key.
      --target /opt/software-factory/restored --work-dir /data
    ```
 
-   Expected: `Verified recovery bundle hashes and manifest`. It changes nothing. Do not add `--staged` here, because that
-   deletes the one-use key.
+   Expected: `Verified recovery bundle hashes and manifest`, and then `This kit can restore this backup`. It changes
+   nothing on the server. The file is complete, and the kit on this server accepts it. If it stops with:
+   - `The backup was made with different kit code (kit commit ...)`: this server cannot take this backup. Clean up as
+     below. Then choose a backup whose `kit` is the commit of this server, or
+     [make a replacement server](#cases-1-and-2-make-a-replacement-server) at the release of the backup. Do not switch
+     the kit of a running server by hand. If the message also says `with local changes`, no release has this kit: choose
+     another backup;
+   - `--activate requires an unmodified kit at a known commit`: somebody changed the kit on this server. Stop and report.
 
-   This proves that the file is complete. It does **not** compare the kit files. Item 7 of
-   [Find and download the backup](#find-and-download-the-backup) and item 5 of part 1 do that: go on only if both gave
-   the expected result.
+   **If the second line is missing**, this server has a kit of v0.11.0 or earlier, which does not compare the kit files.
+   Do it yourself:
+
+   ```sh
+   sudo git -C /opt/software-factory/current/ rev-parse HEAD
+   sudo git -C /opt/software-factory/current/ status --porcelain -- .
+   ```
+
+   Go on only if the first command prints the `kit_commit` of your backup and the second prints nothing.
 2. **On your computer**, only if you made a replacement and the old VM still exists: run the check of
    [step 2, item 3](#cases-1-and-2-make-a-replacement-server) there again. It must still print `PowerState/deallocated`.
    `--fenced` in the commands is only your promise that no other server runs with this data. The kit cannot check it.
@@ -534,7 +536,8 @@ good and you have the copy of part 2.
 
 1. **On the server**, look at the state once more with `sudo /opt/software-factory/current/sfctl status`. `service-op`
    must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
-   `sudo /opt/software-factory/current/sfctl recover`. If that fails, you can go on only if both are true:
+   `sudo /opt/software-factory/current/sfctl recover`. If that fails, you can go on only if all three are true:
+   - part 4 printed `This kit can restore this backup`. An older kit cannot do item 3 in this case;
    - `service-op` shows `"operation": "backup"`;
    - the message is `Expected exactly one container for ...`, `Interrupted backup container generation changed` or
      `Command failed: docker ...`: the containers of that backup are gone, or a service cannot start.

@@ -163,6 +163,9 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
             self.assertEqual(kw,{"target":"primary","identity":"ops","side":"vault"})
             self.assertFalse(Path(args[args.index("--file")+1]).exists())
         self.assertFalse(self.commands());self.assertFalse(self.plain)
+        # Issue 199: a newer kit adds this field to the metadata and the receipt. It says how to restore, not that a backup is bad.
+        self.metadata["kit_modified"]=self.records[0][1]["kit_modified"]="true"
+        self.assertIsNotNone(self.verify())
 
     def test_each_metadata_key_required(self):
         for key in backupcheck.METADATA:
