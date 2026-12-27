@@ -1751,7 +1751,7 @@ def fenced(target):
 FENCED_CLOSES = (("expires", "ops"), ("host-off", "ops"), ("token-expiry", "ops"), ("handoff-pending", "ops"),
                  ("handoff-expiring", "ops"), ("handoff-expired", "ops"))
 # These can still say something about a server that runs, so they close only when it is off or gone.
-FENCED_OFF_CLOSES = (("stop-outstanding", "ops"), ("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
+FENCED_OFF_CLOSES = (("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
                      ("cost-authz", "ph-ops"), ("memory-kill", "ops"), ("host-update", "ops"), ("agent-unavailable", "ops"),
                      ("host-uninitialized", "ops"), ("sha-mismatch", "ops-ph-ops"), ("sha-mismatch", "ops-ph-power"),
                      ("sha-mismatch", "ops-ph-cost-guard"))
@@ -1769,9 +1769,11 @@ def fenced_ops(run):
         run.power = azure.power_state(run.target) if run.vm else None
         run.vm_observed = True
 
+    text = "Closed: this target is fenced, so its server must stay off and nothing checks this any more."
+
     def close(kinds):
         for kind, key in kinds:
-            run.clear(kind, key, text="Closed: this target is fenced, so its server must stay off and nothing checks this any more.")
+            run.clear(kind, key, text=text)
 
     def record_stop():
         _, starts, stops = run.groups()
@@ -1784,6 +1786,8 @@ def fenced_ops(run):
     if run.vm_observed and (run.vm is None or run.power == "deallocated"):
         run.lines.append("fenced: the server is " + ("off" if run.vm else "gone") + ", as it must be")
         run.duty("alerts of a server that runs", lambda: close(FENCED_OFF_CLOSES))
+        # Every key: ph-host-monitor has one for each session and each workflow, and it does not look at a fenced target.
+        run.duty("stop alert resolution", lambda: run.notifications.expire("stop-outstanding", run.target, "[^ ]+", set(), text))
         run.duty("fenced alert", lambda: run.clear("fenced-running"))
         run.duty("stop observation", record_stop)
     elif run.vm_observed and run.power != "deallocating":

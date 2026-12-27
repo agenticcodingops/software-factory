@@ -25,6 +25,7 @@ from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
+REAL_EXPIRE = ops.Notifications.expire  # the fixture replaces it
 
 
 class OpsTests(Fixture, unittest.TestCase):
@@ -844,7 +845,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertIsNotNone(self.run_ops())
         self.assertFalse(self.alert_kinds());self.assertFalse(self.commands())
         closed={v[1][0] for v in self.log if v[0]=="resolve"}
-        self.assertLessEqual({"expires","host-off","token-expiry","handoff-expired","stop-outstanding","sha-mismatch","fenced-running"},closed)
+        self.assertLessEqual({"expires","host-off","token-expiry","handoff-expired","sha-mismatch","fenced-running"},closed)
         self.assertEqual([v[1][2] for v in self.log if v[0]=="resolve" and v[1][0]=="dead-man"],["receipts"])
         self.assertFalse(closed&{"backup-failed","host-first-backup-failed"})  # the newest data can be only on this disk
         self.assertIn("fenced: the server is off",self.status_text())
@@ -852,6 +853,18 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertTrue(value["stop_operation_id"].startswith("observed-"))
         with mock.patch.object(azure,"vm_show",return_value=None):self.assertIsNotNone(self.run_ops())
         self.assertIn("fenced: the server is gone",self.status_text())
+
+    def test_a_fenced_server_that_is_off_closes_every_alert_about_its_stop(self):
+        self.fence()
+        def issue(number,key,kind="stop-outstanding",target="primary"):
+            return dict(number=number,state="open",user={"login":"github-actions[bot]"},body=f"<!-- sf-alert kind={kind} target={target} key={key} -->\ntext")
+        issues=[issue(1,"ops"),issue(2,"session-90"),issue(3,"ph-power.yml"),issue(4,"session-90",target="other"),issue(5,"session-90","dead-man")]
+        for state,expected in (("deallocated",[1,2,3]),("running",[])):
+            with (self.subTest(state),mock.patch.object(ops.Notifications,"expire",REAL_EXPIRE),mock.patch.object(alerts,"_issues",return_value=copy.deepcopy(issues)),
+                  mock.patch.object(alerts,"_patch") as patch):
+                self.power_state=state;self.assertIsNotNone(self.run_ops())
+                self.assertEqual([call.args[0] for call in patch.call_args_list],expected)
+                self.assertTrue(all(call.args[1]["state"]=="closed" for call in patch.call_args_list))
 
     def test_a_fenced_server_that_runs_opens_an_alert_and_is_not_stopped(self):
         self.fence()
@@ -864,13 +877,13 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertIn("ph-power.yml --repo example-org/example-instance --ref main -f target=primary -f action=stop",text)
                 self.assertNotIn("action=start",text)
                 self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.commands());self.assertFalse(self.writes)
-                self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","cost-forecast","fenced-running"})
+                self.assertFalse({v[1][0] for v in self.log if v[0] in ("resolve","expire")}&{"stop-outstanding","cost-forecast","fenced-running"})
 
     def test_an_unreadable_fenced_server_changes_no_alert_about_its_power(self):
         self.fence()
         with mock.patch.object(azure,"power_state",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
         self.assertFalse(self.alert_kinds())
-        self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","fenced-running"})
+        self.assertFalse({v[1][0] for v in self.log if v[0] in ("resolve","expire")}&{"stop-outstanding","fenced-running"})
 
     def test_a_target_that_is_not_fenced_any_more_closes_the_alert_about_it(self):
         closed=("resolve",("fenced-running","primary","ops"))
