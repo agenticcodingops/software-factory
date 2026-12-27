@@ -165,8 +165,16 @@ def test4(transport):
 
 
 def _plan_identity(transport, kind):
-    data = transport.tailnet_plan(issue_join_key=False, environment="plan")
-    return ("pass", kind + " planned under the plan identity") if len(_changes(data, kind)) == 1 else ("fail", kind + " not planned")
+    changes = _changes(transport.tailnet_plan(issue_join_key=False, environment="plan"), kind)
+    if len(changes) != 1:
+        return "fail", kind + " not planned"
+    # The provider reads a setting that Tailscale leaves out as "", 0 or false. That shows only where another value is configured.
+    before, after = changes[0]["change"].get("before"), changes[0]["change"].get("after") or {}
+    # Only a mocked plan (check-mock-plans.py) has no live values: the import blocks always give them.
+    left_out = [] if before is None else sorted(key for key, value in after.items() if value and not before.get(key))
+    if left_out:
+        return "fail", "Tailscale left out, or has another value than your configuration: " + ", ".join(left_out)
+    return "pass", kind + " planned under the plan identity"
 
 
 def test5(transport):

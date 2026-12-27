@@ -158,6 +158,23 @@ class SelftestTestCase(World, unittest.TestCase):
                 self.assertIn("-lock=false", args)
                 self.assertEqual(identity, "plan" if refresh else "deploy")
 
+    def test_tests_5_and_6_see_a_value_that_tailscale_left_out(self):
+        policy = {"acl": "{}", "reset_acl_on_destroy": None}
+        settings = {"https_enabled": True, "network_flow_logging_on": True, "devices_approval_on": False, "acls_external_link": ""}
+        for test, kind, live, wanted, missing in (
+                (selftest.test5, "tailscale_acl", policy, policy, None),
+                (selftest.test5, "tailscale_acl", {"acl": ""}, policy, "acl"),
+                (selftest.test6, "tailscale_tailnet_settings", settings, settings, None),
+                (selftest.test6, "tailscale_tailnet_settings", dict(settings, https_enabled=False, network_flow_logging_on=False), settings,
+                 "https_enabled, network_flow_logging_on")):
+            with self.subTest(kind=kind, missing=missing):
+                change = {"type": kind, "change": {"actions": ["update" if missing else "no-op"], "before": live, "after": wanted}}
+                self.transport.tailnet_plan = lambda **_: {"resource_changes": [change]}
+                result, reason = test(self.transport)
+                self.assertEqual(result, "fail" if missing else "pass", reason)
+                if missing:
+                    self.assertTrue(reason.endswith("your configuration: " + missing), reason)
+
     def test_test7_does_not_say_that_azure_accepts_the_budget(self):
         budget = {"type": "azurerm_consumption_budget_subscription", "change": {"after": {"time_grain": "BillingMonth"}}}
         self.transport.host_plan = lambda: {"resource_changes": [budget]}
