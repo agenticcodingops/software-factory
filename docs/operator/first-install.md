@@ -1425,8 +1425,8 @@ pull request makes the new person a code owner, and you still need the bypass to
      says, and skip `alert_application`.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
-     webhook**, and the Logic App accepts only tokens whose issuer is
-     `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
+     webhook**, and the Logic App accepts a token only if its issuer is
+     `https://sts.windows.net/<target-tenant-id>/`, its audience is `identifier_uri` and its
      `appid` is `monitor_application_id` (`terraform/modules/guardrails/webhook.tf`). Create the app
      once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
      Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's

@@ -255,8 +255,8 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 
 | Threat | Control | Test |
 |---|---|---|
-| A stranger calls the Logic App to stop the server (S, D) | It accepts only a token of the right tenant, for the app of this webhook, that Azure Monitor asked for | **Open**: no test checks this rule, offline or on Azure |
-| A call with a valid token stops the server without a reason (T, D) | The call must name a budget of this server and an amount at or above the limit for a stop | [test_terraform_contract.py][contract]: `test_budget_payload_thresholds_respect_maintenance`. **Live: open** |
+| A stranger calls the Logic App to stop the server (S, D) | A call with a token needs one of the right tenant, for the app of this webhook, that Azure Monitor asked for. The Logic App also has a [signed address (SAS)][sas] that works without a token, because the code does not switch it off. The project never reads or stores that address. Somebody with enough rights on the Logic App in Azure can read it | **Open**: no test checks the token rule, offline or on Azure, and the signed address still works |
+| A call with a valid token or the signed address stops the server without a reason (T, D) | The call must name a budget of this server and an amount at or above the limit for a stop | [test_terraform_contract.py][contract]: `test_budget_payload_thresholds_respect_maintenance`. **Live: open** |
 | Somebody uses the identity of the Logic App for something else (E) | It can only read and switch off servers, in the resource group of this server. `trust` refuses a role in the host file that has other rights | [bootstrap.bats][bats]: `trust refuses a host deallocator role that is not an SF VM Deallocator custom role`. **Live: open** |
 | The cost goes on while GitHub Actions does not run (D) | The budgets call the Logic App. Without it they only send mails, and only the daily stop of Azure is left. So `always_on`, which has no daily stop, is then refused | (plan) [host.tftest.hcl][host] and [host-no-webhook.tftest.hcl][hostnowebhook]: `billing_month_and_override_budget`; [test_always_on.py][alwayson]: `test_the_settings_that_it_needs`. **Live: open**, no budget has stopped a real server yet |
 
@@ -329,6 +329,7 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 [review]: ../ci/tests/test_claude_review_workflow.py
 [runcmd]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_runcmd.py
 [runtime]: ../hosting/paperclip-hermes/kit/tests/test_runtime_scripts.py
+[sas]: https://learn.microsoft.com/azure/logic-apps/set-up-security-permissions#disable-sas
 [scan]: ../ci/tests/test_scan_vulnerabilities.py
 [scope]: ../ci/tests/test_kit_e2e_scope.py
 [security]: ../SECURITY.md
