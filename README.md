@@ -1,21 +1,21 @@
 # software-factory
 
-Run AI agents on a server that you control, and let a person approve each deployment.
+Run AI agents on a server that you control. A person approves each deployment of that server.
 
-This repository puts two programs from other projects on one Ubuntu server in your Azure subscription:
-[Paperclip](https://github.com/paperclipai/paperclip), which manages AI agents, and
-[Hermes](https://github.com/NousResearch/hermes-agent), an AI agent. It adds the server setup, private access, approvals,
-encrypted backups and the tests. To install it, you need Azure and GitHub Enterprise.
+It is for people and teams who can look after an Azure subscription and GitHub Enterprise, and who do not want a hosted
+service. The agents work on code in one GitHub repository that you choose.
+
+This repository puts two programs from other projects on one Ubuntu server:
+[Paperclip](https://github.com/paperclipai/paperclip), which manages coding agents, and
+[Hermes](https://github.com/NousResearch/hermes-agent), a separate AI agent. It adds the server setup, private access,
+approvals, encrypted backups and the tests.
 
 > [!WARNING]
-> **This is a pilot. Do not use it for production, or with data that you cannot lose.** CI runs the containers. The Azure
-> deployment is tested only offline, with mock providers and stubbed cloud CLIs. This repository contains no evidence of a
-> live Azure deployment.
+> **This is a pilot. Do not use it for production, or with data that you cannot lose.** CI starts the containers with test
+> settings, and calls no AI provider. The Azure deployment is tested only offline, with mock providers and stubbed cloud
+> CLIs. This repository contains no evidence of a live Azure deployment.
 
-**[Get the release](#first-step-get-the-release)** · [Read the limits](#know-the-limits-first) ·
-[Install it on Azure](docs/operator/first-install.md)
-
-![A person approves each deployment in GitHub. GitHub Actions then deploys to one Ubuntu server in your Azure subscription. The server runs Paperclip with its PostgreSQL database, and Hermes with a sandbox for its commands. You open both through Tailscale, a private network. The server sends prompts to your AI provider, code changes to one GitHub repository and encrypted backups to your Azure storage. Other traffic to the internet is not blocked. Tested so far: CI runs the containers. The Azure deployment is tested offline only, never on a real server.](docs/images/overview.svg)
+[Read the limits](#know-the-limits-first) · [Install it on Azure](#install-it-on-azure)
 
 ## First step: get the release
 
@@ -34,12 +34,15 @@ gh release verify "$RELEASE" --repo agenticcodingops/software-factory
 **What you see:** a commit SHA, the same SHA again after `sha1:`, and `Release vX.Y.Z verified!` with the number of the release.
 The files of the release follow. If the two SHAs differ, or the command fails, stop.
 
-**Then check your accounts.** The command `sf-bootstrap.sh check` reads your GitHub organisation and your Azure subscriptions,
-and lists what would stop an install. It changes nothing. It needs twelve values from you: without them, it only stops with
-`REFUSED` and names them. So [run it with your values](docs/operator/first-install.md#check-before-you-create-anything). It has
-offline tests only: it was not tried with a real subscription.
+## How it fits together
 
-## What you need to install it on Azure
+![A person approves each deployment of the server in GitHub. GitHub Actions then deploys to one Ubuntu server in your Azure subscription. The server runs Paperclip with its PostgreSQL database, and Hermes with a sandbox for its commands. You open Paperclip and Hermes through Tailscale, a private network. The server sends prompts to your AI provider, code changes to one GitHub repository and encrypted backups to your Azure storage. Other traffic to the internet is not blocked. This is a pilot: it has never run on a real Azure server.](docs/images/overview.svg)
+
+[How it works](docs/site/how-it-works.md) has the details.
+
+## Install it on Azure
+
+You need:
 
 - **GitHub Enterprise,** with an organisation where you are an owner. Your settings are in a private repository, and only with
   Enterprise can a deployment from one wait for your approval.
@@ -50,17 +53,24 @@ offline tests only: it was not tried with a real subscription.
 - **A second GitHub account** for the agents, and an API key if you use Hermes.
 - **A Linux shell,** such as WSL.
 
-[Prerequisites](docs/operator/first-install.md#prerequisites) has the exact list. Then follow the
-[step-by-step install guide](docs/operator/first-install.md).
+Then follow the [install guide](docs/operator/first-install.md):
+
+1. Set up the accounts and tools in [Prerequisites](docs/operator/first-install.md#prerequisites), which has the exact list.
+2. The commands above were step A1. Write down the SHA, stay in the `software-factory` folder and go on with
+   [step A2](docs/operator/first-install.md#a2-create-the-instance-directory).
+3. Step A2 ends with a check of your GitHub organisation and Azure subscriptions. It changes nothing, and lists the usual
+   problems that would stop an install. It does not look at Tailscale or at your Entra role. It has offline tests only: it was
+   not tried with a real subscription.
 
 ## What you get
 
 - **Containers** (Implemented). They run Paperclip, its database, Hermes and a separate sandbox for the commands of Hermes.
+  In CI, Hermes starts with fake keys and its sandbox is idle.
 - **Private access** (Pilot). You open the applications through Tailscale. The design has no public inbound port.
-- **Approval** (Pilot). Each deployment waits in GitHub until a person approves it.
+- **Approval** (Pilot). Each deployment of the server waits in GitHub until a person approves it.
 - **Azure sign-in** (Pilot). GitHub Actions uses short-lived tokens (OIDC). The design stores no cloud secret.
-- **Backups** (Implemented, but the restore by workflow is switched off). An encrypted backup goes to your own Azure storage each
-  night while the server is on.
+- **Backups** (Implemented, but the restore by workflow is switched off). A normal stop of the server
+  first tries to send an encrypted backup to your own Azure storage. Another one runs at night if the server is on then.
 - **Cost checks** (Pilot). By default the server stops every day, and a budget can stop it too.
 
 **Implemented** means that the code is here and CI exercises it. **Pilot** means tested only offline, never on a real server.
@@ -86,7 +96,7 @@ The [status table](#status) lists every part.
 | Install it on Azure | [First install](docs/operator/first-install.md), then the [operator pages](docs/operator/README.md) |
 | See how the parts fit together | [How it works](docs/site/how-it-works.md) |
 | See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
-| Use only the checks, in your own repository | [One required status](gates/required/README.md), [test counts](docs/test-count-guard.md), [red, then green](hosting/paperclip-hermes/tools/README.md#red-then-green), [diff mutation](ci/diff-mutation.md) and the [risk map](risk-map/README.md) |
+| Use only the pull request checks, in your own repository | [Fail when tests did not run](docs/test-count-guard.md), or [when no changed test fails on the old code](hosting/paperclip-hermes/tools/README.md#red-then-green). Also [one required status](gates/required/README.md), [diff mutation](ci/diff-mutation.md) and the [risk map](risk-map/README.md) |
 | Change this repository | [Contributing](CONTRIBUTING.md) and [local checks](#local-checks) |
 | Report a vulnerability | [Security policy](SECURITY.md). Do not open an issue for it |
 
@@ -98,7 +108,7 @@ production.
 | Option | Choose it when | What works today |
 | --- | --- | --- |
 | **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | **The recommended way.** You have Azure and GitHub Enterprise, and you want approvals, scheduled backups and cost checks | Pilot: tested offline only, never run on a real subscription |
-| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | Not supported yet, and planned for later. The kit is Implemented, but the guide, the test of the installer and a scheduled backup without Azure are missing |
+| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | Not supported yet, and planned for later. The kit is Implemented, but the guide, an install on a real machine and a scheduled backup without Azure are missing |
 | **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | Not started, and not planned now. A one-day test comes after option A works |
 
 [ADR 0003](docs/adr/0003-hosting-options.md) has the reasons, the [cost of each option](docs/adr/0003-hosting-options.md#cost)
@@ -136,7 +146,7 @@ Status of this tree, including commits after the last release. [version.txt](ver
 | Day-2 workflows `ph-restore` and `ph-teardown` | Pilot: unit-tested offline against a fake Azure and GitHub. A teardown removes the host; you delete its tailnet device by hand ([#125](https://github.com/agenticcodingops/software-factory/issues/125)). The restore of a backup is switched off and stops with a named refusal ([#123](https://github.com/agenticcodingops/software-factory/issues/123), [#124](https://github.com/agenticcodingops/software-factory/issues/124)), so a parked host cannot be brought back yet | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
 | Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only. A move cannot finish yet: its verify job stops with a named refusal while the restore step is switched off ([#123](https://github.com/agenticcodingops/software-factory/issues/123)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
 | Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale. Switched off: a drill and a real move both stop with a named refusal at their first phase ([#139](https://github.com/agenticcodingops/software-factory/issues/139)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
-| A supported install of the kit on your own machine, without Azure (option B) | Proposed: planned for later. The kit exists, but the guide, the test of the installer and a scheduled backup without Azure are missing | [ADR 0003](docs/adr/0003-hosting-options.md) |
+| A supported install of the kit on your own machine, without Azure (option B) | Proposed: planned for later. The kit exists, but the guide, an install on a real machine and a scheduled backup without Azure are missing | [ADR 0003](docs/adr/0003-hosting-options.md) |
 | Components other than the Paperclip and Hermes deployment | Not started | none |
 
 The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment. Site claims for that table are in [docs/site/facts.md](docs/site/facts.md).
