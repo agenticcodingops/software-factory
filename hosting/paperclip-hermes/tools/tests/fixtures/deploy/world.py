@@ -362,6 +362,19 @@ class DeployWorld:
         spelling = {key.lower(): key for key in self.tags}  # as in Azure, a name in another case is the same tag
         self.tags.update({spelling.get(key.lower(), key): value for key, value in values.items()})
 
+    def lose_the_answer(self, *, written=True):
+        """Patch: the first maintenance write fails. written: it reached Azure, and only its answer was lost."""
+        lost = []
+
+        def write(target, values):
+            if "sf-maintenance-until" not in values or lost and written:
+                return self.write_tags(target, values)
+            if written:
+                self.write_tags(target, values)
+            lost.append(True)
+            raise context.WorkflowError("azure-error", "CLI request timed out" if len(lost) == 1 else "CLI request failed")
+        return mock.patch.object(azure, "_write_tags", write)
+
     def delete_tags(self, target, values):
         # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
         self.hook("untag")

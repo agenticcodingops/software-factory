@@ -1045,6 +1045,17 @@ class RestorePhaseTests(RestoreTestCase):
             self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
             self.assertEqual(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]), "restore")
 
+    def test_a_lost_answer_of_the_maintenance_write_still_ends_maintenance(self):
+        for ready, entry in ((self.rebuild_ready, restore.rebuild), (self.restore_ready, restore.restore)):
+            with self.subTest(entry.__name__):
+                self.fresh()
+                ready()
+                with self.lose_the_answer():
+                    error = self.run_deploy(entry)
+                self.assertIn("CLI request timed out", str(error))
+                self.assertEqual(len(self.maintenance_writes()), 2)
+                self.assert_lapse()
+
     def test_sigterm_lapses_maintenance(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "result.json"
