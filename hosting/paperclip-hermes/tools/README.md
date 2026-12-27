@@ -1078,6 +1078,13 @@ hour, so cut off), for `unhealthy` while the host is still unhealthy, and for ev
 old. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes nothing. A newer `ok` or
 `postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
 
+`port-scan-open` with the key `ops` comes from `ops.port_scan`, the last step of a `ph-ops` run while the VM is on. The runner installs
+nmap and scans only when the newest receipt `port-scan-<vmGuid>-<run>-<attempt>` is 7 days old or missing, and at most for 25 minutes.
+Only a complete scan without an open port writes that receipt and closes the alert, so after every other result the next run scans
+again. The address is the tag `sf-public-ip`, which only `ph-deploy` writes, after its own scan: the ops identity cannot read network
+resources, and an address from the host or from a receipt could be forged, because the backup credential of the host can create
+receipts. A forged receipt can only delay a scan. A scan that is not complete fails the run only when none was complete for 14 days.
+
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
 Each writer/target owns a full section. ph-selftest has three writers, one for each job (`selftest.SECTIONS`). A section is delimited by

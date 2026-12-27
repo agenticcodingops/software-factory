@@ -21,7 +21,9 @@ import cost_fixture
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, opscheck, receipts, restore, runcmd, selfref, status, timeguard
+sys.path.append(str(TOOLS / "tests/fixtures/deploy"))
+from world import nmap_xml
+from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, install, ops, opscheck, receipts, restore, runcmd, selfref, status, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -1191,6 +1193,124 @@ class MemoryTests(Fixture, unittest.TestCase):
         self.run_ops()
         self.assertIn(("deallocate",), self.log)
         self.assertEqual(len(self.seen()[1]), 1)
+
+
+class PortScanTests(Fixture, unittest.TestCase):
+    """Issue 39: ph-ops repeats the port scan of ph-deploy every week, while the server is on."""
+    IP = "203.0.113.10"
+    CLOSED = ("resolve", ("port-scan-open", "primary", "ops"))
+
+    def setUp(self):
+        self.setup_fixture()
+        self.vm["tags"]["sf-public-ip"] = self.IP
+        self.scans, self.open_ports, self.scan_exit, self.during = [], (), 0, None
+        self.patch(mock.patch.object(azure, "blob_list", side_effect=self.listing))
+        self.install = self.patch(mock.patch.object(install, "install"))
+        self.patch(mock.patch.object(deploy, "_nmap", side_effect=self.nmap))
+
+    def nmap(self, argv):
+        self.scans.append(argv)
+        self.log.append(("nmap",))
+        if self.during:
+            self.during()
+        expected = 1000 if "--top-ports" in argv else 3
+        return subprocess.CompletedProcess(argv, self.scan_exit, nmap_xml(self.IP, expected, self.open_ports if expected == 3 else ()), "")
+
+    def listing(self, target, account, container, prefix="", *, identity=None):
+        self.assertEqual((container, prefix, identity), ("backups", "receipts/primary/port-scan-" + self.vm["vmId"] + "-", "ops"))
+        return [{"name": name, "properties": {"creationTime": data["scanned_at"]}} for name, data in self.writes if name.startswith(prefix)]
+
+    def scanned(self, age):
+        """Leave one record of an earlier scan."""
+        self.writes[:] = [("receipts/primary/port-scan-" + self.vm["vmId"] + "-9-1.json", {"scanned_at": (self.now - age).isoformat()})]
+
+    def observe(self):
+        """(the lines, whether the run was green, whether a scan ran, whether it was stored) of one run."""
+        self.log.clear(); self.scans.clear()
+        before = len(self.writes)
+        green = self.run_ops() is not None
+        stored = [name for name, _ in self.writes[before:] if "/port-scan-" in name]
+        return ([line for line in self.status_text().splitlines() if line.startswith("port scan: ")], green, bool(self.scans), bool(stored))
+
+    def test_a_scan_runs_once_a_week_as_the_last_step(self):
+        self.assertEqual(self.observe(), (["port scan: no open port"], True, True, True))
+        self.assertEqual([argv[1:] for argv in self.scans], [[*args, "--host-timeout", "10m", self.IP] for args, _ in deploy.SCANS])
+        self.install.assert_called_once_with("nmap", timeout=300)
+        self.assertIn(self.CLOSED, self.log)
+        names = [entry[0] if entry[0] != "resolve" else entry[1][0] for entry in self.log]
+        self.assertGreater(names.index("nmap"), max(i for i, name in enumerate(names) if name in ("kit_status", "command", "dead-man", "expires")))
+        for age, due in ((timedelta(hours=2), False), (timedelta(days=7, minutes=-1), False), (timedelta(days=7), True)):
+            with self.subTest(age=age):
+                self.scanned(age)
+                lines, green, ran, stored = self.observe()
+                self.assertEqual((green, ran, stored), (True, due, due))
+                self.assertIn("no open port" if due else "not due", lines[0])
+                self.assertEqual(self.CLOSED in self.log, due)
+
+    def test_an_open_port_opens_the_alert_and_the_next_run_scans_again(self):
+        self.scanned(timedelta(days=8))
+        self.open_ports = (22, 443)
+        for _ in range(2):
+            lines, green, ran, stored = self.observe()
+            self.assertEqual((lines, green, ran, stored), ([], False, True, False))
+            ((kind, target, key, title, text),) = [entry[1] for entry in self.log if entry[0] == "alert"]
+            self.assertEqual((kind, target, key, title), ("port-scan-open", "primary", "ops", "port-scan-open: primary"))
+            self.assertIn("open public ports: 22,443.", text)
+            self.assertNotIn(self.CLOSED, self.log)
+            self.assertNotIn(("deallocate",), self.log)
+        self.open_ports = ()
+        self.assertEqual(self.observe(), (["port scan: no open port"], True, True, True))
+        self.assertIn(self.CLOSED, self.log)
+
+    def test_a_scan_that_is_not_complete_is_never_clean(self):
+        cases = {"the scan fails": lambda: setattr(self, "scan_exit", 1),
+                 "nmap cannot be installed": lambda: setattr(self.install, "side_effect", OSError),
+                 "the server goes off": lambda: setattr(self, "during", lambda: setattr(self, "power_state", "deallocated")),
+                 "the address is wrong": lambda: self.vm["tags"].update({"sf-public-ip": "--help"}),
+                 "the date cannot be read": lambda: setattr(azure.blob_list, "side_effect", RuntimeError)}
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.scan_exit, self.during, self.power_state, self.install.side_effect = 0, None, "running", None
+                self.vm["tags"]["sf-public-ip"] = self.IP
+                self.scanned(timedelta(days=8))
+                change()
+                lines, green, _, stored = self.observe()
+                self.assertEqual((len(lines), green, stored), (1, True, False))
+                self.assertIn("NOT complete", lines[0])
+                self.assertFalse([entry for entry in self.log if "port-scan-open" in str(entry[1:])])
+
+    def test_a_scan_that_fails_for_two_weeks_makes_the_run_red(self):
+        self.scan_exit = 1
+        for age, green in ((timedelta(days=14), True), (timedelta(days=14, minutes=1), False)):
+            with self.subTest(age=age):
+                self.scanned(age)
+                self.assertEqual(self.observe()[1], green)
+
+    def test_a_scan_does_not_start_when_it_cannot_run_or_would_delay_a_stop(self):
+        def tag():
+            del self.vm["tags"]["sf-public-ip"]
+        cases = {"no address": (tag, "the address is not known", {}),
+                 "the server is off": (lambda: setattr(self, "power_state", "deallocated"), "the server is not on", {}),
+                 "a stop is near": (lambda: setattr(self, "started", self.now - timedelta(hours=11, minutes=31)), "a stop or the end", {}),
+                 "the job ends": (lambda: None, "a stop or the end", {"deadline": self.now + timedelta(minutes=29)})}
+        for name, (change, text, options) in cases.items():
+            with self.subTest(name):
+                self.power_state, self.started = "running", self.now - timedelta(hours=2)
+                self.vm["tags"]["sf-public-ip"] = self.IP
+                self.log.clear(); self.install.reset_mock()
+                change()
+                self.run_ops(**options)
+                self.assertIn("port scan: did not run: " + text, self.status_text())
+                self.assertEqual(self.scans, [])
+                self.install.assert_not_called()
+                self.assertNotIn(("start",), self.log)
+                self.assertNotIn(self.CLOSED, self.log)
+
+    def test_the_alert_closes_when_the_server_is_gone(self):
+        self.vm = None
+        self.run_ops()
+        self.assertIn(self.CLOSED, self.log)
+        self.assertEqual(self.scans, [])
 
 
 class Round3OpsTests(Fixture, unittest.TestCase):
