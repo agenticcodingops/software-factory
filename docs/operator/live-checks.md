@@ -634,8 +634,9 @@ If a run stops with `resize-failed`, do [what the text says](first-deploy.md#if-
 **When.** Only for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day), after it has made its nightly backup by
 itself for some nights. Nobody has run this check yet.
 
-**What it proves.** When the nightly backup does not run, `ph-ops` sees it and takes the backup itself, without an alert. You stop the
-timer of the nightly backup for one night. This changes no data and no setting, and a restart of the server also brings the timer back.
+**What it proves.** When the nightly backup does not run, `ph-ops` sees it and takes the backup itself. There is no alert if the first
+`ph-ops` run after the 26 hours in the table below starts between 07:00 and 23:00 in the server's `timezone`. You stop the timer of the
+nightly backup for one night. This changes no data and no setting, and a restart of the server also brings the timer back.
 
 **How long.** About 20 minutes of work, spread over one night. The apps pause two more times for a backup: once when `ph-ops` takes it, at a
 time that you do not choose, and once in step 6.
@@ -646,7 +647,7 @@ The times, in the server's `timezone`:
 | --- | --- | --- |
 | The nightly backup | 45 minutes before `shutdown_time` | 18:15 |
 | `ph-ops` may take a missed one | more than 26 hours after the last backup: about 2 hours after the missed one | from about 20:20 |
-| `ph-ops` takes it | in its first run after that, between 07:00 and 23:00. It runs every 2 hours from 07:00 to 23:00 UTC, and GitHub can start it late | the same evening, or the next morning |
+| `ph-ops` takes it | in its first run after that which starts between 07:00 and 23:00. The runs are every 2 hours from 07:00 to 23:00 **UTC**, and GitHub can start them late | `Europe/London`: the same evening, without an alert. `America/New_York`: the next morning, after an alert |
 
 Do not start this check during an upgrade that is not finalized, a restore or a move, and approve no `ph-deploy` run until step 7 is done.
 
@@ -670,23 +671,27 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
    ```
 
    Expected: `0 timers listed.`
-4. **Do not start the timer again yet.** If you start it after the time of the missed backup, it takes that backup at once, and then this check
-   proves nothing. Wait for `ph-ops`. It can be the next day.
+4. **Do not start the timer again yet.** Starting it takes a backup at once, and then this check proves nothing. Wait for `ph-ops`. It can be the
+   next day.
+
+   If you want to give up the check, do step 6. The apps then pause for a backup at once, also before tonight's time. Only if the server
+   restarted after its last nightly backup, and it is still before tonight's time, no backup starts.
 5. Do the first command of step 1 again. Expected: a new `completed_at`, more than 26 hours after the one that you wrote down.
 
    If you look at the Status issue before the next `ph-ops` run, its `ph-ops` section has the line
    `catch-up backup: the last data backup is too old; taking one now`. The issues of step 2 are not open.
 
-   **If a `ph-ops` run comes after the 26 hours, but outside 07:00 to 23:00,** it takes no backup. It is red and opens the issue `dead-man`
-   with the text `Runtime since latest successful data backup exceeds threshold.` That is expected with a late `shutdown_time`. The first run
-   after 07:00 takes the backup and closes the issue.
+   **If a `ph-ops` run comes after the 26 hours, but outside 07:00 to 23:00 in the server's `timezone`,** it takes no backup. It is red and
+   opens the issue `dead-man` with the text `Runtime since latest successful data backup exceeds threshold.` That is expected with a late
+   `shutdown_time`. It is also expected with an earlier one in a timezone west of UTC, such as America, because no run starts between 23:00
+   and 07:00 UTC. The first run after 07:00 in the server's `timezone` takes the backup and closes the issue.
 6. Start the timer again:
 
    ```sh
    tailscale ssh admin@<host-dns-name> -t sudo systemctl start paperclip-hermes-backup.timer
    ```
 
-   Expected: a backup starts at once, because the timer missed one. If you also want to know how long the apps are away, start the loop of
+   Expected: a backup starts at once. If you also want to know how long the apps are away, start the loop of
    [Change the size](#change-the-size-and-go-back), step 3, before this command. If the server restarted in the night, the timer is back already.
    Then this command does nothing, no backup starts, and the check is complete with the next nightly backup.
 7. After some minutes, do both commands of step 1 again. Expected: `completed_at` is a few minutes ago, and the timer shows tonight's backup under
