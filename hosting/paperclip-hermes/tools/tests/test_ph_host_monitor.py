@@ -645,6 +645,33 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.writes("/dispatches"), [])
 
+    def test_run_of_a_fenced_target_is_no_run_of_an_active_one(self):
+        # Issue 200: ph-power may stop a fenced target, which the monitor does not know. Here "old" is that target.
+        start = "2026-12-01T01:00:00Z"
+        for title in ("ph-power old stop", "ph-power all stop"):
+            with self.subTest(title=title):
+                self.reset()
+                self.runs.clear()
+                self.start_run(1, start)
+                self.add_run(2, "ph-power.yml", "old", title=title, conclusion="success", created="2026-12-01T10:00:00Z")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertNotIn("stop verified", self.status_text)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        # Its green stop does not cover a cancelled stop of the active target.
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", "old", action="stop", conclusion="success", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+        # Its cancelled stop does not stop the active target.
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, "ph-power.yml", "old", action="stop")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertEqual(self.alerts_of("host-run-cancelled"), [])
+
     def test_later_start_supersedes_a_cancelled_stop(self):
         # The retry of an old stop must not end the session of a start requested after it.
         self.add_run(1, "ph-power.yml", action="stop")

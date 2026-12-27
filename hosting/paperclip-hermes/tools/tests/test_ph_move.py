@@ -454,10 +454,11 @@ class ResolveTests(MoveTestCase):
         with self.subTest("drill outside the vault subscription"):
             self.assertEqual(self.resolve(dict(drill, phase="prepare")).guidance, "drill")
         self.fresh_world()
-        for phase, status in (("fence", "fenced"), ("release-source", "active"), ("decommission", "active")):
+        for phase, status, reason in (("fence", "fenced", "target-fenced"), ("release-source", "active", "invalid-state"),
+                                      ("decommission", "active", "invalid-state")):
             with self.subTest(status=phase):
                 self.target_files["demo"]["status"] = status
-                self.refused(self.resolve(dict(source, phase=phase)), "invalid-state")
+                self.refused(self.resolve(dict(source, phase=phase)), reason)
         with self.subTest("decommission-only inputs elsewhere"):
             self.assertEqual(self.resolve(dict(real, phase="prepare", confirm="rg-example")).guidance, "confirm")
         with self.subTest("blob outside restore"):

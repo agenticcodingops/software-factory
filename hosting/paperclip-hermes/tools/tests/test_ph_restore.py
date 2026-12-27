@@ -167,6 +167,16 @@ class RebuildTests(RestoreTestCase):
         self.assertNotIn("join-key-output", self.names())
         self.assertIn("agent-unavailable", self.alert_kinds())
 
+    def test_rebuild_creates_no_vm_that_main_calls_fenced_now(self):
+        self.rebuild_ready()
+        for status, text in (("fenced", "target-fenced (config/targets/demo.json on main says fenced"), (None, "main-unreadable (")):
+            with self.subTest(status=status):
+                self.main_status = status
+                error = self.run_deploy(restore.rebuild)
+                self.assertEqual(self.reason(error), "deploy-failed")
+                self.assertIn("host apply: " + text, str(error))
+                self.assertFalse(self.vm_present)
+
     def test_rebuild_stops_without_join_receipt(self):
         # Issue 83 P-F: the real writer fails on the host; same reason, no key, restore-failed alert.
         for mode in ("exit", "wrong-hash"):

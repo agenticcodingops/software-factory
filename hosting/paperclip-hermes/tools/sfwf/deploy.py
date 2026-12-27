@@ -114,8 +114,9 @@ def reason_of(exc):
 
 
 def cause_of(exc):
-    """reason_of, and for a failed Terraform call the part of its error that terraform._safe_cause lets through."""
-    return reason_of(exc) + (" (" + exc.guidance + ")" if exc.outcome == "terraform-failed" and exc.guidance else "")
+    """reason_of, and the part of a Terraform error that terraform._safe_cause lets through or the text of config.refuse_fenced."""
+    told = exc.outcome == "terraform-failed" or exc.reason in ("target-fenced", "main-unreadable")
+    return reason_of(exc) + (" (" + exc.guidance + ")" if told and exc.guidance else "")
 
 
 def _sigterm(signum, frame):
@@ -398,7 +399,9 @@ def prepare(job, vm):
     if job.power in ("deallocated", "stopped"):
         try:
             azure.start(t)
-        except context.WorkflowError:
+        except context.WorkflowError as exc:
+            if exc.reason == "target-fenced":
+                raise
             # A VM that cannot start on its size could never reach resize(), which needs the host for its backup.
             if job.wanted_size is None or job.wanted_size.lower() == vm["vm_size"].lower():
                 raise
@@ -1414,7 +1417,9 @@ def power_on(job):
     job.off_since, failed = None, False
     try:
         azure.start(job.target)
-    except context.WorkflowError:
+    except context.WorkflowError as exc:
+        if exc.reason == "target-fenced":
+            raise
         failed = True
     if not runs(job.target, start_failed=failed):
         raise context.WorkflowError("start-failed", "the VM does not run")

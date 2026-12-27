@@ -616,7 +616,7 @@ class PushResolutionTestCase(unittest.TestCase):
             "target plus instance-wide": (["config/targets/beta.json", "config/instance.tfvars.json"], "push-targets-ambiguous"),
             "empty": ([], "push-files-incomplete"),
             "unknown target": (["config/targets/zeta.json"], "workflow request failed"),
-            "inactive target": (["config/targets/parked.json"], "workflow request failed"),
+            "inactive target": (["config/targets/parked.json"], "refused: target-not-active: "),
         }
         for name, (paths, message) in refused.items():
             with self.subTest(name):
@@ -3132,6 +3132,14 @@ class ResizeTests(DeployTestCase):
             self.ok(self.run_deploy())
             self.assertEqual(self.steps()[:3], ["start", "health", "pre-upgrade"])  # no size change before the backup
             self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B4))
+
+    def test_an_old_run_starts_no_vm_that_main_calls_fenced_now(self):
+        self.world()
+        self.power, self.main_status = "deallocated", "fenced"
+        error = self.run_deploy()
+        self.refused(error, "target-fenced")
+        self.assertIn("ph-power action=stop", str(error))
+        self.assertEqual((self.power, self.vm["vm_size"], self.steps()), ("deallocated", B2, ["deallocate"]))
 
     def test_the_run_waits_until_azure_shows_that_the_vm_runs(self):
         def slow(looks):

@@ -226,6 +226,7 @@ def start_time(target):
 
 def start(target):
     context.require_host(target)
+    config.refuse_fenced(target)
     # Azure can need many minutes when it must provision an extension again (Microsoft Learn, "Slow Azure VM Start
     # operations when extensions are Failed").
     return az("vm", "start", "--ids", vm_show(target)["id"], target=target, timeout=900)
