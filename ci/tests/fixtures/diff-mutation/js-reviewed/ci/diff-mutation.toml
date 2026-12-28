@@ -1,0 +1,12 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]
+
+[accepted_survivors]
+"src/price.ts::js#29073f5f893084a4-de0540f6a3c161f3" = "Reviewed exception for the fixture that checks the upper bound."

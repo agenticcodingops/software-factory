@@ -84,6 +84,57 @@ class Replay:
             return replay.runs[name][0], ""
 
 
+class StrykerReplay:
+    """Replay the planner report and the real control and mutant exit statuses without installing npm packages."""
+
+    def __init__(self, record):
+        self.record = record
+        self.commands = []
+        self.syntax = iter(record.get("syntax", ()))
+        self.counters = iter(record.get("counters", ()))
+        self.plans = iter([record.get("plan"), *record.get("extra_plans", [])])
+        self.statuses = iter(record.get("tests", ()))
+
+    def show(self, name, text):
+        pass
+
+    def attempt(self, command, cwd, name, limit=None):
+        self.commands.append((name, command))
+        if name == "node --test on original source":
+            return self.record["baseline"]
+        if name == "node --test":
+            return next(self.statuses)
+        if name == "node --test with counters":
+            status, output, lines = self.record["ran"]
+            Path(command[command.index("/ran") - 1], "lines").write_text(lines, encoding="utf-8")
+            return status, output
+        raise AssertionError(name)
+
+    def __call__(self, command, cwd, name, stdin=""):
+        if name == "parse JavaScript":
+            return json.dumps(next(self.syntax))
+        if name == "add counters":
+            return json.dumps(next(self.counters))
+        self.commands.append((name, command))
+        if name == "Node version":
+            return "v24.22.3"
+        if name == "install StrykerJS":
+            return ""
+        if name == "consumer JavaScript setup":
+            workspace = Path(command[command.index("--bind") + 1])
+            (workspace / "node_modules").mkdir()
+            return ""
+        if name == "Stryker mutation plan":
+            plan = next(self.plans)
+            Path(cwd, "plan.json").write_text(json.dumps(plan))
+            for filename in plan["files"]:
+                sandbox = Path(cwd, ".stryker-tmp/sandbox-fixture")
+                sandbox.mkdir(parents=True)
+                (sandbox / filename).write_text("if (ns.activeMutant === id) {}")
+            return ""
+        raise AssertionError(name)
+
+
 class GateTestCase(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -146,7 +197,11 @@ class ScenarioTests(GateTestCase):
             with self.subTest(name=name):
                 self.repo = self.folder / name
                 commits = fixture.make(name, self.repo)
-                result = self.gate(commits, replay=Replay(RECORDED.get(name, {})))
+                if scenario.get("adapter") == "javascript":
+                    runner = StrykerReplay(fixture.stryker_record(name))
+                    result = self.gate(commits, "--javascript-setup", scenario.get("setup", ""), replay=lambda seconds: runner)
+                else:
+                    result = self.gate(commits, replay=Replay(RECORDED.get(name, {})))
                 self.assertEqual(fixture.check(name, result, scenario["exit"]), [])
 
     def test_the_check_of_a_scenario_refuses_another_verdict(self):
@@ -156,14 +211,343 @@ class ScenarioTests(GateTestCase):
         self.assertEqual(len(fixture.check("strong", weak, 1)), 4)
 
     def test_the_recording_is_of_the_pinned_tool_and_of_every_scenario_that_needs_it(self):
-        needs = {name for name, scenario in fixture.SCENARIOS.items() if name not in
-                 ("removed", "constant", "csharp", "typescript", "comment", "docs")}
+        needs = {name for name, scenario in fixture.SCENARIOS.items() if scenario.get("adapter") != "javascript" and name not in
+                 ("removed", "constant", "csharp", "comment", "docs")}
         self.assertEqual(set(RECORDED), needs)
 
     def test_the_self_test_runs_every_scenario(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("sf-diff-mutation-selftest.yml").read_text(encoding="utf-8"))
         self.assertEqual(workflow["jobs"]["scenario"]["strategy"]["matrix"]["scenario"], list(fixture.SCENARIOS))
         self.assertEqual({scenario["verdict"] for scenario in fixture.SCENARIOS.values()}, {"pass", "fail", "not_applicable"})
+
+
+class StrykerTests(GateTestCase):
+    def run_record(self, name="typescript", edit=None):
+        runner = StrykerReplay(fixture.stryker_record(name))
+        if edit:
+            edit(runner.record)
+        result = self.gate(fixture.make(name, self.repo), replay=lambda seconds: runner)
+        return result, runner.commands
+
+    def test_changed_line_is_the_only_stryker_range(self):
+        result, commands = self.run_record("javascript")
+        plan, = [cmd for name, cmd in commands if name == "Stryker mutation plan"]
+        self.assertEqual(plan[-2:], ["--mutate", "source.mjs:2-2"])
+        self.assertEqual(result["selection"], {"javascript": "line-scoped"})
+        self.assertEqual(result["counts"]["killed"], 2)
+
+    def test_controls_surround_every_javascript_mutant(self):
+        result, commands = self.run_record()
+        self.assertEqual(result["verdict"], "pass")
+        calls = [cmd for name, cmd in commands if name == "node --test"]
+        self.assertEqual(len(calls), 3 * result["mutants_run"])
+        self.assertTrue(all("--unshare-all" in cmd and "--share-net" not in cmd for cmd in calls))
+        self.assertEqual(len({cmd[cmd.index("--bind") + 1] for cmd in calls}), len(calls))
+
+    def test_failing_control_after_a_js_kill_invalidates_it(self):
+        def red_after(record):
+            record["tests"][2] = [1, "failed test"]
+        result, _ = self.run_record(edit=red_after)
+        self.assert_fails(result, "after mutant")
+        self.assertEqual(result["counts"]["killed"], 0)
+
+    def test_unrecognised_stryker_status_fails_closed(self):
+        def change_status(record):
+            record["plan"]["files"]["source.ts"]["mutants"][0]["status"] = "Ignored"
+        result, _ = self.run_record(edit=change_status)
+        self.assert_fails(result, "unexpected Stryker plan status Ignored")
+
+    def test_wrong_source_in_a_stryker_report_fails_closed(self):
+        def different_source(record):
+            record["plan"]["files"]["source.ts"]["source"] = "wrong"
+        result, _ = self.run_record(edit=different_source)
+        self.assert_fails(result, "different source file")
+
+    def test_out_of_range_mutants_are_refused(self):
+        def outside(record):
+            record["plan"]["files"]["source.mjs"]["mutants"][0]["location"]["start"]["line"] = 1
+        result, _ = self.run_record("javascript", outside)
+        self.assert_fails(result, "outside the requested range")
+
+    def test_non_assertion_errors_do_not_count_as_js_kills(self):
+        def crash(record):
+            record["tests"][1] = [1, "error"]
+        result, _ = self.run_record(edit=crash)
+        self.assertEqual(result["counts"]["runtime_error"], 1)
+        self.assert_fails(result, "failed to build or run")
+
+    def test_timeout_is_distinct_from_a_js_kill(self):
+        def hang(record):
+            record["tests"][1] = [None, ""]
+        result, _ = self.run_record(edit=hang)
+        self.assertEqual(result["counts"]["timeout"], 1)
+        self.assert_fails(result, "timed out")
+
+    def test_a_comment_line_in_a_template_is_still_code(self):
+        before = "export const name = `hello\n// world\n`;"
+        result = self.gate(self.change({"src/name.js": before.replace("world", "shop")}, {"src/name.js": before}))
+        self.assertEqual(result["languages"], ["javascript"])
+        self.assertEqual(result["skipped"], [])
+
+    def test_node_install_depends_on_scope(self):
+        workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        node, = [step for step in workflow["jobs"]["gate"]["steps"] if step.get("uses", "").startswith("actions/setup-node@")]
+        self.assertEqual(node["if"], "${{ steps.scope.outputs.javascript == 'true' }}")
+        self.assertEqual(node["with"]["package-manager-cache"], "false")
+        sandbox, = [step for step in workflow["jobs"]["gate"]["steps"] if "apt-get install" in step.get("run", "")]
+        self.assertIn("bubblewrap", sandbox["run"])
+        self.assertEqual(sandbox["if"], node["if"])
+
+    def test_mixed_runtime_change_is_refused_before_consumer_setup(self):
+        result = self.gate(self.change({"src/shop/price.py": CHANGED, "src/price.js": "export const a = true;"}))
+        self.assert_fails(result, "Call the gate once for each language")
+        self.assertEqual(self.replay.commands, [])
+
+
+class StrykerReviewTests(GateTestCase):
+    def scenario(self, name):
+        self.repo = self.folder / name
+        runner = StrykerReplay(fixture.stryker_record(name))
+        result = self.gate(fixture.make(name, self.repo), "--javascript-setup", fixture.SCENARIOS[name].get("setup", ""),
+                           replay=lambda seconds: runner)
+        self.assertEqual(fixture.check(name, result, int(result["verdict"] == "fail")), [])
+        return result, runner.commands
+
+    def test_git_and_parser_line_endings_must_agree(self):
+        source = "/* note */\nexport const value = true;\n"
+        for index, separator in enumerate(("\r", "\u2028", "\u2029")):
+            self.repo = self.folder / f"line-end-{index}"
+            changed = source.replace("note", "note" + separator)
+            result = self.gate(self.change({"src/a.ts": changed}, {"src/a.ts": source}))
+            self.assert_fails(result, "use LF or CRLF")
+            self.assertEqual(self.replay.commands, [])
+
+    def test_counters_decide_the_unmutated_typescript_line(self):
+        for name, fails in (("js-vip-uncovered", True), ("js-vip-covered", False)):
+            result, commands = self.scenario(name)
+            row, = [row for row in result["not_mutated"] if "return order.secret" in row["code"]]
+            self.assertEqual(row["fails"], fails)
+            self.assertEqual(sum(stage == "node --test on original source" for stage, _ in commands), 1)
+            self.assertEqual(sum(stage == "node --test with counters" for stage, _ in commands), 1)
+            self.assertEqual(sum(stage == "Stryker mutation plan" for stage, _ in commands), 1)
+            self.assertFalse(any("value * 2" in row["code"] for row in result["not_mutated"]))
+
+    def test_t2_lists_an_unmutated_line_without_requiring_coverage(self):
+        path = "src/charge.ts"
+        src = "src/access/charge.ts"
+        commits = self.change({path: (fixture.FIXTURES / "js-vip" / src).read_text()},
+                              {path: (fixture.FIXTURES / "js-vip-base" / src).read_text()})
+        runner = StrykerReplay(fixture.stryker_record("js-vip-covered"))
+        result = self.gate(commits, replay=lambda seconds: runner)
+        self.assertEqual(result["verdict"], "pass")
+        row, = [row for row in result["not_mutated"] if "return order.secret" in row["code"]]
+        self.assertEqual((row["tier"], row["fails"]), ("T2", False))
+        self.assertFalse(any(stage == "node --test with counters" for stage, _ in runner.commands))
+
+    def test_equal_lines_have_distinct_mutant_keys(self):
+        result, _ = self.scenario("js-registered")
+        self.assertGreaterEqual(result["counts"]["killed"], 2)
+        self.assertEqual(result["counts"]["runtime_error"], 0)
+        adapter = cli.Stryker()
+        self.assertTrue(all(adapter.valid_key(f"src/a.ts::js#{'a' * 16}{n}-{'b' * 16}") for n in ("", "~01234567", "~01234567~12of30")))
+        self.assertFalse(adapter.valid_key(f"src/a.ts::js#{'a' * 16}~1-{'b' * 16}"))
+
+    def test_adjacent_deletions_plan_once_and_list_both_statements(self):
+        result, commands = self.scenario("js-deletions")
+        plans = [cmd[-1] for stage, cmd in commands if stage == "Stryker mutation plan"]
+        self.assertEqual(plans, ["source.mjs:1-3"])
+        self.assertEqual(sum(row["removed"] for row in result["not_mutated"]), 2)
+
+    def test_a_removed_statement_is_listed_once_without_its_parts(self):
+        self.repo = self.folder / "nested"
+        record = fixture.stryker_record("js-deletions")
+        record["syntax"][0]["removed"] = [[2, 4], [2, 4], [3, 3], [4, 4]]
+        result = self.gate(fixture.make("js-deletions", self.repo), replay=lambda seconds: StrykerReplay(record))
+        row, = [row for row in result["not_mutated"] if row["removed"]]
+        self.assertTrue(row["code"].startswith("old line 2: "))
+
+    def test_import_and_interface_are_listed_beside_mutants(self):
+        result, _ = self.scenario("js-registered")
+        for what in ("line 1: import", "line 2: type"):
+            row, = [row for row in result["not_mutated"] if row["code"] == what]
+            self.assertFalse(row["fails"])
+
+    def test_imports_and_declarations_alone_are_not_applicable(self):
+        result, commands = self.scenario("js-types-only")
+        self.assertEqual(result["verdict"], "not_applicable")
+        self.assertFalse(any(stage == "node --test on original source" for stage, _ in commands))
+
+    def test_jsdoc_layout_and_generics_are_not_mutated(self):
+        result, commands = self.scenario("js-layout")
+        self.assertEqual(result["verdict"], "not_applicable")
+        self.assertFalse(any(stage == "Stryker mutation plan" for stage, _ in commands))
+
+    def report(self, source):
+        script = self.folder / "suite.test.mjs"
+        script.write_text(source)
+        return subprocess.run(["node", "--test", "--test-reporter=" + str(CI / "diff_mutation/stryker/reporter.mjs"),
+                               str(script)], capture_output=True, text=True, cwd=self.folder)
+
+    def test_registered_exception_kills_but_load_errors_and_hooks_do_not(self):
+        for body, expected in (("test('registered', () => {throw new TypeError('bad value')});", "failed test"),
+                               ("throw new Error('file did not load');", "error"),
+                               ("process.exit(2);", "error"),
+                               ("before(() => {throw new Error('bad hook')}); test('check', () => {});", "error")):
+            run = self.report("import {test, before} from 'node:test';\n" + body)
+            self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected))
+
+    def test_failures_in_callbacks_promises_and_time_limits_belong_to_the_registered_test(self):
+        for body in ("test('callback', (t, done) => setImmediate(() => {throw new Error('late')}));",
+                     "test('promise', (t, done) => {Promise.reject(new Error('nobody waits'))});",
+                     "test('slow', {timeout: 50}, () => new Promise(done => setTimeout(done, 5000)));"):
+            with self.subTest(body=body):
+                run = self.report("import test from 'node:test';\n" + body)
+                self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, "failed test"))
+
+    def test_a_time_limit_around_a_waiting_test_belongs_to_that_test(self):
+        never = "() => new Promise(done => setTimeout(done, 5000))"
+        for body, expected in ((f"describe('group', {{timeout: 200}}, () => {{ it('slow', {never}); }});", "failed test"),
+                               (f"describe('group', {{timeout: 200}}, () => {{ describe('inner', () => {{ it('slow', {never}); }}); }});",
+                                "failed test"),
+                               (f"test('parent', {{timeout: 200}}, async t => {{ await t.test('child', {never}); }});", "failed test"),
+                               ("describe('group', () => { before(() => { throw new Error('bad hook'); }); it('fine', () => {}); });", "error")):
+            with self.subTest(body=body):
+                run = self.report("import test, {before, describe, it} from 'node:test';\n" + body)
+                self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected), run.stdout)
+
+    def test_an_empty_reason_still_skips_and_an_unexpected_pass_is_a_failed_test(self):
+        for options, body, expected in (("{skip: ''}", "", "no tests"), ("{todo: ''}", "throw new Error('later');", "no tests"),
+                                        ("{expectFailure: true}", "", "failed test")):
+            run = self.report(f"import test from 'node:test';\ntest('one', {options}, () => {{{body}}});")
+            self.assertEqual(run.stdout.splitlines()[0], expected, run.stdout)
+
+    def test_a_failed_test_is_no_error_when_it_leaves_a_subtest_behind(self):
+        run = self.report("import test from 'node:test';\ntest('parent', async t => { t.test('child', () => new Promise(done => "
+                          "setTimeout(done, 100))); throw new Error('wrong value'); });")
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, "failed test"), run.stdout)
+
+    def test_counters_do_not_use_a_mocked_file_system(self):
+        self.assertRegex((CI / "diff_mutation/stryker/counters.cjs").read_text(encoding="utf-8"), r"const \{ openSync, writeSync \}")
+        _, commands = self.scenario("js-vip-covered")
+        with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]
+        self.assertIn("--require=/counters.cjs", with_counters)
+        self.assertIn("/counters.cjs", with_counters)
+
+    def test_a_pipe_in_place_of_the_counter_file_is_never_opened(self):
+        class Swapped(StrykerReplay):
+            def attempt(self, command, cwd, name, limit=None):
+                answer = super().attempt(command, cwd, name, limit)
+                if name == "node --test with counters":
+                    record = Path(command[command.index("/ran") - 1], "lines")
+                    record.unlink()
+                    os.mkfifo(record)
+                return answer
+
+        self.repo = self.folder / "swapped"
+        record = fixture.stryker_record("js-vip-covered")
+        result = self.gate(fixture.make("js-vip-covered", self.repo), replay=lambda seconds: Swapped(record))
+        self.assertEqual(result["verdict"], "pass", result)
+
+    def test_the_counters_go_into_a_sandbox_folder_of_their_own(self):
+        _, commands = self.scenario("js-vip-covered")
+        with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]
+        place = with_counters.index("/ran")
+        self.assertEqual(with_counters[place - 2], "--bind")
+        for stage, cmd in commands:
+            self.assertEqual("/ran" in cmd, stage == "node --test with counters")
+
+    def test_tests_that_break_on_the_counters_do_not_pass(self):
+        self.repo = self.folder / "broken"
+        record = {**fixture.stryker_record("js-vip-covered"), "ran": [1, "failed test\n", ""]}
+        result = self.gate(fixture.make("js-vip-covered", self.repo), replay=lambda seconds: StrykerReplay(record))
+        self.assert_fails(result, "not when the gate adds counters")
+
+    def test_a_mutant_that_hangs_or_crashes_is_named(self):
+        self.repo = self.folder / "hang"
+        record = fixture.stryker_record("typescript")
+        record["tests"][1] = [None, ""]
+        result = self.gate(fixture.make("typescript", self.repo), replay=lambda seconds: StrykerReplay(record))
+        row, = result["undecided"]
+        self.assertEqual((row["path"], row["outcome"]), ("src/price.ts", "timeout"))
+        self.assertIn("in another way", (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
+
+    def test_a_new_equal_line_cannot_use_an_accepted_entry(self):
+        result, _ = self.scenario("js-equal")
+        self.assertEqual(result["accepted"], [])
+        survivor, = result["survivors"]
+        self.assertRegex(survivor["key"], "~[0-9a-f]{8}-")
+
+    def test_the_name_of_an_equal_line_belongs_to_its_place(self):
+        # One equal line goes and another one comes: the number of them stays the same.
+        old, new = "if (x) {}\na;\nif (x) {}\nb;\n", "a;\nif (x) {}\nb;\nif (x) {}\n"
+        adapter = cli.Stryker()
+        found = adapter.inspect(cli.changes.Change("src/a.mjs", "T3", False, False, None, True, old.encode(), new.encode(),
+                                                   ((4, 4),), ("if (x) {}",), ("if (x) {}",), ((1, 1, 0, 0), (4, 0, 4, 1))))
+        self.assertNotEqual(found.anchors[2], found.anchors[4])
+        self.assertTrue(all(anchor.startswith(found.anchors[2][:16] + "~") for anchor in (found.anchors[2], found.anchors[4])))
+        self.assertNotIn(found.anchors[4], found.old_anchors)
+        key = "src/a.mjs::js#{}-" + "b" * 16
+        for anchor in found.old_anchors - set(found.anchors.values()):
+            self.assertTrue(adapter.in_scope(key.format(anchor), [found], []), anchor)
+        self.assertTrue(adapter.in_scope(key.format(found.anchors[4]), [found], []))
+        found.quiet.add(found.anchors[4])  # what plan() does when only a comment changed on the line
+        self.assertFalse(adapter.in_scope(key.format(found.anchors[4]), [found], []))
+
+    def test_a_change_without_mutants_prints_the_key_that_accepts_it(self):
+        result, _ = self.scenario("js-none")
+        row, = result["not_mutated"]
+        self.assertRegex(row["key"], r"^src/price\.ts::line#[0-9a-f]{16}$")
+        self.assertIn(row["key"], result["reason"])
+        self.assertIn(row["key"], (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
+
+    def test_failing_todo_has_nodes_exit_semantics(self):
+        run = self.report("import test from 'node:test'; test('ready', () => {}); "
+                          "test('later', {todo:true}, () => {throw new Error()});")
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "passed"))
+
+    def test_control_diagnostic_is_bounded_and_separate_from_verdict(self):
+        run = self.report("import test from 'node:test'; test('account name', () => {throw new Error('bad input'.repeat(900))});")
+        verdict, diagnostic = run.stdout.split("\n", 1)
+        self.assertEqual(verdict, "failed test")
+        for text in ("suite.test.mjs", "account name", "bad input"):
+            self.assertIn(text, diagnostic)
+        self.assertLessEqual(len(diagnostic), 3500)
+
+    def test_workflow_probes_only_bubblewrap_with_its_own_userns_profile(self):
+        workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        install, = [step for step in workflow["jobs"]["gate"]["steps"] if "apt-get install" in step.get("run", "")]
+        self.assertIn("scope.outputs.javascript", install["if"])
+        for text in ("apparmor_parser", "profile bwrap /usr/bin/bwrap", "userns,", "/usr/bin/bwrap --unshare-all", "exit 1"):
+            self.assertIn(text, install["run"])
+        self.assertNotIn("sysctl -w", install["run"])
+
+    def test_workspace_dependencies_stay_in_their_package(self):
+        setup = self.folder / "setup"
+        exported = self.folder / "exported"
+        package = Path("packages/shop")
+        modules = setup / package / "node_modules"
+        modules.mkdir(parents=True)
+        store = setup / "node_modules/.pnpm/fixture/node_modules/fixture"
+        store.mkdir(parents=True)
+        (store / "version").write_text("2")
+        (modules / "fixture").symlink_to(os.path.relpath(store, modules))
+        (exported / package).mkdir(parents=True)
+        cli.Stryker.copy_dependencies(setup, exported)
+        self.assertEqual((exported / package / "node_modules/fixture/version").read_text(), "2")
+        self.assertTrue((exported / package / "node_modules/fixture").is_symlink())
+
+    def test_localhost_and_user_lookup_have_gate_owned_files(self):
+        _, commands = self.scenario("js-registered")
+        baseline, = [cmd for stage, cmd in commands if stage == "node --test on original source"]
+        self.assertIn("/etc", baseline)
+        self.assertNotIn("--share-net", baseline)
+
+    def test_ci_guides_name_the_supported_runner_and_typescript_limits(self):
+        for name in ("docs/ci.md", "docs/site/how-it-works.md", "docs/adr/0002-change-risk-tiers.md"):
+            self.assertIn("node:test", (CI.parent / name).read_text())
+        guide = (CI / "diff-mutation.md").read_text()
+        for limit in ("enums", "tsconfig", "extension", "Plug'n'Play", "Jest", "Vitest"):
+            self.assertIn(limit, guide)
 
 
 class ResultTests(GateTestCase):
@@ -360,7 +744,8 @@ class GapTests(GateTestCase):
     def test_code_outside_a_function_fails_at_t3_and_is_listed_at_t2(self):
         result = self.judge(self.CONSTANT)
         self.assertEqual(result["verdict"], "pass")
-        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3", "tier": "T2",
+        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3",
+                                                   "key": "src/shop/price.py::<module>", "tier": "T2",
                                                   "removed": False, "accepted": None, "fails": False}])
         self.assertIn("; 1 changed part of the code got no mutants", result["reason"])
         result = self.judge(self.CONSTANT, "T3")
@@ -762,7 +1147,7 @@ class ToolTests(GateTestCase):
                 base, head = fixture.make(name, self.repo)
                 with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), redirect_stdout(StringIO()):
                     self.assertEqual(cli.main(["--repo", str(self.repo), "--base", base, "--head", head, "--scope-only"]), 0)
-                self.assertEqual(output.read_text(encoding="utf-8"), f"python={value}\n")
+                self.assertEqual(output.read_text(encoding="utf-8"), f"python={value}\njavascript=false\n")
 
 
 class RunnerTests(unittest.TestCase):

@@ -1,0 +1,3413 @@
+{
+ "plans": {
+  "typescript": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 3
+        },
+        "start": {
+         "column": 49,
+         "line": 1
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total * 9 * 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 26,
+         "line": 2
+        },
+        "start": {
+         "column": 10,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 9",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 20,
+         "line": 2
+        },
+        "start": {
+         "column": 11,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function discount(total: number): number {\n  return (total * 9) / 10;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "javascript": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total * 9 * 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 26,
+         "line": 2
+        },
+        "start": {
+         "column": 10,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 9",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 20,
+         "line": 2
+        },
+        "start": {
+         "column": 11,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function discount(total) {\n  return (total * 9) / 10;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-none": {
+   "files": {},
+   "schemaVersion": "1.0"
+  },
+  "js-vip-uncovered": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "EqualityOperator",
+       "replacement": "order.base >= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "EqualityOperator",
+       "replacement": "order.base <= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      }
+     ],
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-registered": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 11
+        },
+        "start": {
+         "column": 47,
+         "line": 3
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "EqualityOperator",
+       "replacement": "member !== null",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "4",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 4,
+         "line": 6
+        },
+        "start": {
+         "column": 24,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "5",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 5
+        },
+        "start": {
+         "column": 12,
+         "line": 5
+        }
+       }
+      },
+      {
+       "id": "6",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "member.enabled",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "7",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "8",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "9",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 4,
+         "line": 9
+        },
+        "start": {
+         "column": 24,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "10",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 8
+        },
+        "start": {
+         "column": 12,
+         "line": 8
+        }
+       }
+      },
+      {
+       "id": "11",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 14,
+         "line": 10
+        },
+        "start": {
+         "column": 10,
+         "line": 10
+        }
+       }
+      }
+     ],
+     "source": "import type { URL } from 'node:url';\ninterface Member { enabled: boolean, page: URL }\nexport function active(member: Member | null) {\n  if (member === null) {\n    return false;\n  }\n  if (!member.enabled) {\n    return false;\n  }\n  return true;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-deletions": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 2",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 27,
+         "line": 2
+        },
+        "start": {
+         "column": 18,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function quote(total) {\n  const result = total * 2;\n  return result;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-element": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 10,
+         "line": 2
+        },
+        "start": {
+         "column": 3,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 11,
+         "line": 3
+        },
+        "start": {
+         "column": 3,
+         "line": 3
+        }
+       }
+      }
+     ],
+     "source": "export const DENIED = [\n  'guest',\n  'locked',\n];\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-callback": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 5
+        },
+        "start": {
+         "column": 34,
+         "line": 3
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 24,
+         "line": 4
+        },
+        "start": {
+         "column": 18,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "ArrowFunction",
+       "replacement": "() => undefined",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 78,
+         "line": 4
+        },
+        "start": {
+         "column": 26,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "4",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "text.trim().length - 1",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 77,
+         "line": 4
+        },
+        "start": {
+         "column": 55,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "5",
+       "mutatorName": "MethodExpression",
+       "replacement": "text",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 66,
+         "line": 4
+        },
+        "start": {
+         "column": 55,
+         "line": 4
+        }
+       }
+      }
+     ],
+     "source": "import { readFile } from 'node:fs';\n\nexport function size(path, done) {\n  readFile(path, 'utf8', (error, text) => done(error, text.trim().length + 1));\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-equal": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 6
+        },
+        "start": {
+         "column": 30,
+         "line": 1
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 13,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 13,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "EqualityOperator",
+       "replacement": "n >= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 13,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "4",
+       "mutatorName": "EqualityOperator",
+       "replacement": "n <= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 13,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "5",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 4,
+         "line": 4
+        },
+        "start": {
+         "column": 15,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "6",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 3
+        },
+        "start": {
+         "column": 12,
+         "line": 3
+        }
+       }
+      },
+      {
+       "id": "7",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 14,
+         "line": 5
+        },
+        "start": {
+         "column": 10,
+         "line": 5
+        }
+       }
+      }
+     ],
+     "source": "export function mayDelete(n) {\n  if (n > 10) {\n    return 'yes';\n  }\n  return 'no';\n}\n\nexport function cap(n) {\n  if (n > 10) {\n    return 10;\n  }\n  return n;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-repair": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "n / 2",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 15,
+         "line": 2
+        },
+        "start": {
+         "column": 10,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function twice(n) {\n  return n * 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-brackets": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArrayDeclaration",
+       "replacement": "[\"Stryker was here\"]",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 37,
+         "line": 1
+        },
+        "start": {
+         "column": 35,
+         "line": 1
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  }
+ },
+ "runs": {
+  "typescript": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "javascript": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "javascript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-weak": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-none": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none"
+  },
+  "js-red": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    1,
+    "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n90 !== -1\\n\"]\n"
+   ]
+  },
+  "js-empty": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "no tests\n"
+   ]
+  },
+  "js-forged": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-comment": {
+   "syntax": [
+    {
+     "same": true,
+     "onlyTypes": false,
+     "lines": {},
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [],
+     "brackets": []
+    }
+   ]
+  },
+  "js-accepted": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"The expression evaluated to a falsy value:\\n\\n  assert.ok(discount(100) < 100)\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"The expression evaluated to a falsy value:\\n\\n  assert.ok(discount(100) < 100)\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-stale": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-setup": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:419) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:461) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:503) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "javascript-weak": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "javascript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-vip-uncovered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "10": "type",
+      "12": "code",
+      "13": "code"
+     },
+     "hunks": [
+      [
+       3,
+       2,
+       3,
+       2
+      ],
+      [
+       10,
+       1,
+       10,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "4": "code",
+      "10": "type"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      12,
+      13,
+      14
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-vip-uncovered",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    ""
+   ]
+  },
+  "js-vip-covered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "10": "type",
+      "12": "code",
+      "13": "code"
+     },
+     "hunks": [
+      [
+       3,
+       2,
+       3,
+       2
+      ],
+      [
+       10,
+       1,
+       10,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "4": "code",
+      "10": "type"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      12,
+      13,
+      14
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-vip-uncovered",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    "0:0\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n0 !== 10\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-registered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "import",
+      "2": "type",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "8": "code",
+      "10": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       11
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-registered",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ undefined\\n- false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-deletions": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       1,
+       0
+      ],
+      [
+       4,
+       1,
+       2,
+       0
+      ]
+     ],
+     "oldKinds": {
+      "2": "code",
+      "4": "code"
+     },
+     "removed": [
+      [
+       2,
+       2
+      ],
+      [
+       4,
+       4
+      ]
+     ],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-deletions",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/quote.test.mjs\",\"quote\",\"Expected values to be strictly equal:\\n\\n2 !== 8\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-layout": {
+   "syntax": [
+    {
+     "same": true,
+     "onlyTypes": false,
+     "lines": {
+      "2": "code",
+      "4": "code"
+     },
+     "hunks": [
+      [
+       1,
+       1,
+       1,
+       1
+      ],
+      [
+       3,
+       1,
+       3,
+       2
+      ]
+     ],
+     "oldKinds": {
+      "3": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      2,
+      4,
+      5
+     ],
+     "brackets": []
+    }
+   ]
+  },
+  "js-workspace": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-types-only": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "import"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1
+     ],
+     "brackets": []
+    },
+    {
+     "same": false,
+     "onlyTypes": true,
+     "lines": {
+      "1": "type",
+      "2": "type"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ]
+  },
+  "js-arms": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "7": "code",
+      "8": "code",
+      "9": "code",
+      "10": "code",
+      "13": "code",
+      "14": "code",
+      "15": "code",
+      "16": "code",
+      "17": "code",
+      "20": "code",
+      "21": "code",
+      "22": "code",
+      "23": "code",
+      "26": "code",
+      "27": "code",
+      "28": "code",
+      "29": "code",
+      "30": "code",
+      "31": "code",
+      "32": "code",
+      "34": "code",
+      "37": "code",
+      "38": "code",
+      "39": "code",
+      "40": "code",
+      "41": "code",
+      "42": "code",
+      "43": "code",
+      "46": "code",
+      "47": "code",
+      "48": "code",
+      "51": "code",
+      "52": "code",
+      "53": "code",
+      "56": "code",
+      "57": "code",
+      "58": "code",
+      "61": "code",
+      "62": "code",
+      "63": "code",
+      "64": "code",
+      "65": "code",
+      "66": "code",
+      "69": "code",
+      "70": "code",
+      "71": "code",
+      "73": "code",
+      "74": "code",
+      "78": "code",
+      "79": "code",
+      "80": "code",
+      "81": "code",
+      "85": "code",
+      "86": "code",
+      "88": "code",
+      "93": "code",
+      "94": "code",
+      "97": "code",
+      "98": "code",
+      "99": "code",
+      "100": "code",
+      "101": "code",
+      "102": "code",
+      "106": "code",
+      "107": "code",
+      "108": "code",
+      "111": "code",
+      "112": "code",
+      "113": "code",
+      "114": "code"
+     },
+     "hunks": [
+      [
+       3,
+       1,
+       3,
+       1
+      ],
+      [
+       9,
+       1,
+       9,
+       1
+      ],
+      [
+       14,
+       1,
+       14,
+       1
+      ],
+      [
+       16,
+       2,
+       16,
+       2
+      ],
+      [
+       23,
+       1,
+       23,
+       1
+      ],
+      [
+       31,
+       1,
+       31,
+       1
+      ],
+      [
+       41,
+       1,
+       41,
+       1
+      ],
+      [
+       53,
+       1,
+       53,
+       1
+      ],
+      [
+       58,
+       1,
+       58,
+       1
+      ],
+      [
+       64,
+       1,
+       64,
+       1
+      ],
+      [
+       73,
+       1,
+       73,
+       1
+      ],
+      [
+       88,
+       1,
+       88,
+       1
+      ],
+      [
+       94,
+       1,
+       94,
+       1
+      ],
+      [
+       99,
+       1,
+       99,
+       1
+      ],
+      [
+       102,
+       1,
+       102,
+       1
+      ],
+      [
+       108,
+       1,
+       108,
+       1
+      ],
+      [
+       113,
+       1,
+       113,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "9": "code",
+      "14": "code",
+      "16": "code",
+      "17": "code",
+      "23": "code",
+      "31": "code",
+      "41": "code",
+      "53": "code",
+      "58": "code",
+      "64": "code",
+      "73": "code",
+      "88": "code",
+      "94": "code",
+      "99": "code",
+      "102": "code",
+      "108": "code",
+      "113": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23,
+      24,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      46,
+      47,
+      48,
+      49,
+      51,
+      52,
+      53,
+      54,
+      56,
+      57,
+      58,
+      59,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      93,
+      94,
+      95,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      106,
+      107,
+      108,
+      109,
+      111,
+      112,
+      113,
+      114,
+      115
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    }
+   ],
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? (((0,eval)(\"globalThis\").__sfRan??={})[\"0:0\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {((0,eval)(\"globalThis\").__sfRan??={})[\"0:1\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  #__sfField2=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:2\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);code =\n    String;\n  #__sfField3=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:3\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,void 0);token;\n  #__sfField4=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:4\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,void 0);secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:5\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:5\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:6\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:6\\n\")??1,\"secret\")];\n}\n\nexport function level(value, order) {\n  let seen = 0;\n  switch (value) {\n    case 0:\n      seen += 1;\n    case (((0,eval)(\"globalThis\").__sfRan??={})[\"0:8\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:8\\n\")??1,order.secret):\n      ;((0,eval)(\"globalThis\").__sfRan??={})[\"0:7\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:7\\n\")??1;seen += 1;\n  }\n  return seen;\n}\n\nexport function numbers(orders) {\n  const found = [];\n  for (const {\n    number,\n    secret,\n  } of orders) {((0,eval)(\"globalThis\").__sfRan??={})[\"0:9\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:9\\n\")??1;found.push(number);}\n  return found;\n}\n\nfunction need(order) {\n  if (!order) throw new Error('no order');\n  return order;\n}\n\nexport function open(order) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:10\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:10\\n\")??1,\"pin\")];\n}\n\nexport function pick(order, keys) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:11\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:11\\n\")??1,keys.secret)];\n}\n\nexport function parts(order) {\n  const {\n    number,\n    limit: other,\n  } = need(order);;((0,eval)(\"globalThis\").__sfRan??={})[\"0:12\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:12\\n\")??1;\n  return [number, other];\n}\n\nexport function entry(order, keys) {\n  return {\n    number: need(order).number,\n    ...(((0,eval)(\"globalThis\").__sfRan??={})[\"0:13\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:13\\n\")??1,null),[\n      keys.secret\n    ]: () => 1n,\n  };\n}\n\nconst shared = {};\nclass Same {\n  constructor() {\n    return shared;\n  }\n}\n\nexport function method(globalThis, keys) {\n  return {\n    [\n      (((0,eval)(\"globalThis\").__sfRan??={})[\"0:14\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:14\\n\")??1,keys.secret)\n    ]() {},\n  };\n}\n\nexport class Shared extends Same {\n  secret=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:15\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:15\\n\")??1,void 0);;\n}\n\nexport class Hidden {\n  #pin = 1;\n  #__sfField16=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:16\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:16\\n\")??1,void 0);#secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:17\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:17\\n\")??1,2);\n  read(order) {\n    return need(order)\n      .#secret;\n  }\n}\n\nexport function label(order) {\n  return `${(value=>(((0,eval)(\"globalThis\").__sfRan??={})[\"0:19\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:19\\n\")??1,value))((need(order).number))}\n    of the secret`;\n}\n\nexport function kind(order, bases) {\n  const first = need(order),\n    Kind = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:20\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:20\\n\")??1,{[\"Kind\"]:class extends bases.secret {}}[\"Kind\"]);\n  return [first, Kind];\n}\n",
+     "lines": {
+      "3": [
+       0
+      ],
+      "9": [
+       1
+      ],
+      "14": [
+       2
+      ],
+      "16": [
+       3
+      ],
+      "17": [
+       4,
+       5
+      ],
+      "23": [
+       6
+      ],
+      "31": [
+       7,
+       8
+      ],
+      "41": [
+       9
+      ],
+      "53": [
+       10
+      ],
+      "58": [
+       11
+      ],
+      "64": [
+       12
+      ],
+      "73": [
+       13
+      ],
+      "88": [
+       14
+      ],
+      "94": [
+       15
+      ],
+      "99": [
+       16,
+       17
+      ],
+      "102": [
+       18
+      ],
+      "108": [
+       19
+      ],
+      "113": [
+       20
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    "0:7\n0:16\n0:17\n0:14\n0:15\n"
+   ]
+  },
+  "js-guard": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "3": "code",
+      "4": "code",
+      "7": "code",
+      "8": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": [
+      [
+       2,
+       2
+      ]
+     ],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "items.length + 1",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 32,
+         "location": {
+          "end": {
+           "column": 34,
+           "line": 3
+          },
+          "start": {
+           "column": 18,
+           "line": 3
+          }
+         }
+        }
+       ],
+       "source": "export function remove(user, items) {\n  // requireAdmin(user);\n  items.length = items.length - 1;\n  return items;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ],
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-element": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "6": "code",
+      "7": "code"
+     },
+     "hunks": [
+      [
+       3,
+       1,
+       2,
+       0
+      ],
+      [
+       8,
+       1,
+       7,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "8": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7,
+      8
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-element",
+   "extra_plans": [
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "count - 2",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 15,
+         "location": {
+          "end": {
+           "column": 19,
+           "line": 7
+          },
+          "start": {
+           "column": 10,
+           "line": 7
+          }
+         }
+        }
+       ],
+       "source": "export const DENIED = [\n  'guest',\n  'locked',\n];\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ],
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/roles.test.mjs\",\"guests are denied\",\"The expression evaluated to a falsy value:\\n\\n  assert.ok(DENIED.includes('guest'))\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/roles.test.mjs\",\"the limit\",\"Expected values to be strictly equal:\\n\\n-1 !== 3\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-callback": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "import",
+      "3": "code",
+      "4": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       5
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      3,
+      4,
+      5
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-callback",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/size.test.mjs\",\"size\",\"test timed out after 2000ms\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/size.test.mjs\",\"size\",\"text.trim is not a function\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/size.test.mjs\",\"size\",\"test timed out after 2000ms\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/size.test.mjs\",\"size\",\"Expected values to be strictly equal:\\n\\n2 !== 4\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/size.test.mjs\",\"size\",\"Expected values to be strictly equal:\\n\\n5 !== 4\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-equal": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "5": "code",
+      "8": "code",
+      "9": "code",
+      "10": "code",
+      "12": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       7
+      ]
+     ],
+     "oldKinds": {},
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-equal",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\nundefined !== 'yes'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'yes' !== 'no'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'no' !== 'yes'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'no' !== 'yes'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'no' !== 'yes'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'' !== 'yes'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/cap.test.mjs\",\"may delete\",\"Expected values to be strictly equal:\\n\\n'' !== 'no'\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-repair": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-repair",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/twice.test.mjs\",\"twice\",\"Expected values to be strictly equal:\\n\\n1.5 !== 6\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-thrown": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "6": "code",
+      "7": "code"
+     },
+     "hunks": [
+      [
+       3,
+       1,
+       3,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7,
+      8
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function open(user) {\n  requireAdmin(user);\n  ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1;return user.secret;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    ""
+   ]
+  },
+  "js-switched": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "7": "code",
+      "10": "code",
+      "11": "code"
+     },
+     "hunks": [
+      [
+       1,
+       0,
+       2,
+       1
+      ],
+      [
+       4,
+       0,
+       6,
+       1
+      ],
+      [
+       9,
+       1,
+       11,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "9": "code"
+     },
+     "removed": [],
+     "hidden": [
+      [
+       2,
+       3,
+       "code"
+      ],
+      [
+       3,
+       4,
+       "code"
+      ],
+      [
+       4,
+       5,
+       null
+      ]
+     ],
+     "revealed": [],
+     "marks": [
+      1,
+      7,
+      8,
+      10,
+      11,
+      12
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "count - 2",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 61,
+         "location": {
+          "end": {
+           "column": 19,
+           "line": 11
+          },
+          "start": {
+           "column": 10,
+           "line": 11
+          }
+         }
+        }
+       ],
+       "source": "export function clean(user, log) {\n  /*\n  if (!user.admin) {\n    throw new Error('admins only');\n  }\n  */\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ],
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/clean.test.mjs\",\"the limit\",\"Expected values to be strictly equal:\\n\\n-1 !== 3\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-brackets": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "6": "code",
+      "7": "code",
+      "8": "code",
+      "9": "code",
+      "12": "code",
+      "13": "code"
+     },
+     "hunks": [
+      [
+       1,
+       2,
+       1,
+       2
+      ],
+      [
+       3,
+       0,
+       4,
+       2
+      ],
+      [
+       7,
+       1,
+       8,
+       0
+      ],
+      [
+       12,
+       1,
+       13,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "1": "code",
+      "2": "code",
+      "12": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      12,
+      13,
+      14
+     ],
+     "brackets": [
+      [
+       7,
+       1,
+       5,
+       1
+      ]
+     ]
+    }
+   ],
+   "plan": "js-brackets",
+   "extra_plans": [
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "1",
+         "mutatorName": "StringLiteral",
+         "replacement": "\"\"",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 26,
+         "location": {
+          "end": {
+           "column": 23,
+           "line": 4
+          },
+          "start": {
+           "column": 14,
+           "line": 4
+          }
+         }
+        }
+       ],
+       "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "count - 2",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 32,
+         "location": {
+          "end": {
+           "column": 19,
+           "line": 13
+          },
+          "start": {
+           "column": 10,
+           "line": 13
+          }
+         }
+        }
+       ],
+       "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ]
+  }
+ }
+}

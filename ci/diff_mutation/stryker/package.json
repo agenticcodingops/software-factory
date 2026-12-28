@@ -1,0 +1,9 @@
+{
+  "name": "sf-diff-mutation",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@stryker-mutator/core": "10.3.0"
+  },
+  "description": "Pinned planner for the diff mutation gate"
+}

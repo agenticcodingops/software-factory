@@ -315,7 +315,7 @@
         "npm"
       ],
       "matchFileNames": [
-        "!{package.json,package-lock.json}"
+        "!{package.json,package-lock.json,ci/diff_mutation/stryker/package.json,ci/diff_mutation/stryker/package-lock.json}"
       ],
       "enabled": false
     },

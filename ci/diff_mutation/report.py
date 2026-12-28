@@ -32,6 +32,11 @@ def markdown(result):
         lines += _table(["Place", "Mutation", "Outcome", "Key"], [
             [cell(f"{row['path']}:{row['line']}"), cell(row["mutator"]), row["outcome"], cell(row["key"])]
             for row in result["survivors"]])
+    if result["undecided"]:
+        lines += ["", "#### Mutants that stopped the tests in another way", "", "A timeout counts as detected, up to a limit. The other "
+                  "outcomes say nothing about the tests. A test that waits for something needs a time limit of its own."]
+        lines += _table(["Place", "Mutation", "Outcome"], [
+            [cell(f"{row['path']}:{row['line']}"), cell(row["mutator"]), row["outcome"]] for row in result["undecided"]])
     if result["accepted"]:
         lines += ["", "#### Accepted survivors"]
         lines += _table(["Key", "Reason"], [[cell(row["key"]), cell(row["reason"])] for row in result["accepted"]])
@@ -42,8 +47,8 @@ def markdown(result):
     for removed, title in ((False, "Changed code that got no mutants"), (True, "Code removed")):
         if rows := [row for row in result["not_mutated"] if row["removed"] == removed]:
             lines += ["", f"#### {title}", "", "The score says nothing about it."]
-            lines += _table(["File", "Tier", "Code", "Result"], [
-                [cell(row["path"]), row["tier"], cell(row["code"]),
+            lines += _table(["File", "Tier", "Code", "Key", "Result"], [
+                [cell(row["path"]), row["tier"], cell(row["code"]), cell(row["key"]),
                  "fails" if row["fails"] else f"accepted: {cell(row['accepted'])}" if row["accepted"] else "listed only"] for row in rows])
     if result["skipped"]:
         lines += ["", "#### Changed T2 and T3 paths that were not mutated"]

@@ -61,7 +61,7 @@ sets up most of them together. No other repository has used it yet.
 | a test suite ran no tests, or too few | [Test count guard](test-count-guard.md) |
 | no changed test fails on the old code | [Red then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) |
 | a required job was skipped or is missing | [sf-required](../gates/required/README.md) |
-| the tests do not notice a fault in the Python code that a pull request changes | [Diff mutation](../ci/diff-mutation.md) |
+| the tests do not notice a fault in changed Python, JavaScript or TypeScript code | [Diff mutation](../ci/diff-mutation.md) |
 | a new deployment does not work: it also rolls it back once | [Post-deploy verification](post-deploy.md) |
 
 The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change is, by the paths that it touches.

@@ -33,6 +33,7 @@ class Change:
     ranges: tuple  # changed lines of the head file, first and last
     removed: tuple
     added: tuple
+    hunks: tuple = ()  # base start and count, then head start and count
 
 
 class Repository:
@@ -146,5 +147,6 @@ def read(repository, base, head, map_path):
             regular=entry is None or entry[0] in ("100644", "100755"),
             base=repository.read(merge_base, path), head=repository.read(head, path), ranges=changed_ranges(diff),
             removed=tuple(line[1:] for line in body if line.startswith("-")),
-            added=tuple(line[1:] for line in body if line.startswith("+"))))
+            added=tuple(line[1:] for line in body if line.startswith("+")),
+            hunks=tuple(tuple(int(n or 1) for n in hunk.groups()) for hunk in HUNK.finditer(diff))))
     return merge_base, result, changes

@@ -75,7 +75,9 @@ class ScanVulnerabilitiesTests(unittest.TestCase):
                 log = io.StringIO()
                 with contextlib.redirect_stderr(log):
                     self.assertEqual(scanner.main(today=date(2026, 11, 30)), 1)
-                self.assertEqual(commands.call_count, 14)
+                self.assertEqual(commands.call_count, 16)
+                npm = [call.args[0] for call in commands.call_args_list if call.args[0][0] == "npm"]
+                self.assertEqual([cmd[2] for cmd in npm], [".", "ci/diff_mutation/stryker"] * 2)
             output = summary.read_text(encoding="utf-8")
         self.assertIn("UNFIXED-CRITICAL | example 1 | CRITICAL | - | Report", output)
         self.assertIn("FIXED-HIGH | sample 1 | HIGH | 2 | Report", output)
@@ -85,6 +87,26 @@ class ScanVulnerabilitiesTests(unittest.TestCase):
         self.assertNotIn("FIXED-HIGH", log.getvalue())
         self.assertIn("Hermes runtime", output)
         self.assertIn("Hermes sandbox", output)
+
+    def test_planner_audit_uses_the_existing_npm_critical_policy(self):
+        advisory = {"source": 72, "severity": "moderate"}
+
+        def report(command, **kwargs):
+            if command[0] != "npm":
+                return {"dependencies": [], "fixes": []}
+            packages = {}
+            if "ci/diff_mutation/stryker" in command:
+                packages["planner"] = {"via": [advisory], "fixAvailable": True}
+            return {"auditReportVersion": 2, "vulnerabilities": packages}
+
+        with (patch.object(scanner, "json_report", side_effect=report),
+              patch.object(scanner.Ignores, "read", return_value=scanner.Ignores([], date(2026, 11, 30))),
+              patch.object(scanner, "compose_images", return_value=[]),
+              patch.object(scanner, "compose_builds", return_value=[]),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(scanner.main(today=date(2026, 11, 30)), 0)
+            advisory["severity"] = "critical"
+            self.assertEqual(scanner.main(today=date(2026, 11, 30)), 1)
 
     def test_every_compose_build_target_is_discovered_or_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

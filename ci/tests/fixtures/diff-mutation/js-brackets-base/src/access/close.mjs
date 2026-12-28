@@ -1,0 +1,13 @@
+export function close(user, log) {
+  if (user.admin) {
+    log.push('audit');
+    log.push('remove');
+    log.push('clear');
+    log.push('close');
+  }
+  return log;
+}
+
+export function limit(count) {
+  return count + 1;
+}
