@@ -754,7 +754,8 @@ With a typing mistake in the file, `trust` refuses `cost-query.json is not valid
 
 #### Change to a later release before A8
 
-Use this only when a new release is published after A3, and before you run `trust` with `--apply` in A8. Azure and Tailscale
+Use this only when a new release is published after A3, and before you run `trust` with `--apply` in A8. If you have not done
+[A4](#a4-make-the-instance-directory-a-working-copy) yet, do it first: item 3 needs the working copy. Azure and Tailscale
 trust nothing yet, so there is nothing to undo there. Leave the pull requests that you merged as they are.
 After A8 this is not enough: use the steps in [When the run stops](first-deploy.md#b4-when-the-run-stops) or, for a finished install,
 [Install a later release](upgrade.md). Nobody has done this on a real instance yet.
@@ -791,7 +792,8 @@ So move them first.
    git diff --cached --stat
    ```
 
-   Expected: ten `ph-*.yml` files and `renovate.json`, with one changed line each, and perhaps files in `schemas/`. Do not use `git add -A` here:
+   Expected: ten `ph-*.yml` files and `renovate.json`, with one changed line each, and perhaps files in `schemas/`. If you changed another
+   file because of item 2, add it by its name: `git add <file>`. Do not use `git add -A` here, and do not add `config/instance.tfvars.json`:
    your values of A5 are not ready for `main`.
 4. Commit and push:
 

@@ -515,14 +515,15 @@ Do it during C3 (rollback) and C5 (finalize).
    - `sf-maintenance-until` may have a new value (every run sets and then lapses it);
    - `expires` has a new value, 30 days after the run;
    - in a rollback, `sf-approved-sha` changes from R2 to R1;
-   - `sf-public-ip` is new after the first finalize with v0.13.0 or later. It holds the public address of the server, for
-     the weekly port scan. Later it changes only when that address changes.
+   - `sf-public-ip` is normally new after the first finalize with v0.13.0 or later. It holds the public address of the server, for
+     the weekly port scan. Later it changes only when that address changes. If it is missing, the log of the run says
+     `port scan: the address was not stored`. That does not fail the finalize or this check.
 
    Every other key, and its value, is identical.
 5. Optional cross-check in the Azure portal: open the VM, then **Tags**.
 
-> **Report back (Q-C)** ([without private names](README.md#how-to-report)): the `diff` output for each run (tag values are SHAs and dates, not
-> secrets), and pass or fail.
+> **Report back (Q-C)** ([without private names](README.md#how-to-report)): the `diff` output for each run, and pass or fail. The
+> values of the tags are SHAs and dates, and no secrets. Replace the address in `sf-public-ip` with `<address>` first.
 
 ## Data-disk free space
 
