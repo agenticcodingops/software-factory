@@ -23,19 +23,23 @@ Reading is always safe: a run, its summary, the `Status` issue and the alert iss
 
 ```sh
 gh run list --repo <org>/<instance-repo> --limit 10
-gh run view <run-id> --repo <org>/<instance-repo> --log-failed | grep -E 'refused|failed|untrusted-context'
+gh run view <run-id> --repo <org>/<instance-repo> --log-failed | grep -E 'refused|fail|invalid|missing|recipient-|unavailable|incomplete|retry-later|error|untrusted'
 ```
 
-Expected: each line begins with the job, the step and the time. After them comes the message, for example
+Expected: one or more lines. Each begins with the job, the step and the time. After them comes the message, for example
 `refused: refused: schedule-mismatch: ...`. The last name before the explanation is the **reason**, here `schedule-mismatch`.
 The word `refused` can be there twice. If the command prints nothing, open
 the run in the browser and read the last lines of the red step.
 
-**`ph-ops`, `ph-power` or `ph-cost-guard` is red**, and the log says only `ops-failed: one or more duties failed; see Status`. Then the
+**`ph-ops`, `ph-power`, `ph-cost-guard` or `ph-backup-verify` is red**, and the log says only `ops-failed: one or more duties failed; see Status`. Then the
 details are in the issue `Status` of your instance repository. [Print it](alert-drills.md#before-you-start), and find the part of
-the workflow and the server. A line that ends with `failed; inspect the private run journal` names the check that failed. There is
-no other place with more details: take the name at the start of the line, and look for it in [Checks in the Status
-issue](#checks-in-the-status-issue).
+the workflow and the server. The line of a check that failed gives its name and the cause, for example
+`stop: failed: stop-failed: deallocation not confirmed`. The cause can also be `HTTP <status>`, the answer of a service such as Azure or
+GitHub, or the name of an error in the code, for example `KeyError`. Look for the check in
+[Checks in the Status issue](#checks-in-the-status-issue).
+
+**In v0.12.0 and older** the line gives no cause: it ends with `failed; inspect the private run journal`. That journal does not exist, and the
+log does not have the cause either. Use the name of the check.
 
 **A bootstrap command stops.** The last line starts with `REFUSED:`. Every command without `--apply` is a dry run and safe to repeat.
 
@@ -72,13 +76,13 @@ issue](#checks-in-the-status-issue).
 | `stop-failed`, from `ph-teardown` | Azure did not confirm that the server is off. Nothing was deleted. **The server can be on, and you pay for it** | read the lines after it: the run can try once more. Then dispatch the teardown again |
 | `VM size: stop-failed ...` or `VM size: start-failed ...`, from `ph-deploy` | Azure did not confirm the stop or the start during a size change | the run ends with `resize-failed`: [the steps](first-deploy.md#if-the-run-stops-with-resize-failed) |
 | `host-status-unavailable`, from `ph-teardown` | the run could not read the state of the server. Nothing was planned or deleted | dispatch again once. If it comes back, report it |
-| `urgent-marker-unavailable`, from `ph-teardown` | the run could not open its warning issue on GitHub. Nothing was deleted, but the run turned the server off before that, normally after a final backup: **the applications can be away** | dispatch the teardown again |
+| `urgent-marker-unavailable`, from `ph-teardown` | the run could not open its warning issue on GitHub. Nothing was deleted, but the server, if there still is one, is off: **the applications are away**. In v0.12.0 and older the message says `nothing was changed`, but the server is off there too | dispatch the teardown again |
 | `fingerprint-missing`, from `ph-rotate-age` | `age_recipient` or `age_fingerprint` is missing in `config/instance.tfvars.json` on `main` | [A9](first-install.md#a9-create-the-backup-key-age-key) writes both, and [A12](first-install.md#a12-commit-the-instance-configuration) brings them to `main` |
 | `unexpected-failure` or `workflow request failed` | an error that the code does not know. Its text is left out on purpose, because it could contain a secret | after `ph-teardown` or `ph-restore`, change nothing and report it with the lines before it. After any other workflow, dispatch again once |
 
 ## Checks in the Status issue
 
-A check that failed stands in the `Status` issue as `<check>: failed; ...`. The usual ones:
+A check that failed stands in the `Status` issue as `<check>: failed: <cause>`, or in v0.12.0 and older as `<check>: failed; ...`. The usual ones:
 
 | Check | What to do |
 | --- | --- |
