@@ -19,8 +19,9 @@ the host and in Paperclip, and you must replace both before you delete the old o
    ```
 
    Paste the token at the prompt `Secret:` and press Enter. The prompt shows nothing while you paste. Expected: the command
-   ends without a message. If it prints an error, nothing was stored:
-   [B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2) says what each error means.
+   ends without a message. If it prints an error, do not go on: solve it
+   ([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2) says what the errors mean), and run the command again until it ends
+   without a message.
 
 3. If you use the coding agent in Paperclip, replace the token in Paperclip's GitHub connection too
    ([kit README](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in), step 6).

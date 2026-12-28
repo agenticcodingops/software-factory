@@ -47,7 +47,7 @@ gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<
 ```
 
 Wait for the run as in step 2 above. Expected: the run is green, and in the [issue `Status`](alert-drills.md#before-you-start) of your instance repository,
-the part of `ph-power` has a line that starts with `stop: deallocated`. The log of the run does not have this line.
+the part of `ph-power` has a line that starts with `stop: deallocated`, or `stop: already deallocated` if the server was off before. The log of the run does not have this line.
 
 To undo it, start the server again. A server that is off still costs money for its disks: see [Cost](cost.md).
 

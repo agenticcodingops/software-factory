@@ -106,8 +106,8 @@ stop opens no alert issue. If the run stopped with another reason, go to
    appears. Paste the value and press Enter. **The prompt shows nothing while you paste.** Never add
    the value to the command itself.
 
-   Expected: each command ends without a message. If it prints an error, nothing was stored: fix the
-   cause and run it again. For `github-token` the host asks GitHub when the token expires:
+   Expected: each command ends without a message. If it prints an error, fix the
+   cause and run it again until it ends without a message. For `github-token` the host asks GitHub when the token expires:
 
    - `GitHub rejected this token`: the value is wrong, incomplete or revoked. Copy the whole token
      again, or create a new one.
