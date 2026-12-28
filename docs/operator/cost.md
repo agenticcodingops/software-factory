@@ -173,7 +173,7 @@ If the account has no valid payment method, GitHub
 [blocks the workflows](https://docs.github.com/en/billing/concepts/product-billing/github-actions#using-more-than-your-included-compute-usage)
 as soon as the included amount is used.
 
-**Next:** [Prepare a first install](first-install.md)
+For a first install, this is enough: go on with [Prepare a first install](first-install.md). Come back to the parts below when a server runs.
 
 ## What stops the VM
 
@@ -378,3 +378,5 @@ What to do:
    This takes no backup first. `<vm-id>` is the output of
    `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
 3. When the workflows run again, start the server with `ph-power`. This renews the credential and takes a backup.
+
+**Next:** if you have no server yet, [Prepare a first install](first-install.md)

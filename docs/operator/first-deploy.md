@@ -343,7 +343,7 @@ finalize of this install is one of the first: [C1](live-checks.md#c1-finalize-th
 If a run stopped, read [When the run stops](#b4-when-the-run-stops) below. The page for each later task is in
 [See all the steps](README.md#later).
 
-**Next:** [Prove that it works](live-checks.md)
+Go on with [Prove that it works](live-checks.md). The rest of this page is only for a run that stopped.
 
 ## B4. When the run stops
 
@@ -467,7 +467,7 @@ six hours, write a larger number. The usual reasons:
 | `tailnet-hostname-unknown` | the host joined earlier, but Tailscale on it is logged out now. Look for it on the Machines page of the Tailscale admin console and dispatch again once. If it fails again, report what you see |
 | `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
 | `recipient-unproven` | the workflow could not prove that the new host is still untouched, mostly after an earlier run that stopped early. This run delivered nothing to it. With `activity-log-unavailable` or `recipient re-entry limit`, dispatch again once. With any other reason, a new dispatch stops here again: [remove the host](teardown.md#remove-a-first-install-that-stopped), then dispatch `ph-deploy`. `background-writer` means that Azure itself acted on the VM, for example through Azure Policy or Defender for Cloud, and `foreign-event` that somebody else did. The removal can then refuse with `backup-receipt-required`: report it |
-| `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
+| `tailnet-policy-unverified` | follow [If the policy does not match](live-checks.md#if-the-policy-does-not-match): check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
 | `prerequisites-failed` | if the message says that a provider or feature is not registered: run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) again with `--apply`, then dispatch again. If it says that the check did not finish: dispatch again once, and run `trust` only if it fails again |
@@ -555,3 +555,5 @@ Now here: [Renew the GitHub token](renewals.md#renew-the-github-token).
 ## Renew the server's expiry date
 
 Now here: [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).
+
+**Next:** when the install is complete, [Prove that it works](live-checks.md)

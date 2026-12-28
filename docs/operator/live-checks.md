@@ -46,7 +46,7 @@ earlier run of the same install printed the second line, before its `join-tailne
 
 The word in brackets is the release's `ACL_READBACK` value in `hosting/paperclip-hermes/tools/sfwf/deploy.py`. A later release can
 print `tailnet policy verified (noop-and-committed-hash)`. Then the second plan made no change, and the committed
-policy hashes to the linted value. It does not compare the bytes that Tailscale returned. If the line names another mode than your
+policy hashes to the linted value. This mode does not compare the bytes that Tailscale returned. If the line names another mode than your
 release's value, report it.
 
 ### If the policy does not match

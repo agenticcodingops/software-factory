@@ -86,9 +86,9 @@ tries again.
 
 The next `ph-ops` run closes the issue when the server is good again.
 
-## If you installed v0.11.0 or earlier
+## If your server began with an old release
 
-The updates of Docker and Tailscale, and the check before a reboot, come to your server only after you upgrade it to a later release
+This is for a server that was installed with v0.11.0 or earlier. The updates of Docker and Tailscale, and the check before a reboot, come to it only after you upgrade it to a later release
 and then run step 6 of [Switch it on](always-on.md#switch-it-on) once. You can do that without `always_on`.
 
 - Until then, v0.11.0 can reboot in the middle of a backup, a restore or an upgrade that you started by hand. If the apps stay off

@@ -10,7 +10,7 @@ release. Until then, do this instead:
 | Bringing back a server that was rebuilt and restored: it gets no `sf-approved-sha` | `ph-deploy` refuses `restore-required` | [Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server) |
 | Deleting the server's device in Tailscale when you remove the server | `operator-pending` | [Delete the device by hand](teardown.md#delete-the-tailnet-device-by-hand) |
 
-If this is all that you wanted to know, you can stop here. **Next:** [See all the steps](README.md#later)
+If this is all that you wanted to know, you can stop here.
 
 ## For maintainers: before a feature is switched on
 
@@ -242,3 +242,5 @@ Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its tra
 
 Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and for a rebuilt VM
 that has no node record, delete devices by hand as in [Remove the server](teardown.md#delete-the-tailnet-device-by-hand).
+
+**Next:** [See all the steps](README.md#later)

@@ -3,8 +3,8 @@
 The server stops every day, so that you do not pay for it at night. No workflow starts it again: you do.
 
 **Before you begin:** finish [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) of the install. Before that,
-`ph-power` does not exist in your instance repository, and [First sign-in](first-deploy.md#first-sign-in) and
-[Next steps](first-deploy.md#next-steps) say how to start the server. These commands need only the GitHub CLI. The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
+`ph-power` does not exist in your instance repository: [If no page opens](first-deploy.md#if-no-page-opens) has the command that starts the
+server then. These commands need only the GitHub CLI. The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## Start it
 

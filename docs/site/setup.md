@@ -80,7 +80,7 @@ A separate workflow runs the nightly backup 30 times in a row every week ([Weekl
 
 ## 3. Operator bootstrap
 
-The bootstrap connects your GitHub organization, your Azure subscriptions and your tailnet. Follow [First install, Part A](../operator/first-install.md#part-a-bootstrap), which has every command in order. This section is only a summary.
+The bootstrap connects your GitHub organization, your Azure subscriptions and your tailnet. Follow [Prepare a first install, Part A](../operator/first-install.md#part-a-bootstrap), which has every command in order. This section is only a summary.
 
 - Run it in a Linux shell, with your own `az login` and `gh auth login`. The tools and versions are in [Local tools](../operator/first-install.md#local-tools).
 - Every mode is a dry run unless `--apply` is given ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).

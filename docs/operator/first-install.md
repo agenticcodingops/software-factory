@@ -19,7 +19,7 @@ You need, before anything else:
 
 Two decisions come before the first step, because they change what you need and what you type:
 
-1. Who approves your changes: a second person, or you alone. See [Who approves a review](#who-approves-a-review).
+1. Who approves your changes: a second person, or you alone. See [Who approves a pull request](#who-approves-a-pull-request).
 2. Whether an Azure budget may stop the server. This is the normal way, and it needs the Entra role Application Administrator. If you cannot get that role,
    read [Install without the budget webhook](#install-without-the-budget-webhook) now.
 
@@ -1260,7 +1260,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    ```
 
    Then run the first command again. Expected: `Nothing to write: ...` and no `FILL IN` line. `REFUSED` means the same as in
-   [A5](#a5-fill-in-the-instance-configuration).  Releases up to v0.11.0 do not have it.
+   [A5](#a5-fill-in-the-instance-configuration). Releases up to v0.11.0 do not have it.
    Then, or if you do not want to use it, copy the whole file from step 3 of
    [Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand).
 
@@ -1271,7 +1271,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
      `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
      leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
-   - `headroom`: the credit that must stay free. `ph-deploy` refuses when the cost forecast of the whole
+   - `headroom`: the credit that must stay unused. `ph-deploy` refuses when the cost forecast of the whole
      subscription leaves less than this. It also limits the budget, so give it the same value as
      `pilot_monthly_cap`. Use the same `headroom` in `config/instance.tfvars.json`.
    - `monthly_credit`: the most that the whole subscription may cost in a month, this server included. Use
@@ -1487,7 +1487,7 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    here. Release v0.8.0 and earlier have no `tailnet_operator_login` and cannot pass this step:
    install a later one.
 
-The preparation is done. **Next:** [Create the server](first-deploy.md)
+The preparation is done. Go on with [Create the server](first-deploy.md).
 
 ## Only when you need it
 
@@ -1768,3 +1768,5 @@ pull request makes the new person a code owner, and you still need the bypass to
 5. Commit `bootstrap.json` and `config/receipts/` as in [A12](#a12-commit-the-instance-configuration),
    steps 4 to 6, on a new branch, for example `chore/second-reviewer`. Until this is merged, `main` still
    records you as the only reviewer, and a later `init` from a fresh copy would use that.
+
+**Next:** when all steps from A1 to A13 are done, [Create the server](first-deploy.md)
