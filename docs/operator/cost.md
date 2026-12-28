@@ -351,6 +351,7 @@ subscription:
 **If the VM is off and you do not know why:** look at the last `ph-ops` and `ph-cost-guard` runs. If neither stopped
 it, look for a mail about the budget `<target>-rg`, and at `shutdown_time`. For a server with `always_on`, start with
 [the issue `host-off`](#the-issue-host-off-target).
+
 ## When GitHub Actions does not run
 
 This can happen because of a budget, a missing payment method or an outage at GitHub. The server itself goes on. What you lose:

@@ -54,7 +54,7 @@ contract, plan and region you need.
 1. **GitHub.** An organization on **GitHub Enterprise**. `init` refuses Free, Pro and Team plans.
    You must be an organization owner, because `init` creates the private repository, sets its
    environments, its OIDC subject template and its Actions permissions.
-      - Set a [GitHub usage alert](cost.md#set-a-github-usage-alert) on this day: the workflows use Actions minutes.
+   - Set a [GitHub usage alert](cost.md#set-a-github-usage-alert) on this day: the workflows use Actions minutes.
    - The organization's Actions policy must enable Actions for all repositories or for selected
      ones (then add the instance repository after `init` creates it).
    - If the policy allows only selected actions, it must allow
