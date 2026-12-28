@@ -20,9 +20,7 @@
   },
   "rules": [
     {
-      "paths": [
-        "README.md", "LICENSE", "LICENSE.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/**/*.md"
-      ],
+      "paths": ["README.md", "LICENSE", "LICENSE.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/**/*.md"],
       "tier": "T0"
     },
     {
@@ -36,8 +34,8 @@
     },
     {
       "paths": [
-        ".github/**", "gates/**", "ci/**", "risk-map.json", "ruleset.json", "scan-config.yaml",
-        "ci/test-suites.json", "ci/diff-mutation.toml", "ci/test.sh", "**/AGENTS.md", "**/CODEOWNERS",
+        ".github/**", "gates/**", "ci/**", "risk-map.json", "ruleset.json", "scan-config.yaml", "ci/test-suites.json",
+        "ci/diff-mutation.toml", "ci/test.sh", "**/AGENTS.md", "**/CLAUDE.md", "**/CODEOWNERS",
         ".github/workflows/*.yml", ".github/workflows/*.yaml"
       ],
       "tier": "T3",
@@ -46,10 +44,11 @@
     {
       "paths": [
         "**/apply/**", "**/deploy/**", "**/deploy.*", "**/apply.*", "**/auth/**", "**/auth.*", "**/Auth/**",
-        "**/Auth.*", "**/migrations/**", "**/migrations.*", "**/Migrations/**", "**/Migrations.*",
-        "**/authentication*/**", "**/authentication*", "**/Authentication*/**", "**/Authentication*",
-        "**/authorization*/**", "**/authorization*", "**/Authorization*/**", "**/Authorization*", "**/login*/**",
-        "**/login*", "**/Login*/**", "**/Login*", "**/secrets*/**", "**/secrets*", "**/Secrets*/**", "**/Secrets*"
+        "**/Auth.*", "**/auth-*", "**/auth_*", "**/AuthController*", "**/AuthService*", "**/migrations/**",
+        "**/migrations.*", "**/Migrations/**", "**/Migrations.*", "**/authentication*/**", "**/authentication*",
+        "**/Authentication*/**", "**/Authentication*", "**/authorization*/**", "**/authorization*",
+        "**/Authorization*/**", "**/Authorization*", "**/login*/**", "**/login*", "**/Login*/**", "**/Login*",
+        "**/secrets*/**", "**/secrets*", "**/Secrets*/**", "**/Secrets*"
       ],
       "tier": "T3"
     },
@@ -66,7 +65,7 @@
       "paths": [
         "**/*.cs", "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs",
         "**/*.php", "**/*.swift", "**/*.kt", "**/*.kts", "**/*.go", "**/*.tf", "**/*.tfvars", "**/*.tftest.hcl",
-        "**/*.tf.json", "**/*.tfvars.json"
+        "**/*.tf.json", "**/*.tfvars.json", "**/*.java", "**/*.gradle"
       ],
       "tier": "T2"
     },
@@ -79,7 +78,9 @@
     {
       "paths": [
         "risk-map.json", "ruleset.json", "scan-config.yaml", "ci/test-suites.json", "ci/diff-mutation.toml",
-        "ci/test.sh", "**/AGENTS.md", "**/CODEOWNERS", ".github/workflows/*.yml", ".github/workflows/*.yaml"
+        "ci/test.sh", "**/AGENTS.md", "**/CLAUDE.md", ".github/dependabot.yml", ".github/dependabot.yaml",
+        ".github/ISSUE_TEMPLATE/**", ".github/actions/**/*.yml", ".github/actions/**/*.yaml", "**/CODEOWNERS",
+        ".github/workflows/*.yml", ".github/workflows/*.yaml"
       ],
       "evidence": ["red-green", "diff-mutation"],
       "reason": "Review the gate settings, ownership and test entry point directly. The gates do not test or mutate this policy."
@@ -106,10 +107,28 @@
       "paths": [
         "**/*.cs", "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs",
         "**/*.php", "**/*.swift", "**/*.kt", "**/*.kts", "**/*.go", "**/*.tf", "**/*.tfvars", "**/*.tftest.hcl",
-        "**/*.tf.json", "**/*.tfvars.json"
+        "**/*.tf.json", "**/*.tfvars.json", "**/*.java", "**/*.gradle", "**/*.tftpl"
       ],
       "evidence": ["red-green", "diff-mutation"],
       "reason": "No red-green runner or mutation adapter exists yet for these languages. Run their native suites in the tests job."
+    },
+    {
+      "paths": ["tests/**"],
+      "evidence": ["red-green", "diff-mutation"],
+      "reason": "Tests are evidence, not behaviour. The changed code still owes both items, and its changed tests still run."
+    },
+    {
+      "paths": ["**/*.md"],
+      "evidence": ["red-green", "diff-mutation"],
+      "reason": "Text has no behaviour that a test can prove or a mutation can change."
+    },
+    {
+      "paths": [
+        "**/*.css", "**/*.scss", "**/*.html", "**/*.svg", "**/*.png", "**/*.jpg", "**/*.gif", "**/*.ico", "**/*.json",
+        "**/*.yaml", "**/*.yml", "**/*.toml", "**/*.xml", "**/*.csproj", "**/*.props"
+      ],
+      "evidence": ["red-green", "diff-mutation"],
+      "reason": "No mutation adapter reads styles, markup, images or settings. The suite and the review must cover a change to them."
     },
     {
       "paths": ["**/*.sh", "**/*.bash", "**/*.bats"],
@@ -117,7 +136,7 @@
       "reason": "The mutation adapter supports only Python. Bats can still prove shell behaviour on the base and head."
     },
     {
-      "paths": ["process/**"],
+      "paths": ["process/**/*.md", "process/**/*.txt", "process/**/*.svg", "process/**/*.png"],
       "evidence": ["zero-test-guard", "red-green", "diff-mutation"],
       "reason": "These process documents contain no code to run, test or mutate."
     }

@@ -181,7 +181,8 @@ class ConsumerTests(unittest.TestCase):
             "Auth", "Api/Migrations", "Authentication", "authentication", "Authorization", "authorization",
             "Login", "login", "Secrets", "secrets",
         )]
-        paths += ["src/AuthenticationService.cs", "src/login.ts", "src/secrets"]
+        paths += ["src/AuthenticationService.cs", "src/login.ts", "src/secrets", "src/Controllers/AuthController.cs",
+                  "src/Services/AuthService.cs", "CLAUDE.md"]
         with tempfile.TemporaryDirectory() as folder:
             sample = Path(folder) / "paths"
             sample.write_text("\n".join(paths))
@@ -199,7 +200,15 @@ class ConsumerTests(unittest.TestCase):
         common = [".gitignore", "LICENSE", "README.md"]
         languages = ("cs", "ts", "tsx", "js", "jsx", "php", "swift", "kt", "go", "tf", "tfvars")
         unsupported = [f"{folder}/example.{ext}" for folder in ("lib", "tests") for ext in languages]
-        paths = [*policy, *common, *unsupported, "src/author.py", "src/author/profile.ts", "src/value.py", "src/run.sh",
+        # A rule gives these files a tier. Without an exclusion, no pull request could change them.
+        no_tool = [".github/dependabot.yml", ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/bug.yml",
+                   ".github/actions/x/action.yml", "CLAUDE.md", "docs/authentication.md", "docs/login.md",
+                   "tests/auth/test_token.py", "tests/more.bats", "tests/helper.sh"]
+        settings = {"api": ["src/config.json", "src/style.css", "src/A/A.csproj", "src/A.java"], "cms": ["theme/style.css"],
+                    "mobile": ["android/A.java", "android/AndroidManifest.xml"],
+                    "iac-ops": ["stacks/prod/init.yaml", "stacks/prod/u.tftpl", "stacks/prod/README.md"],
+                    "process-docs": ["process/guide.md", "process/flow.svg"]}
+        paths = [*policy, *common, *unsupported, *no_tool, *sum(settings.values(), []), "process/tool.py", "src/author.py", "src/author/profile.ts", "src/value.py", "src/run.sh",
                  "src/test_run.bats", "process/guide.md", "package-lock.json", "stacks/prod/main.tf"]
         for path in (TEMPLATE / "risk-maps").glob("*.json"):
             with self.subTest(map=path.stem):
@@ -208,7 +217,7 @@ class ConsumerTests(unittest.TestCase):
                                         capture_output=True, check=True, text=True)
                 rows = {row["path"]: row for row in json.loads(result.stdout)["paths"]}
                 gates = {"red-green", "diff-mutation"}
-                for name in [*policy, *common, *unsupported, "package-lock.json"]:
+                for name in [*policy, *common, *unsupported, *no_tool, *settings.get(path.stem, []), "package-lock.json"]:
                     self.assertFalse(rows[name]["no_rule"], name)
                     self.assertFalse(gates.intersection(rows[name]["evidence"]), name)
                 self.assertTrue(rows["package-lock.json"]["dependency_file"])
@@ -217,7 +226,8 @@ class ConsumerTests(unittest.TestCase):
                 self.assertEqual(rows["src/author/profile.ts"]["tier"], "T2")
                 if path.stem in ("api", "cms", "cli", "workflow-kit", "mobile"):
                     self.assertEqual(rows["src/author.py"]["tier"], "T2")
-                self.assertTrue(gates.issubset(rows["src/value.py"]["evidence"]))
+                for name in ("src/value.py", "process/tool.py"):
+                    self.assertTrue((gates | {"zero-test-guard"}).issubset(rows[name]["evidence"]), name)
                 for name in ("src/run.sh", "src/test_run.bats"):
                     self.assertEqual(gates.intersection(rows[name]["evidence"]), {"red-green"})
                 if path.stem == "process-docs":

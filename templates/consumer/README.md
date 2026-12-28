@@ -13,6 +13,9 @@ Branch rulesets need a public repository or GitHub Pro, Team or Enterprise. An a
    Choose the JSON file for your application type. For example, run `cp "$template/risk-maps/api.json" risk-map.json` for an API.
    Match the paths to your layout. Keep the T3 rules for trust, deployment and policy. Add the matching names and capital letters used by your project.
    Add a rule for each uncovered file. A path with no rule is T3 and cannot use an exclusion.
+   A T2 or T3 file that is not Python or shell also needs an entry in `exclusions`, or each change to it is red. The map has entries
+   for the usual languages, settings and images. For these files only the test count and the review protect a change.
+   If Bats or pytest tests cover a program in one of these languages, move its paths to the entry that excludes only `diff-mutation`.
 3. For a repository with tests, run `mkdir -p ci` and create `ci/test.sh` now. Have it install test dependencies, run the suite and write a fresh JUnit or TAP report.
    It must return an error if the suite fails. Run `bash ci/test.sh` locally and keep reports out of Git.
    Copy `"$template/test-suites.json"` to `ci/test-suites.json`. Fill in the report format and path.
@@ -22,7 +25,8 @@ Branch rulesets need a public repository or GitHub Pro, Team or Enterprise. An a
    to the root of your repository. Set `languages.csharp.enabled` and `languages.typescript.enabled` for the languages you use.
    Keep `ci.sarif.category_prefix` set to `scan-`.
 5. Append the text in [AGENTS.testing.md](AGENTS.testing.md) to your AGENTS.md. Review the [mutation configuration](../../ci/diff-mutation.md#config-file)
-   if your Python tests need dependencies or a custom test folder. See the [red-green guide](../../hosting/paperclip-hermes/tools/README.md#red-then-green) for adapters and setup.
+   if your Python tests need dependencies or a custom test folder. If your code is in `src/`, set `pythonpath = ["src"]` under
+   `[tool.pytest.ini_options]` in `pyproject.toml`, and import without `src.`: the mutation tool refuses module names that start with it. See the [red-green guide](../../hosting/paperclip-hermes/tools/README.md#red-then-green) for adapters and setup.
 6. Run `git add -p` for edits and `git add` with each new file name. Review `git diff --cached`.
    Commit with `git commit -m "ci: prepare test policy"` and push with `git push -u origin prepare-ci`.
    On GitHub open **Pull requests → New pull request**, select your branch and merge after review.
@@ -98,6 +102,10 @@ Review coverage for T2 and T3 is separate evidence. Review edits to the caller i
 ## When red-green or mutation is red
 
 - No test changed: add a test that fails on the base and passes on the head.
+- Only a comment or a docstring changed: no test can prove it. Put it in a pull request that also has a proving test.
+- Code was only moved or renamed: set `refactor_allowed` on its rule in the base map first. Start the title with `refactor: `
+  and change a test that passes on both sides. See the [red-green guide](../../hosting/paperclip-hermes/tools/README.md#red-then-green).
+- Mutation says `failed to collect stats`: check the `pythonpath` advice in "Prepare the base branch".
 - No runner found the test: check its file name, adapter and setup.
 - No adapter supports the language: run its native suite and check the map's extension rules.
 - A dependency changed: check its rule, its entry in `dependency_files` and its exclusion. Quote the affected suite counts.
