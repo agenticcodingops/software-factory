@@ -7,7 +7,11 @@ from pathlib import Path
 import re
 import sys
 
-SCHEMA = Path(__file__).resolve().parents[3] / "factory/schemas/gate-result.v1.json"
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "ci"))
+from diff_mutation import rules as mutation_rules
+
+SCHEMA = ROOT / "factory/schemas/gate-result.v1.json"
 TYPES = {dict: "object", list: "array", bool: "boolean", int: "integer", float: "number",
          str: "string", type(None): "null"}
 
@@ -72,19 +76,30 @@ def reasons_for(data):
             require(data["tier"] != "T3", f"{name}: not applicable on T3")
             require(suite["not_applicable_reason"], f"{name}: missing reason")
             require(suite["risk_map_rule"] in data["tier_source"]["rules"], f"{name}: missing matched rule")
+            require(all(n is None for n in (passed, failed, skipped, total)), f"{name}: expected null counts")
         elif suite["required"] and outcome != "pass":
             reasons.append(f"{name}: {outcome}")
     require(any(s["required"] for s in data["suites"]), "no required suites")
+    if not reasons and not any(s["required"] and s["outcome"] == "pass" for s in data["suites"]):
+        reasons.append("no required suite passed")
     red = data["red_green"]
+    if red and red["outcome"] == "pass":
+        require(red["tests"] and red["base_sha"] and red["job_url"], "red-green pass lacks tests, base or job URL")
     if red and red["status"] == "required" and red["outcome"] != "pass":
         reasons.append("required red-green did not pass")
     mutation = data["mutation"]
     if mutation and mutation["outcome"] == "pass":
         require(mutation["total"] and mutation["total"] > 0, "mutation: no tested mutants")
-    if mutation and mutation["status"] == "required":
-        if (mutation["outcome"] != "pass" or mutation["score"] is None or mutation["floor"] is None
-                or mutation["score"] < mutation["floor"]):
-            reasons.append("required mutation did not pass its floor")
+        for key in ("killed", "survived", "timeout", "score", "floor"):
+            require(mutation[key] is not None, f"{mutation['status']} mutation: missing {key}")
+        detected = mutation["killed"] + mutation["timeout"]
+        require(detected + mutation["survived"] == mutation["total"], "mutation: inconsistent counts")
+        # The contract total already excludes equivalents and build or runtime errors.
+        scored = mutation_rules.score(dict(mutation, accepted_equivalent=0, compile_error=0, runtime_error=0)).score
+        require(mutation["score"] == float(mutation_rules.percent(scored)), "mutation: score differs from counts")
+        require(mutation["score"] >= mutation["floor"], f"{mutation['status']} mutation did not pass its floor")
+    if mutation and mutation["status"] == "required" and mutation["outcome"] != "pass":
+        reasons.append("required mutation did not pass its floor")
     return reasons
 
 

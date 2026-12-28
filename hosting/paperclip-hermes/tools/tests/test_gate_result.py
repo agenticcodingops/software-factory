@@ -42,10 +42,52 @@ class ContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("computed verdict", result.stderr)
 
+    def test_repo_and_tier_limits(self):
+        for repo, ceiling, message in (("other/project", "T3", "repository mismatch"),
+                                       ("example/project", "T0", "tier above ceiling")):
+            result = run("check", "--expect-sha", "a"*40, "--expect-repo", repo,
+                         "--require-tier-at-most", ceiling, FIX / "pass.json")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+
+    def test_duplicate_json_key(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "duplicate"
+            path.write_text((FIX / "pass.json").read_text().replace("{", '{"schema_version": 1,', 1))
+            self.assertIn("duplicate key", check(path).stderr)
+
+    def test_sections_that_claim_a_pass(self):
+        mutation = dict(status="not_required", outcome="pass", killed=1, survived=1, timeout=1,
+                        total=3, score=66.66, floor=60, seed=None, allowlist_digest=None)
+        red = dict(status="not_required", outcome="pass", tests=["case"], base_sha="b"*40,
+                   job_url="https://example.invalid/job")
+        data = json.loads((FIX / "pass.json").read_text())
+        data.update(red_green=red, mutation=mutation)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result"
+            path.write_text(json.dumps(data))
+            self.assertEqual(check(path).returncode, 0)
+            for section, patch in ([("mutation", {key: None}) for key in ("killed", "survived", "timeout",
+                                      "total", "score", "floor")] + [("mutation", {"total": 4}),
+                                      ("mutation", {"score": 66.67}), ("mutation", {"floor": 70}),
+                                      ("red_green", {"tests": []}), ("red_green", {"base_sha": None}),
+                                      ("red_green", {"job_url": None})]):
+                with self.subTest(section=section, patch=patch):
+                    path.write_text(json.dumps(dict(data, **{section: dict(data[section], **patch)})))
+                    self.assertEqual(check(path).returncode, 1)
+
     def test_workflow(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
         steps = jobs["checks"]["steps"]
+        downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0]["with"]["pattern"], "gate-counts-*")
+        self.assertIs(downloads[0]["with"]["merge-multiple"], True)
         writer, upload = steps[-2:]
+        for job, variable in (("repository", "REPOSITORY_ATTEMPT"), ("bootstrap-tests", "BOOTSTRAP_ATTEMPT"),
+                              ("journal-compat", "JOURNAL_ATTEMPT")):
+            self.assertEqual(jobs[job]["outputs"]["count-attempt"], "${{ github.run_attempt }}")
+            self.assertEqual(writer["env"][variable], "${{ needs." + job + ".outputs.count-attempt }}")
         self.assertEqual(writer["run"], "bash ci/check.sh --gate-result")
         head = "${{ github.event.pull_request.head.sha || github.sha }}"
         self.assertEqual(writer["env"]["GATE_HEAD"], head)

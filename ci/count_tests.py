@@ -71,8 +71,9 @@ def check(suite, tests, *, successful=True, failed=0):
         print(f"{suite}: {problem}", file=sys.stderr)
     if COUNT_DIR:
         directory = Path(COUNT_DIR)
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
         write_report(directory / (suite + ".json"), {
+            "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
             "name": suite, "total": len(tests), "skipped": len(tests) - ran,
             "passed": ran - failed if failed is not None else None, "failed": failed,
             "verdict": "pass" if successful and not problems else "fail",

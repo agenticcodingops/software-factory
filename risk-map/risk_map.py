@@ -300,6 +300,12 @@ def _split(data):
     return [path for path in paths if path]
 
 
+def changed_paths(base, head):
+    # --no-renames keeps deleted files and both sides of a rename. A change can edit .gitmodules, so do not
+    # let its "ignore" setting hide a submodule: https://git-scm.com/docs/git-diff
+    return _split(_git("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head, "--"))
+
+
 def main(argv=None, today=None):
     parser = argparse.ArgumentParser(description="Class a change by risk tier from the paths it touches (ADR 0002).",
                                      allow_abbrev=False)
@@ -326,9 +332,7 @@ def main(argv=None, today=None):
             base, head = (_git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
                           for revision in (options.base, options.head))
             risk_map = parse(_git("show", f"{base}:{options.map}"), today)
-            # --no-renames keeps deleted files and both sides of a rename. A change can edit .gitmodules, so do not
-            # let its "ignore" setting hide a submodule: https://git-scm.com/docs/git-diff
-            paths = _split(_git("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head, "--"))
+            paths = changed_paths(base, head)
         else:
             risk_map = parse(Path(options.map).read_bytes(), today)
             paths = [] if options.check_map else _split(Path(options.paths_file).read_bytes())

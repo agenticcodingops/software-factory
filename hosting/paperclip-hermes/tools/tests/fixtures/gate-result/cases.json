@@ -21,5 +21,9 @@
   "boolean_count": {"changes": {"suite": {"tests_passed": true}}, "message": "wrong type"},
   "unknown_level": {"changes": {"suite": {"level": null}}, "message": "missing evidence level"},
   "empty_suites": {"changes": {"suites": []}, "message": "empty"},
-  "empty_mutation": {"changes": {"mutation": {"status": "required", "outcome": "pass", "killed": 1, "survived": 1, "timeout": 0, "total": 0, "score": null, "floor": 80, "seed": null, "allowlist_digest": null}}, "message": "no tested mutants"}
+  "empty_mutation": {"changes": {"mutation": {"status": "required", "outcome": "pass", "killed": 1, "survived": 1, "timeout": 0, "total": 0, "score": null, "floor": 80, "seed": null, "allowlist_digest": null}}, "message": "no tested mutants"},
+  "push_commit": {"changes": {"event": "push"}, "message": "head_sha differs"},
+  "reasons": {"changes": {"reasons": ["bad"]}, "message": "computed verdict"},
+  "na_counts": {"changes": {"suite": {"outcome": "not_applicable", "risk_map_rule": 1, "not_applicable_reason": "outside scope"}}, "message": "null counts"},
+  "all_na": {"changes": {"suite": {"outcome": "not_applicable", "risk_map_rule": 1, "not_applicable_reason": "outside scope", "tests_total": null, "tests_passed": null, "tests_failed": null, "tests_skipped": null}, "verdict": "fail", "reasons": ["no required suite passed"]}, "message": "no required suite passed"}
 }

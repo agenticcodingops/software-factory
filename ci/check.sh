@@ -79,7 +79,7 @@ kit_path="${kit_python%/*}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sb
 kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"
   -m pytest -q -p no:cacheprovider --junitxml="$reports/kit.xml" hosting/paperclip-hermes/kit/tests)
 if [[ $(id -u) == 0 ]]; then
-  SF_COUNT_DIR= "${kit_tests[@]}"
+  SF_COUNT_DIR='' "${kit_tests[@]}"
 else
   # Shell wrappers in the tests must find the Python with coverage installed.
   sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" \

@@ -46,6 +46,7 @@ jobs:
   repository:
     name: Repository checks
     outputs:
+      count-attempt: ${{ github.run_attempt }}
       coverage-digest: ${{ steps.coverage.outputs.artifact-digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -79,7 +80,7 @@ jobs:
           echo "$RUNNER_TEMP/wp1-bin" >> "$GITHUB_PATH"
       - name: Check the entire tree except the bootstrap Bats suite
         env:
-          SF_COUNT_DIR: ${{ runner.temp }}/counts
+          SF_COUNT_DIR: ${{ runner.temp }}/counts/gate-counts-repository
           COVERAGE_HTML_DIR: ${{ runner.temp }}/coverage-html
           SF_HYPOTHESIS_EXAMPLES: ${{ inputs.hypothesis_examples }}
         run: bash ci/check.sh --repository
@@ -88,7 +89,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-counts-repository
-          path: ${{ runner.temp }}/counts/*.json
+          path: ${{ runner.temp }}/counts/
           if-no-files-found: error
           overwrite: true
 
@@ -105,6 +106,8 @@ jobs:
   bootstrap-tests:
     # Split from Repository checks so neither job nears its timeout (#101).
     name: Bootstrap tests
+    outputs:
+      count-attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -137,14 +140,14 @@ jobs:
           echo "$RUNNER_TEMP/wp1-bin" >> "$GITHUB_PATH"
       - name: Run the bootstrap Bats suite
         env:
-          SF_COUNT_DIR: ${{ runner.temp }}/counts
+          SF_COUNT_DIR: ${{ runner.temp }}/counts/gate-counts-bootstrap-tests
         run: bash ci/check.sh --bootstrap-tests
       - name: Upload suite counts
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-counts-bootstrap-tests
-          path: ${{ runner.temp }}/counts/*.json
+          path: ${{ runner.temp }}/counts/
           if-no-files-found: error
           overwrite: true
 
@@ -239,6 +242,8 @@ jobs:
 
   journal-compat:
     name: Journal compatibility with the previous release
+    outputs:
+      count-attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -256,7 +261,7 @@ jobs:
         run: git fetch --tags --force origin
       - name: Read new upgrade journals with the previous release's kit
         env:
-          SF_COUNT_DIR: ${{ runner.temp }}/counts
+          SF_COUNT_DIR: ${{ runner.temp }}/counts/gate-counts-journal-compat
           SF_REQUIRE_TAGS: '1'
         run: python3 -m ci.count_tests journal-compat discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v
       - name: Upload suite counts
@@ -264,7 +269,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-counts-journal-compat
-          path: ${{ runner.temp }}/counts/*.json
+          path: ${{ runner.temp }}/counts/
           if-no-files-found: error
           overwrite: true
 
@@ -338,27 +343,19 @@ jobs:
           test "$BOOTSTRAP_TESTS_RESULT" = success || { echo "bootstrap-tests: $BOOTSTRAP_TESTS_RESULT"; exit 1; }
           printf 'Repository checks: %s\nVulnerability scans: %s\n' "$REPOSITORY_RESULT" "$VULNERABILITIES_RESULT"
           bash ci/check.sh --vulnerability-scope
-      - name: Download repository counts from this run
+      - name: Download suite counts from this run
         if: ${{ always() }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: gate-counts-repository
-          path: ${{ runner.temp }}/gate-counts/gate-counts-repository
-      - name: Download bootstrap-tests counts from this run
-        if: ${{ always() }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: gate-counts-bootstrap-tests
-          path: ${{ runner.temp }}/gate-counts/gate-counts-bootstrap-tests
-      - name: Download journal-compat counts from this run
-        if: ${{ always() }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: gate-counts-journal-compat
-          path: ${{ runner.temp }}/gate-counts/gate-counts-journal-compat
+          pattern: gate-counts-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/gate-counts
       - name: Write the gate result
         if: ${{ always() }}
         env:
+          REPOSITORY_ATTEMPT: ${{ needs.repository.outputs.count-attempt }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap-tests.outputs.count-attempt }}
+          JOURNAL_ATTEMPT: ${{ needs.journal-compat.outputs.count-attempt }}
           CHECKS_OUTCOME: ${{ job.status }}
           GATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           GATE_BASE: ${{ github.event.merge_group.base_sha || github.event.before }}

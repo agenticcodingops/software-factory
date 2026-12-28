@@ -7,25 +7,30 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "risk-map"))
+import risk_map
+
 
 def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def risk(base, tested, folder):
-    command = [sys.executable, "risk-map/risk_map.py", "--map", "risk-map.json", "--json"]
-    if base and git("rev-parse", f"{base}^{{tree}}") != git("rev-parse", f"{tested}^{{tree}}"):
-        command += ["--base", base, "--head", tested]
-        map_bytes = git("show", f"{base}:risk-map.json")
-    else:
-        # A scheduled or manual run has no change range. Classify the whole tested tree.
-        paths = folder / "tracked"
-        paths.write_bytes(git("ls-files", "-z"))
-        command += ["--paths-file", str(paths)]
-        map_bytes = Path("risk-map.json").read_bytes()
-    result = json.loads(subprocess.check_output(command))
+def risk(base, tested):
+    paths = risk_map.changed_paths(base, tested) if base else []
+    if not paths:
+        paths = git("ls-files", "-z").decode("utf-8", "surrogateescape").split("\0")[:-1]
+    map_bytes = git("show", f"{base}:risk-map.json") if base else Path("risk-map.json").read_bytes()
+    digest = sha256(map_bytes).hexdigest()
+    try:
+        mapping = risk_map.parse(map_bytes, datetime.now(timezone.utc).date())
+    except ValueError as error:
+        if not base:
+            raise
+        print(f"Base risk map is invalid. Using T3: {error}", file=sys.stderr)
+        return "T3", {"sha256": digest, "rules": []}
+    result = risk_map.classify(mapping, paths)
     rules = sorted({rule for path in result["paths"] for rule in path["rules"]})
-    return result["effective_tier"], {"sha256": sha256(map_bytes).hexdigest(), "rules": rules}
+    return result["effective_tier"], {"sha256": digest, "rules": rules}
 
 
 def collect():
@@ -42,11 +47,14 @@ def collect():
         base = git("rev-parse", "HEAD^1").decode().strip()
     if base == "0" * 40:
         base = None
-    tier, source = risk(base, tested, folder)
+    tier, source = risk(base, tested)
     suites = []
     summary = ["| Suite | Passed | Total | Skipped |", "| --- | ---: | ---: | ---: |"]
     for name in json.loads(Path("ci/test-counts.json").read_text()):
-        owner = {"journal-compat": "journal-compat", "bats-bootstrap": "bootstrap-tests"}.get(name, "repository")
+        owner, attempt_key = {
+            "journal-compat": ("journal-compat", "JOURNAL_ATTEMPT"),
+            "bats-bootstrap": ("bootstrap-tests", "BOOTSTRAP_ATTEMPT"),
+        }.get(name, ("repository", "REPOSITORY_ATTEMPT"))
         path = folder / "gate-counts" / ("gate-counts-" + owner) / (name + ".json")
         counts = {"tests_" + key: None for key in ("total", "failed", "passed", "skipped")}
         outcome = "unproven"
@@ -54,8 +62,9 @@ def collect():
             record = json.loads(path.read_text())
             if record["name"] != name:
                 raise ValueError(f"wrong count record for {name}")
-            counts = {key: record[key.removeprefix("tests_")] for key in counts}
-            outcome = record["verdict"]
+            if type(record.get("run_attempt")) is int and str(record["run_attempt"]) == env.get(attempt_key):
+                counts = {key: record[key.removeprefix("tests_")] for key in counts}
+                outcome = record["verdict"]
         suites.append(dict(id=name, required=True, outcome=outcome, level="bounded" if outcome == "pass" else None,
                            seed=None, log_digest=None, risk_map_rule=None, not_applicable_reason=None, **counts))
         cells = [counts["tests_" + key] for key in ("passed", "total", "skipped")]
