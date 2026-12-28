@@ -128,6 +128,7 @@ class Contract(unittest.TestCase):
     def test_workflow_contract(self):
         import yaml
         path = TOOLS.parents[2] / ".github/workflows/sf-post-deploy.yml"
+        self.assertTrue(path.is_file(), "missing reusable post-deploy workflow")
         source = path.read_text()
         doc = yaml.load(source, Loader=yaml.BaseLoader)
         self.assertEqual(set(doc["on"]), {"workflow_call"})
