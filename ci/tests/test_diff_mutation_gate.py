@@ -464,6 +464,51 @@ class GapTests(GateTestCase):
                 listed = f'[accepted_unmutated]\n"{entry}" = "The shop tests try both."\n'
                 self.assertEqual(self.judge(CHANGED, "T3", config=listed, removed=[removed])["verdict"], verdict)
 
+    def test_a_part_that_went_without_a_mutant_fails_at_t3_and_is_listed_at_t2(self):
+        head, body = "def discount(total, member):\n", "    if member and total >= MEMBER_LIMIT:\n"
+        inner = "    def rest():\n        return total\n"
+        call = body.replace("member and", "isinstance(member, bool) and")
+        for old, new, text in ((head.replace("member", "member=None"), head, "function discount, where the default of member was removed or lost a part"),
+                               (head.replace("member", "member=(1, 2)"), head.replace("member", "member=1"), "function discount, where the default of member was removed or lost a part"),
+                               (f"{head}    @wraps(label)\n{inner}", f"{head}{inner}", "function discount.rest, where a decorator was removed"),
+                               (f"{head}    @wraps\n    class Rest: pass\n", f"{head}    class Rest: pass\n", "class discount.Rest, where a decorator was removed"),
+                               (f"@logged\n{head}{call}", f"{head}{body}", "function discount, where an isinstance() or len() call was removed")):
+            with self.subTest(old=old):
+                after = CHANGED.replace(head + body if body in new else head, new)
+                before = after.replace(new, old)
+                self.assertNotEqual(before, after)
+                for tier, verdict in (("T2", "pass"), ("T3", "fail")):
+                    result = self.judge(after, tier, before, mutable=range(1, 99))
+                    self.assertEqual((result["verdict"], self.rows(result)), (verdict, [(text, tier == "T3")]))
+                key = re.search(r"src/shop/price\.py::discount[.\w]*#[0-9a-f]{8}", result["reason"])[0]
+                for entry, verdict in ((key, "pass"), (key.partition("#")[0], "fail"), (key[:-8] + "00000000", "fail")):
+                    listed = f'[accepted_unmutated]\n"{entry}" = "The shop tests try both."\n'
+                    self.assertEqual(self.judge(after, "T3", before, listed, mutable=range(1, 99))["verdict"], verdict, entry)
+
+    def test_an_entry_for_a_removed_default_covers_no_other_removal(self):
+        def judge(before, config=""):
+            return self.judge(CHANGED, "T3", CHANGED.replace("total, member):", f"total, {before}):"), config, mutable=range(1, 99))
+
+        key = re.search(r"src/shop/price\.py::discount#[0-9a-f]{8}", judge("member=(1, 2)")["reason"])[0]
+        listed = f'[accepted_unmutated]\n"{key}" = "The shop tests try both."\n'
+        for before, verdict in (("member=(1, 2)", "pass"), ("member=(1,\n    2)", "pass"), ("member=(1, 3)", "fail"), ("member=None", "fail")):
+            with self.subTest(before=before):
+                self.assertEqual(judge(before, listed)["verdict"], verdict)
+
+    def test_an_entry_covers_no_removal_from_another_definition_with_the_same_name(self):
+        head = "def discount(total, member):\n"
+        for start, end in (("    @wraps(label)\n", "    def rest():\n        return total\n"), ("    rest = lambda a", ": a\n")):
+            old, new = (start, "") if "@" in start else (f"{start}=1", start)
+            files = [CHANGED.replace(head, head + "".join(part + end for part in parts)) for parts in ((old, old), (new, old), (new, new), (old, new))]
+            with self.subTest(old=old):
+                def judge(before, after, config=""):
+                    return self.judge(files[after], "T3", files[before], config, mutable=range(1, 99))
+
+                key = re.search(r"src/shop/price\.py::discount[.\w]*#[0-9a-f]{8}", judge(0, 1)["reason"])[0]
+                listed = f'[accepted_unmutated]\n"{key}" = "The shop tests try the first one."\n'
+                for before, after, verdict in ((0, 1, "pass"), (1, 2, "fail"), (0, 3, "fail")):
+                    self.assertEqual(judge(before, after, listed)["verdict"], verdict, (before, after))
+
     def test_an_entry_for_a_skipped_call_covers_no_other_replacement(self):
         options = {"tier": "T3", "skipped": [{"function": 6, "start": 7, "end": 7, "name": None}]}
         reason = self.judge(CHANGED, **options, gone={"discount": [7]})["reason"]

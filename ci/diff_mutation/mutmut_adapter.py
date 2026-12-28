@@ -99,6 +99,7 @@ class _Source:
         self.units = {}  # unit: the content of each definition, because Python lets a later one replace it
         self.lines = {}  # unit: the line of each definition with code
         self.code = {}  # unit: the statements of each definition with code
+        self.nodes = {}  # unit: each definition with code
         self.hidden = {}  # name: the content of each definition that mutmut never looks at
         self.classes = set()
         self.pieces = []  # (kind, key, line) of every part of the file
@@ -128,8 +129,10 @@ class _Source:
             self.units.setdefault(unit, []).append(ast.dump(node))
             self.lines.setdefault(unit, [])
             self.code.setdefault(unit, [])
+            self.nodes.setdefault(unit, [])
             if not _is_stub(node):
                 self.lines[unit].append(node.lineno)
+                self.nodes[unit].append(node)
                 self.code[unit] += [part for part in self.statements if _first_line(node) <= part.first <= node.end_lineno]
             self.spans.append((_first_line(node), node.end_lineno, display(unit)))
             self.pieces.append(("function", unit, node.lineno))
@@ -229,6 +232,7 @@ def inspect(path, base, head):
     code, old_code = ({line: repr(part.key) for part in source.statements for line in part.lines} for source in (after, before))
     return Inspection(path=path, changed=frozenset(changed), units=frozenset(after.units), lines=after.lines, gaps=tuple(gaps),
                       fresh={unit: frozenset(python_lines.changed(before.code.get(unit, []), after.code[unit])) for unit in changed},
+                      losses={unit: python_lines.losses(display(unit), before.nodes.get(unit, []), after.nodes[unit]) for unit in changed},
                       code=code, old_code=old_code, before=before.text, unchanged=unchanged)
 
 
@@ -286,7 +290,7 @@ def _line_code(name, lines):
 
 def _gaps(found, unit, answer, mutated):
     """Return a Gap for each function that mutmut skips inside this one, one for the changed lines that no mutant checks, and
-    one when an isinstance() or len() call went."""
+    one for each part that went."""
     name, gaps, inside = display(unit), [], set()
     lines, skipped = set(found.fresh[unit]) - set(answer["touched"]), set()
     for part in answer["skipped"]:
@@ -309,6 +313,8 @@ def _gaps(found, unit, answer, mutated):
             # All statements with such a call, before and after: the same call can go from another place later.
             digest = _digest(repr([[found.old_code[line] for line in part["before"]], [found.code[line] for line in part["after"]]]))
             gaps.append(Gap(found.path, f"{name}#{digest}", f"function {name}, where an isinstance() or len() call was removed", ONLY_T3))
+    for (kind, place), what, content in found.losses[unit]:
+        gaps.append(Gap(found.path, f"{place}#{_digest(repr((what, content)))}", f"{kind} {place}, where {what}", ONLY_T3))
     return gaps
 
 
