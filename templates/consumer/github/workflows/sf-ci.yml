@@ -1,0 +1,130 @@
+name: Consumer CI
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: ['{{DEFAULT_BRANCH}}']
+
+permissions: {}
+
+jobs:
+  risk:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.classify.outputs.base }}
+      head: ${{ steps.classify.outputs.head }}
+      tier: ${{ steps.classify.outputs.tier }}
+    steps:
+      - uses: actions/checkout@{{CHECKOUT_SHA}} # {{CHECKOUT_VERSION}}
+        with:
+          path: consumer
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@{{CHECKOUT_SHA}} # {{CHECKOUT_VERSION}}
+        with:
+          repository: agenticcodingops/software-factory
+          ref: '{{SF_RELEASE_SHA}}'
+          path: factory
+          persist-credentials: false
+      - id: classify
+        working-directory: consumer
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BASE=$(git merge-base "$BASE" "$HEAD")
+          fi
+          python3 -I ../factory/risk-map/risk_map.py --base "$BASE" --head "$HEAD" --json > "$RUNNER_TEMP/risk.json"
+          tier=$(jq -er '.effective_tier | select(IN("T0","T1","T2","T3"))' "$RUNNER_TEMP/risk.json")
+          echo "Risk tier: $tier" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$tier" == T0 || "$tier" == T1 ]]; then
+            echo "Red-green and mutation evidence: not applicable below T2." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf 'base=%s\nhead=%s\ntier=%s\n' "$BASE" "$HEAD" "$tier" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: risk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{CHECKOUT_SHA}} # {{CHECKOUT_VERSION}}
+        with:
+          path: consumer
+          persist-credentials: false
+      - working-directory: consumer
+        run: |
+          {{TEST_COMMAND}}
+      - uses: actions/checkout@{{CHECKOUT_SHA}} # {{CHECKOUT_VERSION}}
+        if: ${{ !cancelled() }}
+        with:
+          repository: agenticcodingops/software-factory
+          ref: '{{SF_RELEASE_SHA}}'
+          path: factory
+          persist-credentials: false
+      - uses: actions/checkout@{{CHECKOUT_SHA}} # {{CHECKOUT_VERSION}}
+        if: ${{ !cancelled() }}
+        with:
+          ref: ${{ github.event.pull_request.base.sha || needs.risk.outputs.base }}
+          path: policy
+          persist-credentials: false
+      - if: ${{ !cancelled() }}
+        working-directory: consumer
+        run: python3 -I ../factory/ci/count_tests.py --config=../policy/ci/test-suites.json
+
+  iac:
+    needs: risk
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+      pull-requests: write
+    uses: agenticcodingops/auto-code-scanning/.github/workflows/reusable-scan.yml@{{ACS_RELEASE_SHA}} # {{ACS_RELEASE_VERSION}}
+    with:
+      post-pr-comment: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      scanning-repo-ref: '{{ACS_RELEASE_SHA}}'
+      cloud-provider: '{{CLOUD_PROVIDER}}'
+      terraform-directory: '{{TERRAFORM_DIRECTORY}}'
+
+  app:
+    needs: [risk, iac]
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: agenticcodingops/auto-code-scanning/.github/workflows/code-security-scan.yml@{{ACS_RELEASE_SHA}} # {{ACS_RELEASE_VERSION}}
+
+  mutation:
+    needs: risk
+    permissions:
+      contents: read
+    uses: agenticcodingops/software-factory/.github/workflows/sf-diff-mutation.yml@{{SF_RELEASE_SHA}} # {{SF_RELEASE_VERSION}}
+    with:
+      base-sha: ${{ needs.risk.outputs.base }}
+      head-sha: ${{ needs.risk.outputs.head }}
+
+  red-green:
+    needs: risk
+    permissions:
+      contents: read
+    uses: agenticcodingops/software-factory/.github/workflows/sf-red-green.yml@{{SF_RELEASE_SHA}} # {{SF_RELEASE_VERSION}}
+    with:
+      base-sha: ${{ needs.risk.outputs.base }}
+      head-sha: ${{ needs.risk.outputs.head }}
+      adapters: '[{"adapter":"pytest","globs":["**/test_*.py","**/*_test.py"]},{"adapter":"bats","globs":["**/*.bats"]}]'
+      setup: python -m pip install pytest==8.4.2
+      fail-on-not-judged: true
+
+  sf-required:
+    needs: ["risk", "tests", "iac", "app", "mutation", "red-green"]
+    if: ${{ always() }}
+    permissions:
+      contents: read
+    uses: agenticcodingops/software-factory/.github/workflows/sf-required.yml@{{SF_RELEASE_SHA}} # {{SF_RELEASE_VERSION}}
+    with:
+      needs: ${{ toJSON(needs) }}
+      expected: '["risk", "tests", "iac", "app", "mutation", "red-green"]'
