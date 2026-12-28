@@ -90,9 +90,9 @@ These IDs refer to mutmut 3.9.0. For each guard, function and number below, the 
 | `trust_grant_findings` | 235 | An Azure role ID has a `/`, so the second of the two parts is also the last one. |
 | `trust_grant_findings` | 237 | Without the deallocator role, only a condition that names the role `XXXX` could pass. |
 | `trust_grant_findings` | 320, 322, 325 | The default for a missing scope does not name Microsoft.ManagedIdentity. |
-| `trust_grant_findings` | 346, 347 | The rule reads this start value only as true or false, and both values are false. |
-| `trust_grant_findings` | 483 | Without a role ID the rule does not read this list. |
-| `trust_grant_findings` | 542 | The default for a missing condition also differs from the reviewed condition. |
+| `trust_grant_findings` | 346, 347, 429 | The rule reads this value only as true or false, and both values are false. |
+| `trust_grant_findings` | 520 | Without a role ID the rule does not read this list. |
+| `trust_grant_findings` | 579 | The default for a missing condition also differs from the reviewed condition. |
 | `role_definition_findings` | 51 | This default replaces a missing address, and neither text is an address that the rule looks for. |
 | `is_federated_credential` | 8, 33, 35, 38, 52, 54, 57, 74, 76, 79 | The default for a missing type or action names no credential. |
 | `is_federated_credential` | 48, 59 | A larger or no split limit leaves the part before the first `@` unchanged. |

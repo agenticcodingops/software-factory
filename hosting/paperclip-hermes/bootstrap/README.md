@@ -896,12 +896,13 @@ it with `delegation_probe=true`).
   only when exactly one run of each file ran at the expected SHA and every
   `SF_BARRIER_PROBE` record reads `denied` for a source client ID. A rejected
   dispatch, two matching runs, a missing or invalid record, or an `allowed` record
-  make it not denied and print `NEXT rerun sf-bootstrap.sh vault-move --phase
-  barrier --apply for a new probe round`.
+  make it not denied. After such a `probe-before-revoke` round it prints `NEXT rerun
+  sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round`.
 - After a denied `probe-before-revoke` round it revokes the delegation keys of the
   source backup account only, then probes again. After a `probe-after-revoke` round
-  that is not denied it revokes again, because a key may have been issued in between.
-  This is also so when a run failed and its records do not count.
+  that is not denied, the same run revokes again, dispatches a new round and prints the
+  `NEXT approve ...` line, because a key may have been issued in between. This is also so
+  when a run failed and its records do not count.
 - After a denied `probe-after-revoke` round it lists the source; no object may be
   newer than the final revocation. It records that revocation time as
   `barrier_at` and prints `BARRIER COMPLETE`.
