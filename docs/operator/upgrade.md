@@ -388,4 +388,4 @@ From now on, `<release-tag>` and `<release-sha>` mean the new release on every p
 > **Report back (upgrade)** ([without private names](README.md#how-to-report)): the date and time of both runs, their `mode:`, `tags:` and `journal:` lines, how long the upgrade run took, and every
 > step that behaved differently.
 
-**Next:** [Look for roles and tags that stayed behind](live-checks.md#look-for-roles-and-tags-that-stayed-behind) in Azure.
+**Last check:** [look for roles and tags that stayed behind](live-checks.md#look-for-roles-and-tags-that-stayed-behind) in Azure. Then the upgrade is complete.

@@ -122,4 +122,4 @@ If the line says that the address is not known, there is no weekly scan. The add
 - `disk`: no workflow of this release opens it.
 - `kit-soak-failed` and `repository-rules`: only in the public repository of the product.
 
-**Next:** [Fix a server problem](troubleshooting.md)
+If the alert points to a problem that this page does not solve, see [Fix a server problem](troubleshooting.md).
