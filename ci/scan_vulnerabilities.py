@@ -155,9 +155,11 @@ def main(today=None):
         "--requirement", "ci/requirements.txt", "--format", "json", "--aliases", "on",
         "--strict", "--progress-spinner", "off",
     ], accepted=(0, 1))), summary, ignores, "ci/requirements.txt")
-    failed |= report_scan("npm (production dependencies)", lambda: npm_audit_report.findings(json_report([
-        "npm", "audit", "--omit=dev", "--json",
-    ], accepted=(0, 1))), summary, ignores, "package-lock.json")
+    for directory in (Path("."), Path("ci/diff_mutation/stryker")):
+        lock = str(directory / "package-lock.json")
+        failed |= report_scan(f"npm ({lock}, production dependencies)", lambda directory=directory: npm_audit_report.findings(json_report([
+            "npm", "--prefix", str(directory), "audit", "--omit=dev", "--json",
+        ], accepted=(0, 1))), summary, ignores, lock)
 
     try:
         images = compose_images(KIT / "compose.yaml")

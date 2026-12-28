@@ -1,0 +1,12 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]
+
+[accepted_survivors]
+"src/access/cap.mjs::js#c2a703c563c335ee-1b829359b08bd857" = "Reviewed exception: for 10 both conditions give 10."

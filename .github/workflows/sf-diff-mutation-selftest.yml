@@ -10,6 +10,8 @@ on:
       - ci/diff_mutation/**
       - ci/requirements-mutation.txt
       - ci/tests/diff_mutation_fixture.py
+      - ci/tests/test_diff_mutation*.py
+      - ci/tests/fixtures/diff-mutation-stryker.json
       - ci/tests/fixtures/diff-mutation/**
       - risk-map/risk_map.py
   schedule:
@@ -31,12 +33,16 @@ jobs:
           nested-accepted, nested-unchanged, isinstance, isinstance-swapped, isinstance-removed,
           isinstance-unrelated, isinstance-accepted, isinstance-alone, isinstance-later, default, line-tested,
           line-untested, line-unrecorded, untouched-lines, notes, snapshot, snapshot-committed, removed,
-          constant, csharp, typescript, comment, docs,
+          constant, csharp, comment, docs, typescript, javascript, js-weak, js-none, js-disable,
+          js-red, js-empty, js-forged, js-comment, js-accepted, js-stale, js-setup, javascript-weak,
+          js-vip-uncovered, js-vip-covered, js-registered, js-deletions, js-layout, js-separator, js-workspace, js-types-only,
+          js-arms, js-guard, js-element, js-callback, js-equal, js-repair, js-thrown, js-switched, js-brackets,
         ]
     permissions:
       contents: read
     uses: ./.github/workflows/sf-diff-mutation.yml
     with:
+      javascript-setup: ${{ matrix.scenario == 'js-setup' && 'npm ci --ignore-scripts' || matrix.scenario == 'js-workspace' && 'npm ci --ignore-scripts --prefix packages/shop' || '' }}
       self-test: ${{ matrix.scenario }}
       artifact-name: diff-mutation-result-${{ matrix.scenario }}
       timeout-minutes: 15

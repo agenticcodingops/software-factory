@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures/diff-mutation"
 RECORDING = FIXTURES.with_name("diff-mutation-mutmut.json")
+STRYKER_RECORDING = FIXTURES.with_name("diff-mutation-stryker.json")
 SCENARIOS = json.loads((FIXTURES / "scenarios.json").read_text(encoding="utf-8"))
 # Fixed names and dates, so that a scenario has the same commits, and so the same seed, in every run.
 IDENTITY = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER")
@@ -58,7 +59,35 @@ def check(name, result, status):
         problems.append(f"the result lists {len(result['survivors'])} survivors")
     if len(result["accepted"]) != wanted.get("accepted", 0):
         problems.append(f"the result lists {len(result['accepted'])} accepted survivors")
+    for expected in wanted.get("gaps", []):
+        if not any(expected in row["code"] for row in result["not_mutated"]):
+            problems.append(f"missing gap: {expected}")
     return problems
+
+
+def write_stryker_recording(recording):
+    """Share identical plans across scenarios. Durations have no bearing on the plan."""
+    plans, runs = {}, {}
+    for name, row in recording.items():
+        if "plan" not in row:
+            runs[name] = row
+            continue
+        plan = row["plan"]
+        for file in plan["files"].values():
+            for mutant in file["mutants"]:
+                mutant.pop("duration", None)
+        same = next((key for key in plans if plans[key] == plan), name)
+        plans[same] = plan
+        runs[name] = {**row, "plan": same}
+    STRYKER_RECORDING.write_text(json.dumps({"plans": plans, "runs": runs}, indent=1) + "\n", encoding="utf-8")
+
+
+def stryker_record(name):
+    records = json.loads(STRYKER_RECORDING.read_text(encoding="utf-8"))
+    if name not in records["runs"]:
+        return {}
+    run = records["runs"][name]
+    return {**run, "plan": records["plans"][run["plan"]]} if "plan" in run else run
 
 
 def record(tool_env):
@@ -75,22 +104,42 @@ def record(tool_env):
                 stats = json.loads(Path(cwd, "mutants/mutmut-stats.json").read_text(encoding="utf-8"))
                 answers[name] = {key: stats[key] for key in ("duration_by_test", "tests_by_mangled_function_name")}
                 answers[name]["duration_by_test"] = dict.fromkeys(stats["duration_by_test"], 0)
+            elif name == "parse JavaScript" and status == 0:
+                answers.setdefault("syntax", []).append(json.loads(text))
+            elif name == "Stryker mutation plan" and status == 0:
+                plan = json.loads(Path(cwd, "plan.json").read_text(encoding="utf-8"))
+                report = {key: plan[key] for key in ("files", "schemaVersion")}
+                if "plan" in answers:
+                    answers.setdefault("extra_plans", []).append(report)
+                else:
+                    answers["plan"] = report
+            elif name == "add counters" and status == 0:
+                answers.setdefault("counters", []).append(json.loads(text))
+            elif name == "node --test with counters":
+                record = Path(command[command.index("/ran") - 1], "lines")
+                answers["ran"] = [status, text, record.read_text(encoding="utf-8") if record.exists() else ""]
+            elif name == "node --test on original source":
+                answers["baseline"] = [status, text]
+            elif name == "node --test":
+                answers.setdefault("tests", []).append([status, text])
             elif name.startswith("tests "):
                 answers.setdefault("runs", {}).setdefault(name, []).append(status)
             return status, text
 
     cli.Runner = Recorder
-    recording, failed = {}, 0
+    recording, javascript, failed = {}, {}, 0
     for name in SCENARIOS:
         answers = {}
         with TemporaryDirectory() as folder:
             base, head = make(name, Path(folder, "repo"))
             status = cli.main(["--repo", str(Path(folder, "repo")), "--base", base, "--head", head, "--tool-env", tool_env,
-                               "--output-dir", folder])
+                               "--javascript-setup", SCENARIOS[name].get("setup", ""), "--output-dir", folder])
             failed += main("check", name, Path(folder, cli.RESULT), status)
         if answers:
-            recording[name] = answers
+            target = javascript if SCENARIOS[name].get("adapter") == "javascript" else recording
+            target[name] = answers
     RECORDING.write_text(json.dumps(recording, indent=1) + "\n", encoding="utf-8")
+    write_stryker_recording(javascript)
     return int(bool(failed))
 
 

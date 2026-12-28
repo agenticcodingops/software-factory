@@ -109,7 +109,7 @@
         "**/*.tf.json", "**/*.tfvars.json", "**/*.java", "**/*.gradle", "**/*.tftpl"
       ],
       "evidence": ["red-green", "diff-mutation"],
-      "reason": "No red-green runner or mutation adapter exists yet for these languages. Run their native suites in the tests job."
+      "reason": "Red-green has no runner for these languages. JS and TS mutation needs node:test on Node 24. Jest and Vitest use the native tests job."
     },
     {
       "paths": ["tests/**"],
@@ -132,7 +132,7 @@
     {
       "paths": ["**/*.sh", "**/*.bash", "**/*.bats"],
       "evidence": ["diff-mutation"],
-      "reason": "The mutation adapter supports only Python. Bats can still prove shell behaviour on the base and head."
+      "reason": "There is no shell mutation adapter. Bats can still prove shell behaviour on the base and head."
     }
   ],
   "dependency_files": [

@@ -18,8 +18,9 @@ from . import GateError, changes, report, risk_map, rules
 from .adapters import Context
 from .config import Config, parse
 from .mutmut_adapter import Mutmut
+from .stryker_adapter import Stryker
 
-ADAPTERS = (Mutmut(),)
+ADAPTERS = (Mutmut(), Stryker())
 RESULT = "diff-mutation-result.json"
 WHOLE_FILE = "the whole file"
 # Files and settings of the job. The code under test does not need them, and could write its own verdict to them.
@@ -28,7 +29,7 @@ PR_SET_CHILD_SUBREAPER = 36  # linux/prctl.h
 ACCEPTED = {"accepted": "accepted_survivors", "unmutated": "accepted_unmutated", "removals": "accepted_removals"}
 # In every result and every summary: nobody should read more into a pass than it proves.
 TRUST = ("The tests of the change run with the rights of this job. The gate finds weak tests, but it cannot stop tests that "
-         "are written to deceive it, so review changed tests, conftest.py files and pytest settings.")
+         "are written to deceive it, so review changed tests, conftest.py files, pytest settings and JavaScript tests.")
 
 
 def valid_key(key):
@@ -108,7 +109,7 @@ def judge_gap(gap, change, config):
     # ADR 0002: no exclusion counts for a path that no rule of the risk map matches.
     reason = None if change.no_rule else getattr(config, table).get(f"{gap.path}::{gap.name}")
     fails = change.tier in gap.fails and reason is None
-    row = {"path": gap.path, "code": gap.code, "tier": change.tier, "removed": gap.removed, "accepted": reason, "fails": fails}
+    row = {"path": gap.path, "code": gap.code, "key": f"{gap.path}::{gap.name}", "tier": change.tier, "removed": gap.removed, "accepted": reason, "fails": fails}
     if not fails:
         return row, None
     what = "removed" if gap.removed else "changed, and no mutant checks"
@@ -127,15 +128,18 @@ def judge_gaps(result, gaps, targets, planned, config):
     # A pass needs at least one mutant, and one in each tier with a changed function, unless the base accepts all of it.
     functions = {change.path for change, _, found in targets if found.changed}
     mutated = {own[mutant.path].tier for mutant in planned}
+    unchanged = {row["path"] for row in result["skipped"] if row["case"] == "no code changed"}
     unchecked = [row for row in result["not_mutated"] if not row["removed"] and row["accepted"] is None
-                 and row["tier"] not in mutated and (not planned or row["path"] in functions)]
+                 and row["path"] not in unchanged and row["tier"] not in mutated and (not planned or row["path"] in functions)]
     if unchecked:
         return ["the changed code gave no mutants: "
-                + "; ".join(f"{risk_map.shown(row['path'])} ({row['tier']}): {row['code']}" for row in unchecked)]
+                + "; ".join(f"{risk_map.shown(row['path'])} ({row['tier']}): {row['code']} [{risk_map.shown(row['key'])}]"
+                            for row in unchecked)
+                + f". If that is right, first add each key in brackets to {ACCEPTED['unmutated']}, in a change of its own"]
     if not planned:
         result["skipped"] += [{"path": row["path"], "tier": row["tier"], "case": "accepted without mutants",
                                "reason": f"{row['code']}: {row['accepted']}"}
-                              for row in result["not_mutated"] if not row["removed"]]
+                              for row in result["not_mutated"] if not row["removed"] and row["path"] not in unchanged]
     return []
 
 
@@ -246,6 +250,9 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
     result["effective_tier"] = classes["effective_tier"]
     targets, result["skipped"], problems = scope(changed, config, adapters)
     result["languages"] = sorted({adapter.language for _, adapter, found in targets if found.changed})
+    if len(result["languages"]) > 1:
+        problems.append("one run of the gate cannot test Python and JavaScript together. Call the gate once for each language, each time "
+                        "with a config that excludes the other one, or split the change")
     if options.scope_only:
         return problems
     if problems:
@@ -268,6 +275,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
         adapter.prepare(context)
         mutants, more = adapter.plan(context, wanted)
         result["selection"][adapter.language] = adapter.level
+        result["skipped"] += [{"path": path, "tier": tiers[path], "case": "no code changed", "reason": reason}
+                              for path, reason in context.unchanged.items()]
         planned += mutants
         strict = [gap for gap in more if gap.lines and tiers[gap.path] == "T3"]
         gaps += [gap for gap in more if gap not in strict]
@@ -300,6 +309,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
                   mutants_planned=len(planned), counts=rules.count(outcomes.values()), tier=max(tiers[m.path] for m in chosen))
     result["survivors"] = [{"key": m.key, "path": m.path, "line": m.line, "mutator": m.change, "tier": tiers[m.path],
                             "outcome": outcomes[m.key]} for m in chosen if outcomes[m.key] in ("survived", "no_coverage", "ignored")]
+    result["undecided"] = [{"key": m.key, "path": m.path, "line": m.line, "mutator": m.change, "tier": tiers[m.path],
+                            "outcome": outcomes[m.key]} for m in chosen if outcomes[m.key] in ("timeout", "compile_error", "runtime_error")]
     for path in sorted({mutant.path for mutant in chosen}):
         result["files"].append({"path": path, "tier": tiers[path],
                                 "counts": rules.count(outcomes[m.key] for m in chosen if m.path == path)})
@@ -320,7 +331,7 @@ def empty_result(options):
             "head_sha": options.head, "base_sha": options.base, "merge_base_sha": None, "effective_tier": None, "tier": None,
             "floor": None, "score": None, "strict_score": None, "counts": rules.count(()), "level": None, "mutants_run": 0,
             "mutants_planned": 0, "seed": options.seed, "selection": {}, "tool_versions": {}, "languages": [], "tiers": {},
-            "files": [], "survivors": [], "accepted": [], "later": [], "not_mutated": [], "skipped": [], "trust": TRUST}
+            "files": [], "survivors": [], "undecided": [], "accepted": [], "later": [], "not_mutated": [], "skipped": [], "trust": TRUST}
 
 
 def verdict_line(result):
@@ -352,6 +363,9 @@ def conclude(result, problems):
         result["verdict"] = "not_applicable"
         cases = sorted({f"code removed ({risk_map.shown(row['path'])}: {risk_map.shown(row['reason'])})"
                         if row["case"] == "code removed" else row["case"] for row in result["skipped"]})
+        removed = [row["code"] for row in result["not_mutated"] if row["removed"]]
+        if removed and not any(case.startswith("code removed") for case in cases):
+            cases = sorted(set(cases) | {f"code removed ({risk_map.shown(', '.join(removed))})"})
         result["reason"] = (f"no changed T2 or T3 path has code to mutate: {', '.join(cases)}" if cases
                             else "no T2 or T3 path changed")
 
@@ -374,6 +388,7 @@ def arguments(argv):
     parser.add_argument("--output-dir", help="folder for the result")
     parser.add_argument("--timeout-minutes", type=float, default=30, help="limit for all tools together (default: %(default)s)")
     parser.add_argument("--tool-python", default=sys.executable, help="Python that runs the tests, in a new environment")
+    parser.add_argument("--javascript-setup", default="", help="install the consumer node_modules for node --test")
     parser.add_argument("--tool-env", help="use this virtual environment and install nothing, for a local run")
     parser.add_argument("--scope-only", action="store_true", help="only write which languages the change needs")
     options = parser.parse_args(argv)
