@@ -3,7 +3,8 @@
 Use this when you want to stop paying for the host. Placeholders are the ones in
 [Values you will use](first-install.md#values-you-will-use).
 
-To use a backup after the host is gone, see [Restore](restore.md): Azure deletes each backup after 45 days.
+To use a backup after the host is gone, see [Restore](restore.md). Do it soon: a backup
+can be [gone 45 days after it was made](restore.md#find-and-download-the-backup).
 
 `ph-teardown` has two modes:
 
@@ -91,7 +92,7 @@ If the run stops:
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
 target stays registered with no host.
 
-> **Report back (teardown):** the run URL, every `NOTICE` line, the `tailnet device:` line and
+> **Report back (teardown)** ([without private names](README.md#how-to-report)): the date and time of the run, every `NOTICE` line, the `tailnet device:` line and
 > the destroy JSON line.
 
 ## Remove a first install that stopped
@@ -154,7 +155,7 @@ in to the host while the destroy runs.
    ([how](first-deploy.md#b4-when-the-run-stops)), then dispatch `ph-deploy` as in
    [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
 
-> **Report back:** the run URL, the `destroy authorized:` line and every `NOTICE` or `refused:`
+> **Report back** ([without private names](README.md#how-to-report)): the date and time of the run, the `destroy authorized:` line and every `NOTICE` or `refused:`
 > line.
 
 ## Turn a joined host off while you wait
@@ -245,7 +246,7 @@ checking anything, so it may come before or after the VM and the data disk were 
 If a retry stops with `terraform-failed` before it changed anything, the interrupted run may still
 hold the Terraform state lock: stop and report it.
 
-> **Report back:** both run URLs, the notice, the two `az` outputs and the `destroy authorized:`
+> **Report back** ([without private names](README.md#how-to-report)): the date and time of both runs, the notice, the two `az` outputs and the `destroy authorized:`
 > line.
 
 ## Delete the tailnet device by hand

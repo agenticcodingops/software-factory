@@ -1,8 +1,8 @@
 # Limits
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status). The texts about `always_on`, the nightly reboot and the size of the server were checked on 2026-12-26 against the code that adds them. No release up to v0.10.1 contains them.
+> Compared with the code on 2026-12-28, at commit [`5037355`](https://github.com/agenticcodingops/software-factory/commit/50373551), after release v0.12.0. For current status, see the [README status table](../../README.md#status).
 
-Read this page before you install. It says what the first installable release does not do. If a company's data or personal data will reach the agents, read [Company data and AI providers](company-data.md) too.
+Read this page before you install. It says what this project does not do yet. If a company's data or personal data will reach the agents, read [Company data and AI providers](company-data.md) too.
 
 ## What it does not do yet
 
@@ -25,7 +25,7 @@ What this means for you:
 - **Backups are made and checked, but no workflow can restore one yet.** The kit README describes a [restore by hand](../../hosting/paperclip-hermes/kit/README.md#restore-on-a-prepared-fresh-host) on a prepared fresh host. CI tests the kit's restore commands in containers. Nobody has done it on a real host.
 - **Do not park a host that you want back.** A parked host cannot be brought back into service in this release ([Park instead of destroy](../operator/teardown.md#park-instead-of-destroy)).
 - **A destroy is final.** After you destroy a host that has a backup, the same target cannot be installed again in this release ([Destroy the host](../operator/teardown.md#destroy-the-host)).
-- **Backups do not stay for ever.** Azure deletes each backup 45 days after it was made, also when the host is gone and no newer backup exists ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf), rule `expire-backups`). Nobody has checked yet that this rule works on protected files, and the documentation of Microsoft leaves it open. If it does not, the backups stay longer and cost a little more ([issue 248](https://github.com/agenticcodingops/software-factory/issues/248)).
+- **Do not count on a backup for more than 45 days.** Azure has a rule to delete each backup 45 days after it was made, also when the host is gone and no newer backup exists ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf), rule `expire-backups`). Nobody has checked yet that this rule works on protected files, and the documentation of Microsoft leaves it open. If it does not, the backups stay longer and cost a little more ([issue 248](https://github.com/agenticcodingops/software-factory/issues/248)).
 
 Also missing:
 
@@ -63,12 +63,12 @@ What the design does not cover:
   - the apps pause every night for the backup. Nobody has measured for how long;
   - the host stops, and stays off, when nobody approves a renewal within 30 days, or when a cost limit is reached. If a `ph-ops` run cannot read the settings from GitHub, it uses the daily stop and can stop the host too. No workflow starts it again; `ph-ops` only opens the issue `host-off`;
   - when GitHub Actions does not run, there is no check of the backups, no stop at the expiry date and no alert, and `shutdown_time` no longer protects you. Only the Azure budgets still act ([what you lose](../operator/cost.md#when-github-actions-does-not-run)).
-- **Changing the size of the host has never run on a real Azure server.** One approved run can do it, after v0.10.1. The apps are away meanwhile, and nobody has measured for how long. If Azure cannot provide the new size, the run goes back to the old one. If that fails too, the host stays off until you start it. Only x64 sizes of the families Basv2, Dasv5 and Easv5 are accepted ([Change the size](../operator/first-deploy.md#change-the-size); [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)).
-- **The host can reboot at about 04:00 local time**, only when a security update needs it. After v0.11.0, it skips the night while a backup, a restore or an upgrade runs. This is true for all hosts, and it has not been tested on a real server ([details](../operator/first-deploy.md#the-server-can-reboot-at-night)).
-- **Docker and Tailscale update by themselves once a day**, after v0.11.0. This is offline-tested only, not on a real Azure server. A new Docker version restarts the apps, and it can be newer than the one that we tested. After a failed update nothing goes back to the old version: `ph-ops` opens an issue ([details](../operator/first-deploy.md#docker-and-tailscale-update-by-themselves)).
+- **Changing the size of the host has never run on a real Azure server.** One approved run can do it, since v0.11.0. The apps are away meanwhile, and nobody has measured for how long. If Azure cannot provide the new size, the run goes back to the old one. If that fails too, the host stays off until you start it. Only x64 sizes of the families Basv2, Dasv5 and Easv5 are accepted ([Change the size](../operator/first-deploy.md#change-the-size); [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)).
+- **The host can reboot at about 04:00 local time**, only when a security update needs it. Since v0.12.0, it skips the night while a backup, a restore or an upgrade runs. This is true for all hosts, and it has not been tested on a real server ([details](../operator/first-deploy.md#the-server-can-reboot-at-night)).
+- **Docker and Tailscale update by themselves once a day**, since v0.12.0. This is offline-tested only, not on a real Azure server. A new Docker version restarts the apps, and it can be newer than the one that we tested. After a failed update nothing goes back to the old version: `ph-ops` opens an issue ([details](../operator/first-deploy.md#docker-and-tailscale-update-by-themselves)).
 - **Only the same release can finish an interrupted first install** ([First deploy, B4](../operator/first-deploy.md#b4-when-the-run-stops)).
 - **Six host settings stay as installed.** After the install, no workflow changes `timezone`, `shutdown_time`, `fixture_repository`, `hermes_model`, `hermes_provider` or `hermes_azure_resource` on the host ([Change a host setting later](../operator/first-deploy.md#change-a-host-setting-later)).
-- **Azure OpenAI and Anthropic for Hermes have offline tests only.** Both come after v0.10.1. No live call is recorded yet ([Application accounts](../operator/first-install.md#application-accounts); [issue 225](https://github.com/agenticcodingops/software-factory/issues/225)).
+- **Azure OpenAI and Anthropic for Hermes have offline tests only.** Both exist since v0.11.0. No live call is recorded yet. With a GPT-6 model on Azure OpenAI, the tools of Hermes may not work ([issue 304](https://github.com/agenticcodingops/software-factory/issues/304)) ([Application accounts](../operator/first-install.md#application-accounts); [issue 225](https://github.com/agenticcodingops/software-factory/issues/225)).
 - **A rollback to v0.10.1 or older works only when Hermes uses OpenAI.** With another provider, the host refuses it until you go back to OpenAI ([Change the provider of Hermes](../operator/first-deploy.md#change-the-provider-of-hermes)).
 - **You renew the agents' GitHub token by hand** every 30 days, in two places ([Renew the GitHub token](../operator/first-deploy.md#renew-the-github-token)).
 - **If you lose the backup key, nobody can ever read your backups.** Keep it in your password manager as the guide says ([first install, A9](../operator/first-install.md#a9-create-the-backup-key-age-key)).
@@ -80,7 +80,7 @@ Risks that the design accepts:
 - If you work alone and choose `--solo-operator`, you can merge your own pull requests without a second person ([Who approves a review](../operator/first-install.md#who-approves-a-review)).
 - The stop by an Azure budget takes no backup first. You get a mail, and `ph-ops` opens an issue ([What stops the VM](../operator/cost.md#what-stops-the-vm)).
 - Cost data lags 8 to 24 hours, and up to about 72. A budget alert is "a coarse guard, not a precise one" ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). The ADR's cost table is UK retail estimates, not measured bills ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
-- Without the budget webhook (`budget_webhook` is `false`, after v0.11.0), no Azure budget stops the VM: you only get mails. A stop because of cost then depends on GitHub Actions alone. `always_on` is refused. The webhook is on by default, and it is the only part that needs the Entra role Application Administrator ([Install without the budget webhook](../operator/first-install.md#install-without-the-budget-webhook)).
+- Without the budget webhook (`budget_webhook` is `false`, since v0.12.0), no Azure budget stops the VM: you only get mails. A stop because of cost then depends on GitHub Actions alone. `always_on` is refused. The webhook is on by default, and it is the only part that needs the Entra role Application Administrator ([Install without the budget webhook](../operator/first-install.md#install-without-the-budget-webhook)).
 - The Logic App that stops the VM on a budget alert can still act in the short moment after a maintenance run starts ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
 - Terraform changes cannot be rolled back automatically, so destructive plans are refused before apply ([ADR 0001, decision 10](../adr/0001-azure-deployment.md#decisions)).
 - The ops workflows have unattended root on each VM, limited to that host's approved release and, for at most 24 hours after an upgrade, the one before it ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
@@ -97,7 +97,7 @@ Risks that the design accepts:
 
 ## Open issues that matter to a user
 
-All of these were open on 2026-12-27. The link shows the state now.
+All of these were open on 2026-12-28. The link shows the state now.
 
 | Issue | What it means |
 | --- | --- |
@@ -114,6 +114,8 @@ All of these were open on 2026-12-27. The link shows the state now.
 | [280](https://github.com/agenticcodingops/software-factory/issues/280) | Two risks that the operator of this project must accept or change: new versions of actions, Terraform and npm packages have no waiting time, and a hacked server could hide that its backups stopped |
 | [283](https://github.com/agenticcodingops/software-factory/issues/283) | Install, upgrade, rollback, park and destroy must be proven on a real server |
 | [284](https://github.com/agenticcodingops/software-factory/issues/284) | The restore of an old backup after a change of the backup key, and a vault move, must be proven on real Azure |
+| [248](https://github.com/agenticcodingops/software-factory/issues/248) | Find out if Azure really deletes a protected backup after 45 days |
+| [304](https://github.com/agenticcodingops/software-factory/issues/304) | With Azure OpenAI and a GPT-6 model, the tools of Hermes may not work |
 | [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |
 | [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: the rest of the documentation |
 | [12](https://github.com/agenticcodingops/software-factory/issues/12) | Tracking issue. WP10 and WP12 to WP16 are tracked outside this repository |

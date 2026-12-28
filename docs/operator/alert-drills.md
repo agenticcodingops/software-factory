@@ -124,8 +124,8 @@ if the only problem in the `ph-ops` section of `Status` is `Azure has no cost fo
    step 6. Only then delete the drill token and the old normal token on GitHub. If a container is
    older, keep both tokens and report it.
 
-> **Report back (D1):** both `ph-ops` run URLs, the issue URL, its key, and whether GitHub sent you
-> a notification for it.
+> **Report back (D1)** ([without private names](README.md#how-to-report)): the date and time of both `ph-ops` runs, the title of the issue, its key,
+> and whether GitHub sent you a notification for it.
 
 ## D2: stop without a backup (dead-man)
 
@@ -200,7 +200,7 @@ backup. Deallocating keeps that disk, but treat this stop like a power cut.
    Do not close this issue by hand: while the stop is unmatched, the next `ph-ops` run opens it
    again.
 
-> **Report back (D2):** the URLs of the red and the green `ph-ops` run, the issue URL, its key,
+> **Report back (D2)** ([without private names](README.md#how-to-report)): the date and time of the red and the green `ph-ops` run, the title of the issue, its key,
 > whether GitHub sent you a notification, and whether the issue closed by itself.
 
 ## D3: cancelled run
@@ -274,5 +274,5 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
    that as soon as the new `ph-ops` run exists.
 9. Start the target again if you need it: `ph-power` with `action=start`.
 
-> **Report back (D3):** the URLs of the cancelled run, the monitor run and the new `ph-ops` run, the
-> issue URL and its key, and whether a `stop-outstanding` issue appeared.
+> **Report back (D3)** ([without private names](README.md#how-to-report)): the date and time of the cancelled run, the monitor run and the new `ph-ops` run, the
+> title of the issue and its key, and whether a `stop-outstanding` issue appeared.

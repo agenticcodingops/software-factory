@@ -51,9 +51,10 @@ is left: repair the data in the applications. Nobody can make the key again.
 
 ## Find and download the backup
 
-**Do this soon. Azure deletes each backup 45 days after it was made** (rule `expire-backups` in
+**Do this soon: count on 45 days, not more.** Azure has a rule to delete each backup 45 days after it was made (`expire-backups` in
 `hosting/paperclip-hermes/terraform/modules/trust/storage.tf`), also when the server is gone and no newer backup
-exists. The downloaded file does not expire.
+exists. Nobody has checked yet that this rule works on protected files
+([issue 248](https://github.com/agenticcodingops/software-factory/issues/248)), so a backup can also stay longer. The downloaded file does not expire.
 
 Do this on your own computer, signed in with `az login`. Your account may read the backups: the `trust`
 step gave it that right.
@@ -237,8 +238,8 @@ You install the release that **made the backup**. A kit only restores a backup o
 
 4. Delete the whole `"ops": {...}` entry from `workflow_refs` in `config/instance.tfvars.json`. Step 6
    can refuse with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, `ph-power` does not
-   work, also not to stop a server, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
-   deletes each old one 45 days after it was made.
+   work, also not to stop a server, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and each old one
+   can be [gone 45 days after it was made](#find-and-download-the-backup).
 5. Make `cost-query.json` again, with new dates ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
    [A8](first-install.md#a8-create-the-vault-and-identities-trust) with one more option,
@@ -789,6 +790,6 @@ costs money day and night.
 8. Delete the copies. **On the server:** `sudo rm -f /var/tmp/recovery.tar.age ~/recovery.tar.age`. **On your computer:**
    `rm -r "$HOME/sf-restore"`. Both files are encrypted, but nobody needs them now.
 
-> **Report back (restore):** the case, the `name` and `kit` of the backup, the start and end time, the two
-> last lines of the restore, the results of item 1, the URL of the `ph-power` run, and every step that
+> **Report back (restore)** ([without private names](README.md#how-to-report)): the case, the `name` and `kit` of the backup, the start and end time, the two
+> last lines of the restore, the results of item 1, the date and time of the `ph-power` run, and every step that
 > behaved differently.

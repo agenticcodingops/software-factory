@@ -25,7 +25,7 @@ Today the read SAS never reaches the host. Three things come first.
 Decide whether you accept that a one-hour, single-blob, read-only SAS reaches the host. It reads
 only ciphertext; the key that decrypts it is delivered separately.
 
-> **Report back (#123 decision 1):** accept or reject.
+> **Report back (#123 decision 1)** ([without private names](README.md#how-to-report)): accept or reject.
 
 ### Q-E: the SAS that the workflow signs
 
@@ -42,7 +42,7 @@ The same code signs two forms:
   the host's own check. Azure Storage itself has not accepted one yet: the first staged restore, after
   the flag is on, proves that, and the rights of the restore identity.
 
-> **Report back (Q-E):** the URL of the first-install run that printed `installation complete`.
+> **Report back (Q-E)** ([without private names](README.md#how-to-report)): the date and time of the first-install run that printed `installation complete`.
 
 ### Check: `/data/restore-staged` on the host
 
@@ -77,7 +77,7 @@ others, and it needs free space of three times the archive size.
    Compare `Avail` with three times your largest backup archive (its size is in the `backups`
    container of `<prefix>backups`). Report a problem when `Avail` is smaller.
 
-> **Report back (#123 data mount):** the outputs of steps 1-4.
+> **Report back (#123 data mount)** ([without private names](README.md#how-to-report)): the outputs of steps 1-4.
 
 ### After a restore: which kit runs, and messaging
 
@@ -132,7 +132,7 @@ The host stays as it is, and nothing is approved. To recover:
 3. Only then move to release B, as a normal [upgrade](upgrade.md): the `ph-deploy` caller first, the
    four entries at the handoff.
 
-> **Report back (#124):** approve or reject main's four caller entries as the approval source.
+> **Report back (#124)** ([without private names](README.md#how-to-report)): approve or reject main's four caller entries as the approval source.
 
 Then a reviewed PR sets `deploy.REAUTHORIZE_RESTORED = True`.
 
@@ -187,7 +187,7 @@ them to you.
 | `refused: ... tailnet-probe-inconclusive` | no VM exists, or it has no node record. Run the probe after an install that printed `tailnet node: recorded` |
 | `refused: ... tailnet-probe-failed` | keep `DEVICE_DELETE` off, and report the lines above it |
 
-> **Report back (Q-F part 1):** the run URL and the `token exchange`, `node` and `tailnet probe` lines. They never
+> **Report back (Q-F part 1)** ([without private names](README.md#how-to-report)): the date and time of the run, and the `token exchange`, `node` and `tailnet probe` lines. They never
 > contain a token.
 
 ### Q-F part 2: the right to delete
@@ -197,7 +197,7 @@ No probe tests this, because a test would have to delete a device. Your tailnet 
 real delete. If Tailscale refuses it, the destroy still succeeds: it reports the device as `operator-pending`
 with `delete-refused`, and you [delete it by hand](teardown.md#delete-the-tailnet-device-by-hand).
 
-> **Report back (Q-F part 2):** nothing before the flag is on. After the first destroy, its `tailnet device:` line.
+> **Report back (Q-F part 2)** ([without private names](README.md#how-to-report)): nothing before the flag is on. After the first destroy, its `tailnet device:` line.
 
 ### Q-F part 3: `tailscale status --json` fields
 
@@ -226,7 +226,7 @@ jq '{node_id, dns_name}' tailnet-node.json
 
 Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its trailing dot.
 
-> **Report back (Q-F part 3):** both `jq` outputs and the first install's `tailnet node:` line.
+> **Report back (Q-F part 3)** ([without private names](README.md#how-to-report)): both `jq` outputs and the first install's `tailnet node:` line.
 
 Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and for a rebuilt VM
 that has no node record, delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).

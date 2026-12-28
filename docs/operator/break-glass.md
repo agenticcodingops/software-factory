@@ -107,7 +107,7 @@ through Azure. It needs no tailnet and no SSH, only your Azure login as Owner.
    [Machines page](https://console.tailscale.com/admin/machines).
 4. If you stopped the VM or turned a workflow off, start it or turn it on again.
 
-> **Report back:** what locked you out, each command that you ran with run command, and its output without
+> **Report back** ([without private names](README.md#how-to-report)): what locked you out, each command that you ran with run command, and its output without
 > secrets.
 
 ## You lost the GitHub login

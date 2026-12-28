@@ -262,7 +262,7 @@ six hours, write a larger number. The usual reasons:
 | quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request). On a server that is already installed, see [Change the size](#change-the-size) |
 | capacity, for example `AllocationFailed` or `SkuNotAvailable` | dispatch again later, or choose another VM size |
 | a policy, for example `RequestDisallowedByPolicy` | ask the person who manages your Azure policies |
-| anything else | report the code. Remove your IDs from the message first |
+| anything else | [report](README.md#how-to-report) the code. Remove your IDs from the message first |
 
 ### Reasons of a stopped run
 
@@ -285,7 +285,7 @@ six hours, write a larger number. The usual reasons:
 | `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
-| `agent-unavailable` | the setup of the new VM failed, or the host did not answer. Dispatch again once. If it stops here again, report the run URL first. If a run has already printed `recipient pin:` for this host, stop there. If not, [remove the host](teardown.md#remove-a-first-install-that-stopped) and dispatch `ph-deploy` for a new one. Do not run a command on the VM and do not open its serial console before that: the removal would then refuse with `backup-receipt-required`. If a second new host stops here too, leave it as it is and report again: the cause is in `/var/log/cloud-init-output.log` on the VM |
+| `agent-unavailable` | the setup of the new VM failed, or the host did not answer. Dispatch again once. If it stops here again, [report it](README.md#how-to-report) first. If a run has already printed `recipient pin:` for this host, stop there. If not, [remove the host](teardown.md#remove-a-first-install-that-stopped) and dispatch `ph-deploy` for a new one. Do not run a command on the VM and do not open its serial console before that: the removal would then refuse with `backup-receipt-required`. If a second new host stops here too, leave it as it is and report again: the cause is in `/var/log/cloud-init-output.log` on the VM |
 | `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
 | `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before `shutdown_time`. This also holds with `always_on`: the server does not stop then, but its nightly backup starts 45 minutes before that time |
@@ -307,9 +307,9 @@ six hours, write a larger number. The usual reasons:
 | `deploy-failed` with `host apply: terraform-failed` | [find the reason that Azure gave](#find-the-reason-that-azure-gave), fix it and dispatch again. If the VM exists now and Azure shows it as Failed, first follow that item above. With `no accepted custom_data candidate` in place of `terraform-failed`, check the same: if the VM is not Failed, report it |
 | `deploy-failed` with `tailnet apply: terraform-failed` | if `Invalid ACL: ...` follows, Tailscale refused your policy: the text names the failing test. Correct `config/tailnet/policy.hujson` in a pull request, then dispatch again. Otherwise dispatch again once, then report it |
 | `deploy-failed` | read the reason after it (for example `join key: ...`); report it |
-| any other reason | follow the text at the end of the `refused:` line, if there is one. If it does not help, report the run URL and the whole line |
+| any other reason | look in [Other reasons](troubleshooting.md#other-reasons), and follow the text at the end of the `refused:` line, if there is one. If that does not help, [report](README.md#how-to-report) the date and time of the run, and the whole line without your names and IDs |
 
-> **Report back after run 2:** the URL, the result and the duration of both runs, every `refused:`
+> **Report back after run 2** ([without private names](README.md#how-to-report)): the date, the result and the duration of both runs, every `refused:`
 > line, every `tailnet policy verified` line, the `tailnet node:` line, the `recipient pin:` lines, and
 > whether the commands in B3a worked as written.
 
@@ -366,7 +366,7 @@ do this: use the `ph-power` command at the end of B6.
 az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
 ```
 
-> **Report back:** whether each page opened, what Paperclip showed after you created the account, and
+> **Report back** ([without private names](README.md#how-to-report)): whether each page opened, what Paperclip showed after you created the account, and
 > whether the Hermes sign-in worked. Never the password.
 
 ## B6. Hand off the ops callers (owner trust step)

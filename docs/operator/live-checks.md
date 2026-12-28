@@ -77,7 +77,7 @@ Steps:
       the change through a reviewed PR first), then continue with the next item.
    2. Dispatch the same `ph-deploy` run again, **once**, at the same release, and have it
       approved. The install is resumable at the same SHA. If the read-back now passes, the
-      failure was transient: report both run URLs and go on.
+      failure was transient: report the date and time of both runs, and go on.
    3. If the retry fails the same way, treat it as a persistent mismatch: **stop** and report.
       Do not dispatch again. The likely cause is the provider rewriting the HuJSON, whose fix is
       a reviewed PR to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"`
@@ -108,7 +108,7 @@ Steps:
      takes a final backup and then deletes the VM **and its data disk**, and this release cannot
      restore that backup yet, so report before you dispatch it.
 
-> **Report back (Q-D):** pass or fail; the run URL of every run; both `tailnet policy` lines or
+> **Report back (Q-D)** ([without private names](README.md#how-to-report)): pass or fail; the date and time of every run; both `tailnet policy` lines or
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
 > came after `tailnet applied` or after `recipient pin:`; and the result of the one retry.
 
@@ -234,7 +234,7 @@ The workflow changes nothing on Azure and prints no token.
 Azure decides on the same value in both cases, the exact workflow file and commit, so the refusal is the same. A test
 with a real candidate release needs a second release: repeat the idea during [C2](#c2-upgrade-to-r2) if you want it.
 
-> **Report back (P1):** the URLs of the `ph-ops` run and the P1 run, the `P1 ...` line, and that the workflow is
+> **Report back (P1)** ([without private names](README.md#how-to-report)): the date and time of the `ph-ops` run and the P1 run, the `P1 ...` line, and that the workflow is
 > removed.
 
 ## Restore drill: can you open a real backup?
@@ -271,7 +271,7 @@ drill deletes no application data. The applications stop only for the short back
 The full restore, parts 5 to 7, deletes the present data. The best time to try it is now, while the server holds only
 test data. It is your choice.
 
-> **Report back (restore drill):** the `name` of the backup, the lines from step 2 or the step and message that failed, that
+> **Report back (restore drill)** ([without private names](README.md#how-to-report)): the `name` of the backup, the lines from step 2 or the step and message that failed, that
 > all three workflows are `active` again, and how long it took.
 
 ## Live test (c): install, finalize, upgrade, rollback
@@ -343,7 +343,7 @@ Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)
 | `handoff-unresolved` | the four ops callers on `main` are not all at `sf-approved-sha`: finish B6 |
 | `finalize-unverified` | the host is unhealthy, its status is unreadable, or the agent's current kit is not `sf-approved-sha` |
 
-> **Report back (C1):** both run URLs and their `mode:` and `finalize_handoff:` lines.
+> **Report back (C1)** ([without private names](README.md#how-to-report)): the date and time of both runs, and their `mode:` and `finalize_handoff:` lines.
 
 ### C2. Upgrade to R2
 
@@ -380,7 +380,7 @@ After a complete rollback in C3, `ph-power` works again. In this test, the hando
 **From this run until the rollback in C3, and from the upgrade in C4 until the finalize in C5, the server makes no backup.** Each
 stop in that time opens the issues `backup-failed` and `dead-man`. That is expected.
 
-> **Report back (C2):** the run URL, its `mode:` and `tags:` lines, and the three tag values.
+> **Report back (C2)** ([without private names](README.md#how-to-report)): the date and time of the run, its `mode:` and `tags:` lines, and the three tag values.
 
 ### C3. Roll back inside the recovery window
 
@@ -402,7 +402,7 @@ during this run.
 | `terraform-failed: saved plan operation`, and there is no `mode:` line | the rollback did not start, and nothing changed. If R1 is v0.11.0 or older, look at `config/host-<target>.tfvars.json` on `main`. These releases need the line `alert_application`, also when the file has `"budget_webhook": false`. If the line is missing, put the old one back from the git history in a pull request, and merge it. If the merge starts a run by itself, reject that run. Then do step 3 again, before `sf-recovery-until`. If the line is there, report the refusal |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 
-> **Report back (C3):** the run URL, its `mode:`, `rollback:` and `tags:` lines, and the Q-C
+> **Report back (C3)** ([without private names](README.md#how-to-report)): the date and time of the run, its `mode:`, `rollback:` and `tags:` lines, and the Q-C
 > result.
 
 ### C4. Upgrade again and try a rollback after the window
@@ -419,7 +419,7 @@ during this run.
    `refused: refused: recovery-expired: no indefinite recovery authorization`. The run stops
    before it touches the VM: no `mode:` line, no `sfctl rollback`, and the tags are unchanged.
 
-> **Report back (C4):** both run URLs, the upgrade's `tags:` line, the `sf-recovery-until` value
+> **Report back (C4)** ([without private names](README.md#how-to-report)): the date and time of both runs, the upgrade's `tags:` line, the `sf-recovery-until` value
 > and the time of the rollback dispatch, and the `refused:` line.
 
 ### C5. Finalize the upgrade
@@ -480,7 +480,7 @@ during this run.
 | `cost-authz` | Azure has no cost forecast: see [B4](first-deploy.md#b4-when-the-run-stops) |
 | `deploy-failed` with `journal completion failed` | the tags are gone but the journal is not complete; dispatch finalize again once the host is healthy |
 
-> **Report back (C5):** the handoff and monitor PR URLs, the finalize run URLs, every `tags:`,
+> **Report back (C5)** ([without private names](README.md#how-to-report)): the titles of the handoff and monitor PRs, the date and time of the finalize runs, every `tags:`,
 > `journal:` and `finalize_handoff:` line, and the Q-C result.
 
 ## Q-C: only the recovery tags are removed
@@ -518,7 +518,7 @@ Do it during C3 (rollback) and C5 (finalize).
    Every other key, and its value, is identical.
 5. Optional cross-check in the Azure portal: open the VM, then **Tags**.
 
-> **Report back (Q-C):** the `diff` output for each run (tag values are SHAs and dates, not
+> **Report back (Q-C)** ([without private names](README.md#how-to-report)): the `diff` output for each run (tag values are SHAs and dates, not
 > secrets), and pass or fail.
 
 ## Data-disk free space
@@ -566,7 +566,7 @@ that, list it with `sudo ls -la /data/rollback` and remove what you no longer ne
 `sudo rm -r /data/rollback/<name>`. Keep the point of the latest upgrade. The kit README, section
 "Supported upgrade sequence", says what the kit keeps.
 
-> **Report back (disk):** the `df` line, the two `du` lines, the database size and `required`,
+> **Report back (disk)** ([without private names](README.md#how-to-report)): the `df` line, the two `du` lines, the database size and `required`,
 > after the first install and after each upgrade, and whether a threshold was crossed.
 
 ## Change the size and go back
@@ -627,7 +627,7 @@ This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While th
 
 If a run stops with `resize-failed`, do [what the text says](first-deploy.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
 
-> **Report back (size):** the URLs and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
+> **Report back (size)** ([without private names](README.md#how-to-report)): the date and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
 > cost lines, and for how long the apps were away in each run.
 
 ## Miss one nightly backup on purpose
@@ -718,7 +718,7 @@ most 44 hours apart, its section of the Status issue has a line that starts with
 example because `ph-ops` had to try more than once, it opens an issue `backup-verify-failed` with `No data backup for a day the VM ran`. That is
 correct for this night and does not mean that the backup of step 5 is bad.
 
-> **Report back (missed backup):** `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the URL of
+> **Report back (missed backup)** ([without private names](README.md#how-to-report)): `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the date and time of
 > the `ph-ops` run that took the backup, each issue that opened and if it closed by itself, and how long the apps were away if you measured it.
 
 ## Run the self-tests
@@ -836,7 +836,7 @@ then makes a new one. Microsoft says that
 [only "WD customers"](https://learn.microsoft.com/en-us/rest/api/consumption/budgets/create-or-update) can have such a budget. If Azure
 refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses your billing month in both cases.
 
-> **Report back (self-tests):** the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
+> **Report back (self-tests)** ([without private names](README.md#how-to-report)): the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
 > step 5, and whether the `cost thresholds:` line was there.
 
 ## Look for roles and tags that stayed behind
@@ -873,7 +873,7 @@ These states are normal, so `audit` does not report them: a recovery window that
 date in `expires` that has passed (the [alert](alerts.md#cost-and-dates) is for that), your own role `Owner`, roles of other people on
 the whole subscription, and roles from a management group. It does not say who changed a tag.
 
-> **Report back (audit):** the lines with `FOUND`, `NOT KNOWN` and `AUDIT`, without your IDs.
+> **Report back (audit)** ([without private names](README.md#how-to-report)): the lines with `FOUND`, `NOT KNOWN` and `AUDIT`, without your IDs.
 
 ## Live checks that can wait
 

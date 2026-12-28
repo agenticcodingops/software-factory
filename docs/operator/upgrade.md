@@ -263,7 +263,8 @@ Do this within the 24 hours.
 6. Only if you have a server that another one replaced ([Restore](restore.md#cases-1-and-2-make-a-replacement-server), step 2): move its four
    workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then `ph-power` cannot stop that
    server, `ph-ops` cannot tell you that it runs, and `ph-backup-verify` cannot check its backups. So do this also when its VM is gone, until
-   Azure has deleted its last backup, 45 days after it was made. When the VM and all its backups are gone, you can skip this item. The
+   its last backup is gone. Azure has a rule for that, 45 days after the backup was made, but
+   [nobody has checked it](restore.md#find-and-download-the-backup). When the VM and all its backups are gone, you can skip this item. The
    scheduled runs of that server then fail, but they have nothing useful left to do. `<old-target>` is the name of that server:
 
    ```sh
@@ -327,5 +328,5 @@ Do this on the same day or soon after. Until then Azure and Tailscale still trus
 
 From now on, `<release-tag>` and `<release-sha>` mean the new release on every page of this guide.
 
-> **Report back (upgrade):** the URLs of both runs, their `mode:`, `tags:` and `journal:` lines, how long the upgrade run took, and every
+> **Report back (upgrade)** ([without private names](README.md#how-to-report)): the date and time of both runs, their `mode:`, `tags:` and `journal:` lines, how long the upgrade run took, and every
 > step that behaved differently.
