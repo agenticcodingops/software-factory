@@ -4,7 +4,7 @@ import re
 
 from . import context
 
-KINDS = frozenset("""trust-drift rollback-failed cost-forecast cost-authz decommission-unreachable old-trust-destroy
+KINDS = frozenset("""trust-drift post-deploy-failed rollback-failed cost-forecast cost-authz decommission-unreachable old-trust-destroy
 recipient-mismatch recipient-unproven agent-unavailable sha-mismatch host-uninitialized host-first-backup-failed
 handoff-pending handoff-expiring handoff-expired owner-trust-step disk token-expiry expires worm-unlocked
 host-run-cancelled approval-hold-cancelled queue-overflow stop-outstanding merge-gate-missing latch-write-failed

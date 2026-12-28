@@ -1,0 +1,64 @@
+name: sf-post-deploy-selftest
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions: {}
+
+jobs:
+  healthy:
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/sf-post-deploy.yml
+    with:
+      artifact_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      previous_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      target: healthy
+      smoke_command: python3 -I sf/hosting/paperclip-hermes/tools/tests/fixtures/post-deploy/fake_target.py smoke healthy ledger
+      rollback_command: python3 -I sf/hosting/paperclip-hermes/tools/tests/fixtures/post-deploy/fake_target.py rollback healthy ledger && test "$(wc -l < ledger)" -eq 1
+      smoke_attempts: 2
+      smoke_interval_seconds: 1
+      bake_seconds: 10
+      bake_interval_seconds: 5
+      open_alert: false
+      fail_job_on_failure: true
+
+  broken:
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/sf-post-deploy.yml
+    with:
+      artifact_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      previous_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      target: broken
+      smoke_command: python3 -I sf/hosting/paperclip-hermes/tools/tests/fixtures/post-deploy/fake_target.py smoke broken ledger
+      rollback_command: python3 -I sf/hosting/paperclip-hermes/tools/tests/fixtures/post-deploy/fake_target.py rollback broken ledger && test "$(wc -l < ledger)" -eq 1
+      smoke_attempts: 2
+      smoke_interval_seconds: 1
+      bake_seconds: 10
+      bake_interval_seconds: 5
+      open_alert: false
+      fail_job_on_failure: false
+
+  judge:
+    needs: [healthy, broken]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          HEALTHY: ${{ needs.healthy.outputs.result }}
+          BROKEN: ${{ needs.broken.outputs.result }}
+          COUNT: ${{ needs.broken.outputs.rollback_count }}
+          JOBS_OK: ${{ needs.healthy.result == 'success' && needs.broken.result == 'success' }}
+        run: |
+          test "$JOBS_OK" = true
+          test "$HEALTHY" = passed
+          test "$BROKEN" = rolled-back
+          test "$COUNT" = 1
+          echo 'Healthy passed. Broken rolled back once.'

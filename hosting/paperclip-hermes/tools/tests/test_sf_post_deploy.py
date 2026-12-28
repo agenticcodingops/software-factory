@@ -80,3 +80,95 @@ class Contract(unittest.TestCase):
                                bake_seconds=-1, bake_interval_seconds=4).items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 pd.validate(dict(inputs(), **{key: value}, fail_job_on_failure=False))
+
+    def test_step_environment_and_timeout_cleanup(self):
+        self.assertIsNotNone(pd)
+        with tempfile.TemporaryDirectory() as directory:
+            child = Path(directory) / "child"
+            config = inputs()
+            config["smoke_command"] = (
+                'test "$SF_SMOKE_SECRET" = smoke && test -z "${SF_ROLLBACK_SECRET+x}${GITHUB_TOKEN+x}" || exit 1; '
+                f'sleep 60 & echo $! > {child}; wait')
+            config["rollback_command"] = (
+                'test "$SF_ROLLBACK_SECRET" = rollback && test -z "${SF_SMOKE_SECRET+x}${GITHUB_TOKEN+x}"')
+            with patch.dict(os.environ, dict(SF_SMOKE_SECRET="smoke", SF_ROLLBACK_SECRET="rollback", GITHUB_TOKEN="test")):
+                self.assertTrue(pd.execute(config, "warmup", 1)["timed_out"])
+                stat = Path("/proc") / child.read_text().strip() / "stat"
+                if stat.exists():
+                    self.assertEqual(stat.read_text().split()[2], "Z")
+                self.assertEqual(pd.execute(config, "rollback", 1)["exit_code"], 0)
+
+    def test_check_rejects_missing_evidence(self):
+        self.assertIsNotNone(pd)
+        config = dict(inputs(), bake_seconds=0)
+        row = pd.execute(config, "warmup", 1)
+        record = pd.record(config, [row])
+        for changes in [dict(attempts=[]), dict(bake_seconds=1), dict(warmup="0 passed / 0 total"),
+                        dict(attempts=[dict(row, timed_out=True)]), dict(attempts=[dict(row, attempt=2)]),
+                        dict(rollback={"invoked": True, "exit_code": 0})]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                pd.check_record(dict(record, **changes))
+
+    def test_alerts(self):
+        self.assertIsNotNone(pd)
+        env = dict(SF_TARGET="demo", SF_DIGEST=CURRENT, SF_PREVIOUS=PREVIOUS, SF_WARMUP="0 passed / 2 total",
+                   SF_BAKE="", GITHUB_REPOSITORY="owner/repo", GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="9")
+        for result in ("rolled-back", "rollback-failed", "invalid", ""):
+            with self.subTest(result=result), patch.dict(os.environ, dict(env, SF_RESULT=result)), patch.object(
+                    pd.alerts.context, "github", side_effect=[[], {}]) as api:
+                pd.alert()
+                payload = api.call_args.args[2]
+                kind = "rollback-failed" if result == "rollback-failed" else "post-deploy-failed"
+                self.assertTrue(payload["body"].startswith(f"<!-- sf-alert kind={kind} target=demo key={CURRENT[7:]} -->"))
+                self.assertIn("https://github.com/owner/repo/actions/runs/9", payload["body"])
+                self.assertIn(PREVIOUS, payload["body"])
+                if not result:
+                    self.assertIn("look at the target now", payload["body"])
+
+    def test_workflow_contract(self):
+        import yaml
+        path = TOOLS.parents[2] / ".github/workflows/sf-post-deploy.yml"
+        source = path.read_text()
+        doc = yaml.load(source, Loader=yaml.BaseLoader)
+        self.assertEqual(set(doc["on"]), {"workflow_call"})
+        self.assertEqual(doc["permissions"], {})
+        verify, alert = doc["jobs"]["verify"], doc["jobs"]["alert"]
+        self.assertEqual(verify["permissions"], {"contents": "read"})
+        self.assertEqual(alert["permissions"], {"issues": "write"})
+        self.assertEqual(verify["environment"], "${{ inputs.environment }}")
+        self.assertNotIn("environment", alert)
+        for forbidden in ("self-verify", "SF_MERGE_GATE_CLEARANCE", "id-token", "pending_deployments", "deployment_review"):
+            self.assertNotIn(forbidden, source)
+        self.assertEqual(alert["if"], "always() && inputs.open_alert && needs.verify.outputs.result != 'passed'")
+        self.assertEqual(verify["steps"][-1]["if"], "inputs.fail_job_on_failure && steps.record.outputs.result != 'passed'")
+        self.assertEqual(verify["steps"][-1]["run"], "exit 1")
+        for job in (verify, alert):
+            for step in job["steps"]:
+                self.assertNotIn("${{", step.get("run", ""))
+
+    def test_cli_invalid_and_record(self):
+        import json
+        self.assertIsNotNone(pd)
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "outputs"
+            config = dict(inputs(), bake_seconds=0, fail_job_on_failure=False)
+            env = dict(RUNNER_TEMP=directory, GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="a/b", SF_HEAD="a"*40,
+                       GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_WORKFLOW_REF="a/b@main")
+            with patch.dict(os.environ, env), patch.dict(os.environ, SF_INPUTS=json.dumps(dict(config, target="!"))):
+                self.assertEqual(pd.main("smoke"), 1)
+                self.assertEqual(out.read_text(), "result=invalid\n")
+            config.update(smoke_command="echo private; exit 1", smoke_attempts=1)
+            with patch.dict(os.environ, env), patch.dict(os.environ, SF_INPUTS=json.dumps(config)):
+                for stage in ("smoke", "rollback"):
+                    self.assertEqual(pd.main(stage), 0)
+                with self.assertRaises((ValueError, FileExistsError)):
+                    pd.main("rollback")
+                self.assertEqual(pd.main("record"), 0)
+                path = Path(directory) / "post-deploy.json"
+                self.assertEqual(pd.main("check", path), 0)
+                self.assertNotIn("private", path.read_text() + out.read_text())
+                data = json.loads(path.read_text())
+                self.assertEqual(data["post_deploy"]["result"], "rolled-back")
+                data["unexpected"] = True
+                with self.assertRaises(ValueError):
+                    pd.check(data)
