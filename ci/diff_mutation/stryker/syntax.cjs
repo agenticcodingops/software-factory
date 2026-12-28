@@ -6,10 +6,11 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const ts = /\.[cm]?ts$/.test(input.path);
 const declarationFile = /\.d\.[cm]?ts$/.test(input.path);
 const metadata = new Set(['start', 'end', 'loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments']);
-// An empty statement in a list, such as the semicolon after a function, does nothing.
+const plain = node => node?.type === 'ParenthesizedExpression' ? plain(node.expression) : node;
+// Parentheses show in the tree when they change it. An empty statement in a list, such as the semicolon after a function, does nothing.
 function shape(node) {
   return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined
-    : Array.isArray(value) ? value.filter(item => item?.type !== 'EmptyStatement') : value);
+    : Array.isArray(value) ? value.filter(item => item?.type !== 'EmptyStatement') : plain(value));
 }
 
 function syntaxTree(text, options = {}) {
@@ -61,7 +62,18 @@ function inspect(text) {
     }
   }
   for (const line of empty) lines[line] = 'code';
-  return { shape: shape(tree.program), lines, statements, marks };
+  const pairs = []; // of brackets, each end with its line and its number on that line
+  const open = [];
+  const seen = {};
+  for (const token of tree.tokens) {
+    const label = token.type.label;
+    const line = token.loc.start.line;
+    if (!['{', '${', '(', '[', '}', ')', ']'].includes(label)) continue;
+    const end = { line, index: seen[line] = (seen[line] ?? 0) + 1 };
+    if (['}', ')', ']'].includes(label)) pairs.push({ open: open.pop(), close: end });
+    else open.push(end);
+  }
+  return { shape: shape(tree.program), lines, statements, marks, pairs };
 }
 
 function refuse(message) {
@@ -100,9 +112,10 @@ function probe(text, wanted) {
     if (token.type.label === 'eof') continue;
     for (let line = token.loc.start.line; line <= token.loc.end.line; line++) firstWord[line] ??= token.start;
   }
+  // Node reads the names in this list from the source text, so its entries stay as they are.
+  const named = node => node.type === 'AssignmentExpression' && /^(module\s*\.\s*)?exports$/.test(text.slice(node.left.start, node.left.end));
   const units = [];
   const unit = (node, kind, at = node.start, end = node.end, line = node.loc.start.line) => units.push({ line, kind, at, end, from: node.start, to: node.end });
-  const plain = node => node.type === 'ParenthesizedExpression' ? plain(node.expression) : node;
   // A function or class without a name takes the name of its variable, and a counter around it would change that name.
   const wrap = node => {
     if (!/^(Function|ArrowFunction|Class)Expression$/.test(plain(node).type)) unit(node, 'expression');
@@ -130,6 +143,7 @@ function probe(text, wanted) {
     }
     if (node.type === 'CatchClause') entry(node.body, node);
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
+    else if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
       const inner = child.type.startsWith('Export') ? child.declaration ?? child : child;
       if (lists[node.type] === key) {
@@ -139,16 +153,22 @@ function probe(text, wanted) {
         if (!/^(BlockStatement|FunctionDeclaration)$/.test(child.type)) unit(child, 'branch');
       } else if ((node.type === 'ConditionalExpression' && key !== 'test') || (node.type === 'LogicalExpression' && key === 'right') ||
           (node.type === 'AssignmentExpression' && key === 'right' && /^(\|\||&&|\?\?)=$/.test(node.operator)) ||
+          (node.type === 'ForStatement' && key !== 'init') || (node.type === 'DoWhileStatement' && key === 'test') ||
+          (node.type === 'OptionalMemberExpression' && key === 'property' && node.computed) ||
           (node.type === 'AssignmentPattern' && key === 'right') || (/^Class(Private|Accessor)?Property$/.test(node.type) && key === 'value')) {
         wrap(child);
       } else if ((values[node.type] === key && child.type !== 'SpreadElement' && firstWord[child.loc.start.line] === child.start) ||
           (node.type === 'ObjectProperty' && key === 'value' && !node.shorthand && parent.type === 'ObjectExpression' &&
             firstWord[node.loc.start.line] === node.start && child.loc.start.line === node.loc.start.line)) {
-        wrap(child);
+        if (!lists.exported?.includes(node)) wrap(child);
       }
+      if (named(node) && key === 'right' && child.type === 'ObjectExpression') lists.exported = child.properties;
       walk(child, node);
     }
   })(tree.program, tree);
+  // For a directive, a hashbang and anything else that no smaller part holds: the file itself was loaded.
+  const { directives, body } = tree.program;
+  const loaded = { line: 0, kind: 'statement', at: directives.at(-1)?.end ?? body[0]?.start ?? text.length };
   const chosen = new Map();
   const lines = {};
   for (const line of wanted) {
@@ -157,6 +177,7 @@ function probe(text, wanted) {
     if (!own.length) {
       const place = firstWord[line];
       own = units.filter(row => row.from <= place && place < row.to).sort((a, b) => (a.to - a.from) - (b.to - b.from)).slice(0, 1);
+      if (!own.length) own = [loaded];
     }
     lines[line] = own.map(row => {
       const name = `${row.kind} ${row.at}`;
@@ -167,8 +188,9 @@ function probe(text, wanted) {
   const edits = [];
   for (const { id, kind, at, end } of chosen.values()) {
     const mark = JSON.stringify(`${input.number}:${id}\n`);
-    const count = `(globalThis.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=` +
-      `globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',${mark})??1`;
+    // counters.cjs gives the first way. The second one is for a process that a test starts with other Node options.
+    const count = `(globalThis.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=(globalThis.__sfCount??` +
+      `(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(${mark})??1`;
     if (kind === 'statement') edits.push([at, 1, 0, `;${count};`]);
     else if (kind === 'branch') edits.push([at, 1, -end, `{${count};`], [end, 0, -at, '}']);
     else edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
@@ -256,10 +278,12 @@ const hunks = input.hunks.filter(hunk => !layout.includes(hunk));
 // A block comment can switch lines off or on that the diff does not name.
 const hidden = [];
 const revealed = [];
+const kept = new Map(); // the unchanged lines, old number to new number
 let before = 1;
 let after = 1;
 for (const [base, oldCount, start, count] of [...input.hunks, [oldLines.length + 1, 1, input.head.split('\n').length + 1, 1]]) {
   for (const end = oldCount ? base : base + 1; before < end; before++, after++) {
+    kept.set(before, after);
     if (old.marks.has(before) && !head.marks.has(after)) hidden.push([before, after]);
     if (!old.marks.has(before) && head.marks.has(after)) revealed.push(after);
   }
@@ -280,30 +304,44 @@ for (const [base, oldCount, start, count] of hunks) {
   }
 }
 
-// A hunk with only brackets or semicolons shows no code, but a moved bracket changes what the code around it does.
-// The bracket of a new `if` does not parse without that `if`. One that parses without its hunk is a change of its own.
+// A hunk with only brackets or semicolons shows no code, but can change what the code around it does. One that parses without
+// its hunk is a change of its own. The bracket of a new `if` does not parse without that `if`.
 const silent = hunks.filter(([base, oldCount, start, count]) =>
   !span(start, count).some(line => head.lines[line]) && !span(base, oldCount).some(line => old.lines[line]));
-const alone = row => { const found = shapeWithout(row); return old.shape === null || (found !== null && found !== head.shape); };
-const moved = new Set();
-if (silent.length && !onlyTypes) {
-  const pairs = silent.length > 12 ? [] : silent.flatMap((one, index) => silent.slice(index + 1).map(two => [one, two]));
-  for (const group of [...silent.map(one => [one]), ...pairs, silent]) {
-    if (group.some(hunk => moved.has(hunk)) || !alone(group)) continue;
-    for (const hunk of group) moved.add(hunk);
+const alone = row => { const found = shapeWithout([row]); return old.shape === null || (found !== null && found !== head.shape); };
+const moved = new Map(); // by the line in the new file
+if (!onlyTypes) {
+  for (const hunk of silent) if (alone(hunk)) moved.set(hunk[2], hunk);
+}
+if (!onlyTypes && old.shape !== null) {
+  // Beside other code in one hunk, compare the lines with only brackets in their order.
+  const bare = (first, size, side) => span(first, size).filter(line => side.marks.has(line) && !side.lines[line]);
+  for (const [base, oldCount, start, count] of hunks) {
+    const was = bare(base, oldCount, old);
+    bare(start, count, head).forEach((line, index) => {
+      const row = [was[index], 1, line, 1];
+      if (was[index] && oldLines[was[index] - 1].trim() !== input.head.split('\n')[line - 1].trim() && alone(row)) moved.set(line, row);
+    });
+  }
+  // The line with the opening bracket says what a block is. When that line did not change, the block must still hold the same
+  // unchanged code. Code that left it is no surprise when a new line of code, such as the head of a new function, now holds it,
+  // and the reverse for code that came in.
+  const back = new Map([...kept].map(([from, to]) => [to, from]));
+  const code = [...kept].filter(([from, to]) => old.lines[from] === 'code' && head.lines[to] === 'code');
+  const holds = (pair, line) => pair.open.line < line && line < pair.close.line;
+  const fresh = head.pairs.filter(pair => !back.has(pair.open.line) && head.lines[pair.open.line] === 'code');
+  const gone = old.pairs.filter(pair => !kept.has(pair.open.line) && old.lines[pair.open.line] === 'code');
+  const now = new Map(head.pairs.map(pair => [`${pair.open.line}:${pair.open.index}`, pair]));
+  for (const was of old.pairs) {
+    const is = kept.has(was.open.line) && now.get(`${kept.get(was.open.line)}:${was.open.index}`);
+    if (!is || kept.get(was.close.line) === is.close.line) continue;
+    if (code.some(([from, to]) => holds(was, from) ? !holds(is, to) && !fresh.some(pair => holds(pair, to))
+      : holds(is, to) && !gone.some(pair => holds(pair, from)))) {
+      moved.set(is.close.line, [was.close.line, 1, is.close.line, 1]);
+    }
   }
 }
-// Beside other code in one hunk, compare the lines with only brackets in their order.
-const bare = (first, size, side) => span(first, size).filter(line => side.marks.has(line) && !side.lines[line]);
-for (const [base, oldCount, start, count] of silent.length === hunks.length || onlyTypes || old.shape === null ? [] : hunks) {
-  if (silent.some(hunk => hunk[2] === start && hunk[0] === base)) continue;
-  const was = bare(base, oldCount, old);
-  bare(start, count, head).forEach((line, index) => {
-    const row = [was[index], 1, line, 1];
-    if (was[index] && oldLines[was[index] - 1].trim() !== input.head.split('\n')[line - 1].trim() && alone([row])) moved.add(row);
-  });
-}
-const brackets = [...moved].filter(([base, oldCount, start, count]) => span(start, count).some(line => head.marks.has(line)) ||
+const brackets = [...moved.values()].filter(([base, oldCount, start, count]) => span(start, count).some(line => head.marks.has(line)) ||
   span(base, oldCount).some(line => old.marks.has(line)) || !(hidden.length || revealed.length));
 process.stdout.write(JSON.stringify({ same: old.shape === head.shape, onlyTypes, lines: head.lines, hunks, oldKinds, removed,
   hidden: hidden.map(([line, place]) => [line, place, old.lines[line] ?? null]), revealed, marks: [...head.marks], brackets }));

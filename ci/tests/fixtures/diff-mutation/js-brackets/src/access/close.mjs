@@ -1,6 +1,7 @@
 export function close(user, log) {
   if (user.admin) {
     log.push('audit');
+    log.push('closing');
   }
     log.push('remove');
     log.push('clear');

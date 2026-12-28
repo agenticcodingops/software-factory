@@ -140,7 +140,7 @@ Imports and type-only declarations without mutants are listed. A change with onl
 For other changed code, a line without its own mutant is listed at T2. At T3 the gate puts counters into such lines and runs the tests
 once more. Each part that begins on the line and can be skipped must have run, in any test process and in any copy of the module.
 Otherwise the line fails. Such parts are a statement, an arm of `? :`, the right side of `||`, `&&`, `??` and of `??=`, a default value,
-a class field and the body of a function. So a line after a call that throws counts as not run, and so does the first line of a
+a class field, the condition and update of a loop, and the body of a function. So a line after a call that throws counts as not run, and so does the first line of a
 function that no test calls. `(ran)` still does not mean that a test checks the result of the line.
 A changed line where a multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
 A change of code with zero mutants fails in both tiers unless a reviewed entry covers it. The failure prints the key, such as
@@ -150,9 +150,10 @@ Where code went and no code came in its place, the gate lists each removed state
 the lines before and after it. This is also so when a comment now stands there, or when a new block comment goes around the code. Code
 that comes out of a block comment counts as changed code.
 
-A moved bracket or semicolon can change what the lines around it do, and no mutant shows that. When such a line changes the program by
-itself, it is listed at T2 and fails at T3. The brackets of a new `if` do not count, because they need that `if`. Write the change in
-another way, or add the key that the failure prints to `accepted_unmutated` first.
+A moved bracket or semicolon can change what the lines around it do, and no mutant shows that. When unchanged lines are no longer inside
+the same unchanged block, or a line with only brackets changes the program by itself, that line is listed at T2 and fails at T3. The
+brackets of a new `if` or a new function do not count. Indent the lines that moved, so that the diff shows them as changed code, or add
+the key that the failure prints to `accepted_unmutated` first.
  When such a neighbour has a mutant that no test
 detects, the change can fail for a test that was missing before. When the neighbours have no mutants, the removal is only listed.
 A test of the neighbours cannot show what the removed code did. Code that a change replaces with other code is not listed as removed,
@@ -195,10 +196,12 @@ The second digest covers the mutator, replacement, columns and source lines.
 Moving a line that has no equal leaves the key unchanged. Changing it can make a reviewed entry stale.
 The gate checks keys anchored on added or removed lines and keys for deleted files.
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
-throw when it recognizes a mutant. The counters use `process.getBuiltinModule('node:fs')`, so
-a test fails with them when it replaces `process` or `node:fs` for the whole file, or compares the source text of a function.
+throw when it recognizes a mutant. A test that compares the source text of a function
+fails with the counters.
 StrykerJS reads each file as a module. A CommonJS file with a `return` outside of a function or an old octal number such as `0644` cannot
 be read: write that line in another way, or exclude the file.
+Node finds the names of `module.exports = { a, b }` in the source text. When the change touches that list, StrykerJS puts a switch
+around it, and `import { a }` in a test then fails before the first mutant. Use `createRequire` or the default import in that test.
 The control runs consumer code. A test that deliberately interferes with the counters or executes code just to count it
 can make that evidence misleading. Review the tests at T3.
 

@@ -748,6 +748,34 @@
     }
    },
    "schemaVersion": "1.0"
+  },
+  "js-brackets": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "1",
+       "mutatorName": "StringLiteral",
+       "replacement": "\"\"",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 23,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      }
+     ],
+     "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
   }
  },
  "runs": {
@@ -1498,7 +1526,7 @@
    ],
    "counters": [
     {
-     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
      "lines": {
       "3": [
        0
@@ -1574,7 +1602,7 @@
    ],
    "counters": [
     {
-     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
      "lines": {
       "3": [
        0
@@ -2146,7 +2174,7 @@
    ],
    "counters": [
     {
-     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  secret = ((globalThis.__sfRan??={})[\"0:2\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:2\\n\")??1,String);\n}\n",
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  secret = ((globalThis.__sfRan??={})[\"0:2\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:2\\n\")??1,String);\n}\n",
      "lines": {
       "3": [
        0
@@ -2222,7 +2250,7 @@
          "replacement": "items.length + 1",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 6,
+         "duration": 5,
          "location": {
           "end": {
            "column": 34,
@@ -2723,7 +2751,7 @@
    ],
    "counters": [
     {
-     "source": "export function open(user) {\n  requireAdmin(user);\n  ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return user.secret;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n",
+     "source": "export function open(user) {\n  requireAdmin(user);\n  ;(globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(\"0:0\\n\")??1;return user.secret;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n",
      "lines": {
       "3": [
        0
@@ -2818,7 +2846,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 10,
+         "duration": 6,
          "location": {
           "end": {
            "column": 19,
@@ -2865,30 +2893,31 @@
       "1": "code",
       "2": "code",
       "3": "code",
-      "5": "code",
+      "4": "code",
       "6": "code",
       "7": "code",
       "8": "code",
-      "11": "code",
-      "12": "code"
+      "9": "code",
+      "12": "code",
+      "13": "code"
      },
      "hunks": [
       [
        3,
        0,
        4,
-       1
+       2
       ],
       [
        7,
        1,
-       7,
+       8,
        0
       ],
       [
        12,
        1,
-       12,
+       13,
        1
       ]
      ],
@@ -2908,57 +2937,23 @@
       7,
       8,
       9,
-      11,
+      10,
       12,
-      13
+      13,
+      14
      ],
      "brackets": [
       [
-       3,
-       0,
-       4,
-       1
-      ],
-      [
        7,
        1,
-       7,
-       0
+       5,
+       1
       ]
      ]
     }
    ],
-   "plan": "js-none",
+   "plan": "js-brackets",
    "extra_plans": [
-    {
-     "files": {
-      "source.mjs": {
-       "language": "javascript",
-       "mutants": [
-        {
-         "id": "1",
-         "mutatorName": "StringLiteral",
-         "replacement": "\"\"",
-         "status": "Survived",
-         "testsCompleted": 1,
-         "duration": 6,
-         "location": {
-          "end": {
-           "column": 21,
-           "line": 7
-          },
-          "start": {
-           "column": 14,
-           "line": 7
-          }
-         }
-        }
-       ],
-       "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
-      }
-     },
-     "schemaVersion": "1.0"
-    },
     {
      "files": {
       "source.mjs": {
@@ -2970,20 +2965,20 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 9,
+         "duration": 7,
          "location": {
           "end": {
            "column": 19,
-           "line": 12
+           "line": 13
           },
           "start": {
            "column": 10,
-           "line": 12
+           "line": 13
           }
          }
         }
        ],
-       "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+       "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
       }
      },
      "schemaVersion": "1.0"

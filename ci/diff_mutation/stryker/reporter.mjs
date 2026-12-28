@@ -14,21 +14,22 @@ export default async function* report(events) {
     if (type === 'test:stderr' && stderr.length < 1500) stderr += data.message.slice(0, 1500 - stderr.length);
     if (type !== 'test:pass' && type !== 'test:fail') continue;
     const reason = type === 'test:fail' ? data.details.error?.failureType ?? 'unknown' : null;
-    const below = cancelled.filter(row => row.file === data.file && row.nesting > data.nesting);
+    const file = data.entryFile ?? data.file; // a helper file can define a subtest
+    const registered = Boolean(data.entryFile) && data.details?.type === 'test';
+    const below = cancelled.filter(row => row.file === file && row.nesting > data.nesting);
     if (below.length && reason !== 'cancelledByParent' && reason !== 'subtestsFailed') {
       cancelled = cancelled.filter(row => !below.includes(row));
-      // The time limit of the test or suite around it is a time limit of the registered test.
+      // The time limit of a suite is a time limit of the registered tests in it. A test that fails itself ends its subtests.
       if (reason === 'testTimeoutFailure') failures += below.filter(row => row.registered).length;
-      else errors += below.length;
+      else if (!registered || !FAILED.has(reason)) errors += below.length;
     }
     if (data.skip || data.todo) continue;
-    const registered = Boolean(data.entryFile) && data.details?.type === 'test';
     if (reason === null) {
       if (registered) passed++;
       continue;
     }
     if (reason === 'subtestsFailed') continue;
-    if (reason === 'cancelledByParent') cancelled.push({ file: data.file, nesting: data.nesting, registered });
+    if (reason === 'cancelledByParent') cancelled.push({ file, nesting: data.nesting, registered });
     else if (registered && FAILED.has(reason)) failures++;
     else if (reason !== 'testTimeoutFailure' || !below.some(row => row.registered)) errors++;
     if (diagnostic.length < 2000) {

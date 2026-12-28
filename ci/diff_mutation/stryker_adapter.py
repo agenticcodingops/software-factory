@@ -263,7 +263,7 @@ class Stryker(Adapter):
             if status != 0 or output.partition("\n")[0] != "passed":
                 context.execute.show("node --test with counters", output[:4000])
                 raise GateError("node --test passes, but not when the gate adds counters to the changed lines. See the log. "
-                                "A test must not compare the source text of a function or replace process or node:fs for a whole file.")
+                                "A test must not compare the source text of a function.")
             record = Path(ran, "lines")
             seen = set(record.read_text(encoding="utf-8").split()) if record.exists() else set()
         settled = []
@@ -334,7 +334,8 @@ class Stryker(Adapter):
                     elif outcome != "survived":
                         context.execute.show("node --test", output[:4000])
                         raise GateError(f"{phase} mutant: node --test must run a passing node:test suite. "
-                                        "See the control log. Tests have no external network.")
+                                        "See the control log. Tests have no external network. If an import by name from a CommonJS file "
+                                        "fails there, see the limits in ci/diff-mutation.md.")
         return outcomes
 
     @staticmethod
@@ -369,5 +370,6 @@ class Stryker(Adapter):
         else:
             args += ["--ro-bind", str(context.etc), "/etc", "--ro-bind", str(TOOLS / "reporter.mjs"), "/reporter.mjs"]
             if ran:
-                args += ["--bind", ran, "/ran"]
+                args += ["--bind", ran, "/ran", "--ro-bind", str(TOOLS / "counters.cjs"), "/counters.cjs",
+                         "--setenv", "NODE_OPTIONS", "--require=/counters.cjs"]
         return [*args, "--", *argv]

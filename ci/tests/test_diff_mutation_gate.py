@@ -415,6 +415,18 @@ class StrykerReviewTests(GateTestCase):
                 run = self.report("import test, {before, describe, it} from 'node:test';\n" + body)
                 self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected), run.stdout)
 
+    def test_a_failed_test_is_no_error_when_it_leaves_a_subtest_behind(self):
+        run = self.report("import test from 'node:test';\ntest('parent', async t => { t.test('child', () => new Promise(done => "
+                          "setTimeout(done, 100))); throw new Error('wrong value'); });")
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, "failed test"), run.stdout)
+
+    def test_counters_do_not_use_a_mocked_file_system(self):
+        self.assertRegex((CI / "diff_mutation/stryker/counters.cjs").read_text(encoding="utf-8"), r"const \{ openSync, writeSync \}")
+        _, commands = self.scenario("js-vip-covered")
+        with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]
+        self.assertIn("--require=/counters.cjs", with_counters)
+        self.assertIn("/counters.cjs", with_counters)
+
     def test_the_counters_go_into_a_sandbox_folder_of_their_own(self):
         _, commands = self.scenario("js-vip-covered")
         with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]
