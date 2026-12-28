@@ -42,8 +42,15 @@ class ConsumerTests(unittest.TestCase):
         sys.path.insert(0, str(TOOLS))
         cls.addClassCleanup(sys.path.remove, str(TOOLS))
         cls.policy = runpy.run_path(str(TOOLS / "check-workflows.py"))
-        cls.ruleset = json.loads((TEMPLATE / "ruleset.json").read_text())
-        cls.source = render(WORKFLOW.read_text())
+
+    # Read inside each test, so that a missing template fails every test by itself and not the class.
+    @property
+    def ruleset(self):
+        return json.loads((TEMPLATE / "ruleset.json").read_text())
+
+    @property
+    def source(self):
+        return render(WORKFLOW.read_text())
 
     def verify(self, source, ruleset):
         data = load(source)
@@ -210,7 +217,9 @@ class ConsumerTests(unittest.TestCase):
                     "process-docs": ["process/guide.md", "process/flow.svg"]}
         paths = [*policy, *common, *unsupported, *no_tool, *sum(settings.values(), []), "process/tool.py", "src/author.py", "src/author/profile.ts", "src/value.py", "src/run.sh",
                  "src/test_run.bats", "process/guide.md", "package-lock.json", "stacks/prod/main.tf"]
-        for path in (TEMPLATE / "risk-maps").glob("*.json"):
+        maps = list((TEMPLATE / "risk-maps").glob("*.json"))
+        self.assertTrue(maps, "no risk map to check")
+        for path in maps:
             with self.subTest(map=path.stem):
                 result = subprocess.run([sys.executable, ROOT / "risk-map/risk_map.py", "--map", path,
                                          "--paths-file", "/dev/stdin", "--json"], input="\n".join(paths),
