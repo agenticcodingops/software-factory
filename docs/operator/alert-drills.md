@@ -1,17 +1,17 @@
-# Alert drills
+# Prove that the alerts work
 
-An alert that has never fired is not proven. These three drills make real alerts fire on a running
-target, check the issue that each one opens, and then clear it.
+Three drills make real alerts open on your server. Then you know that a problem will reach you. In the first one, the GitHub token of
+the agents is close to its expiry. In the second one, the server stops without a backup. In the third one, somebody cancels a run.
 
-**Not yet run live.** This page was written from the code and its offline tests. Nobody has run it
-against real Azure. If a step behaves differently, stop and report what you saw.
+**Nobody has run these drills against real Azure yet.** They come from the code and its offline tests. If a step behaves
+differently, stop and report what you saw.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
-[Words that all pages use](README.md#words-that-all-pages-use). `<run-id>` is the ID of the run you just started.
+The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and
+[Words that all pages use](README.md#words-that-all-pages-use). `<run-id>` is the ID of the run that you just started.
 
 ## Before you start
 
-| Drill | What fires | VM | Safe on the pilot target? |
+| Drill | The alert that opens | VM | Safe on the pilot target? |
 | --- | --- | --- | --- |
 | [D1](#d1-worker-token-close-to-expiry) | `token-expiry` | running | Yes, in a quiet window, if the drill token has the same repository and permissions as the normal one |
 | [D2](#d2-stop-without-a-backup-dead-man) | `dead-man` | running, then stopped by hand | Yes, but it stops the host without a backup. Do it **only right after a good backup** |
@@ -27,12 +27,7 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 - Repeat all three each quarter, and after an upgrade that changes `ph-ops`, `ph-power` or
   `ph-host-monitor`. D1 fits well with a planned renewal of the worker token.
 
-1. Print the `Status` issue. Its sections are named by markers that GitHub hides on the web page:
-
-   ```sh
-   gh issue list --repo <org>/<instance-repo> --state open --limit 200 --json title,body \
-     --jq '.[] | select(.title == "Status") | .body'
-   ```
+1. [Print the `Status` issue](troubleshooting.md#print-the-status-issue).
 
    Expected: under `<!-- sf-status writer=ph-ops.yml target=<target> -->` the first line starts with
    `mode: normal`. With `mode: refuse`, a workflow can stop the VM but takes no backup, so do not
@@ -48,7 +43,7 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
    Each line has the number, the state and the body. The body starts with a hidden marker,
    `<!-- sf-alert kind=... target=... key=... -->`; "the key" below is its `key=` value. Run the
    command now for `token-expiry`, `dead-man` and `host-run-cancelled`. If
-   one is already `open`, solve that first: it is a real alert ([Alert issues](alerts.md)). A `dead-man` issue with the key
+   one is already `open`, solve that first: it is a real alert ([Understand an alert](alerts.md)). A `dead-man` issue with the key
    `receipts` means that a run could not read the backup records. It closes after a `ph-ops` run that reads all of them.
 3. Start the target and wait for the run to finish. Do this also when the VM is already running:
    D2 needs the start record that only this workflow writes.
@@ -68,7 +63,7 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 
 **While Azure has no cost forecast**, each `ph-ops` run is red. Where a step below expects a green `ph-ops` run, a red run is fine
 if the only problem in the `ph-ops` section of `Status` is `Azure has no cost forecast for this subscription.`
-([Cost](cost.md#the-issue-cost-forecast-target)). The issue of the drill must still open and close as the step says.
+([the issue `cost-forecast`](cost.md#the-issue-cost-forecast-target)). The issue of the drill must still open and close as the step says.
 
 ## D1: worker token close to expiry
 
@@ -166,7 +161,7 @@ backup. Deallocating keeps that disk, but treat this stop like a power cut.
    ```
 
    Expected: `VM deallocated`.
-4. Dispatch `ph-ops` as in D1 step 4. Expected: **the run ends red**, with
+4. Start `ph-ops` as in D1 step 4. Expected: **the run ends red**, with
    `ops-failed: one or more duties failed; see Status` in the `host` job. That is correct: a
    dead-man alert always fails the run. Every `ph-ops` run stays red until step 6, the scheduled
    ones too.
@@ -216,7 +211,7 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
    az vm show -d --ids <vm-id> --query powerState -o tsv
    ```
 
-2. Dispatch `ph-ops` and get its ID:
+2. Start `ph-ops` and get its ID:
 
    ```sh
    gh workflow run ph-ops.yml --repo <org>/<instance-repo> --ref main -f target=<target>
@@ -277,4 +272,4 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
 > **Report back (D3)** ([without private names](README.md#how-to-report)): the date and time of the cancelled run, the monitor run and the new `ph-ops` run, the
 > title of the issue and its key, and whether a `stop-outstanding` issue appeared.
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** [prepare for a lost login](break-glass.md#prepare-now-before-you-need-this-page). Do it before you put real data on the server.

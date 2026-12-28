@@ -1,4 +1,4 @@
-# Alert issues: what each one means
+# Understand an alert
 
 The workflows tell you about a problem with an issue in `<org>/<instance-repo>`. Each has the label `ops-alert`. List the open ones:
 
@@ -15,20 +15,10 @@ How to read the last column:
   next run opens it again.
 - **By hand**: no workflow closes it. Close it when you have done what the table says.
 
-**"Report" means:** open an issue at `<source-repo>`, with the name of the alert and the `refused:` or status line. That repository is
-public. Leave out your names, addresses, IDs and the content of your data.
+When a table says "report", send the name of the alert and the `refused:` or status line, and read
+[How to report](README.md#how-to-report) first: that repository is public.
 
-**If the server is fenced** (`"status": "fenced"` in `config/targets/<target>.json`), do not start it, whatever the table says.
-`dead-man`, `backup-failed` and `host-first-backup-failed` then stay open on purpose: the newest data can be only on the disk of that
-server. `backup-verify-failed` with `No successful data backup receipts found` stays open too, if that server
-never had a good backup. Before you delete that disk, read them and check that you have all the data that you need. `ph-ops`
-closes the other issues that ask for a server in use.
-
-If the VM was gone before you fenced it, there can also be one `backup-verify-failed` issue for each day from the loss of the VM to the next
-`ph-ops` run after the fence. The check cannot know on which day the VM went away. These issues close when the day is too old for the check.
-
-If the whole resource group of that server is gone, `ph-ops` cannot see that the VM is gone. Its runs stay red with
-`VM observation: failed`, and there is one more issue for each day, until the last start of the server is too old for the check (about 47 days).
+**If the server is fenced, do not start it**, whatever the tables say: read [An old server that is fenced](#an-old-server-that-is-fenced) first.
 
 ## Do something soon
 
@@ -53,8 +43,8 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
-| `cost-forecast` (the title can be `Park dispatch failed`) | the forecast is too high, or there is none yet | [Cost](cost.md#the-issue-cost-forecast-target) | Yes, also when the VM is gone |
-| `cost-authz` | Azure did not let the workflow read the cost | [Cost](cost.md#the-issue-cost-authz-target) | Yes, also when the VM is gone |
+| `cost-forecast` (the title can be `Park dispatch failed`) | the forecast is too high, or there is none yet | [The issue `cost-forecast`](cost.md#the-issue-cost-forecast-target) | Yes, also when the VM is gone |
+| `cost-authz` | Azure did not let the workflow read the cost | [The issue `cost-authz`](cost.md#the-issue-cost-authz-target) | Yes, also when the VM is gone |
 | `expires` | the expiry date of the server is near or has passed | [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date) | Yes |
 | `token-expiry` | the GitHub token on the server expires within seven days, or its date is not known | [Renew the GitHub token](renewals.md#renew-the-github-token) | Yes, by the next `ph-ops` run |
 | `worm-unlocked` | the pilot end date in the configuration has passed, and the pilot was not closed | see [Plan identities and pilot closure](../../hosting/paperclip-hermes/bootstrap/README.md#plan-identities-and-pilot-closure) | Yes |
@@ -67,9 +57,9 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 | `deploy-failed` | a `ph-deploy` run stopped. With `resize-failed` in the text, a size change did not work. **If the text says `THE HOST IS OFF`, the apps are away until you act** | [When the run stops](first-deploy.md#b4-when-the-run-stops). For `resize-failed`: [the steps](change-size.md#if-the-run-stops-with-resize-failed) | By hand, when a later run ends well. A few close themselves |
 | `push-target-ambiguous` | a merge started a `ph-deploy` run that did not know its target. Nothing was deployed | with `default-target-missing`, nothing: this is normal after a merge | By hand |
 | `owner-trust-step` | a deploy ended well. You must now hand off the ops workflows | first install: [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), then [C1](live-checks.md#c1-finalize-the-first-install). Upgrade: [steps 5 to 7](upgrade.md#5-check-the-applications) | Yes, by the finalize |
-| `handoff-pending`, `handoff-expiring`, `handoff-expired` | the handoff after an upgrade is open, has less than two hours left, or is late | [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows) | Yes, after the handoff |
+| `handoff-pending`, `handoff-expiring`, `handoff-expired` | the handoff after an upgrade is open, has less than two hours left, or is late | [step 6 of the upgrade](upgrade.md#6-hand-off-the-ops-workflows) | Yes, after the handoff |
 | `sha-mismatch` | an ops workflow runs at another release than the server | during an upgrade, [finish the handoff](upgrade.md#6-hand-off-the-ops-workflows). Otherwise report it | Yes |
-| `monitor-report-only` | `ph-host-monitor` is at another release than the ops workflows, so it only watches | [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows), item 5 | Yes |
+| `monitor-report-only` | `ph-host-monitor` is at another release than the ops workflows, so it only watches | [step 6 of the upgrade](upgrade.md#6-hand-off-the-ops-workflows), item 5 | Yes |
 | `rollback-failed` with the title `Post-deploy verification for <target>` | The deployment check failed and its rollback command failed or timed out | Open the linked run and inspect the target now | By hand after recovery |
 | `rollback-failed` | going back to the old release did not give a healthy server | do nothing else on the server, and report it | Only when a later rollback ends well |
 | `rollback-failed` with the title `Host kit requires operator attention` | the software on the server reported a problem. It is not always a rollback: for example, the applications did not start again after a backup | after an upgrade or a rollback, do nothing else on the server. Otherwise start it with `ph-power` and check that the applications open. Report it in both cases | By hand |
@@ -90,13 +80,27 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
-| `restore-failed` | a restore run stopped. The applications stay stopped | [Restore](restore.md), and report it | By hand |
+| `restore-failed` | a restore run stopped. The applications stay stopped | [Get a working server back](restore.md), and report it | By hand |
 | `restore-pending` | a restored server waits for the next step | do what the text says | Yes, when a later run approves the restored server. This release cannot do that, so by hand. Always by hand when the text is about a cutover, or when that server was removed or built again |
 | `host-first-backup-failed` | a restored server has no first backup yet | report it | By hand |
-| `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Teardown](teardown.md) | By hand |
+| `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Remove the server](teardown.md) | By hand |
 | `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |
 | `old-trust-destroy` | after a move of the vault, the old one is not needed any more, but this release cannot remove it | do what the text says, and leave the issue open | Yes, but not in this release |
 | `barrier-leak` | a move of the vault found files that it did not expect | stop the move and report it | By hand |
+
+## An old server that is fenced
+
+Another server does the work of a fenced one (`"status": "fenced"` in `config/targets/<target>.json`). **Do not start it**, whatever the tables above say.
+`dead-man`, `backup-failed` and `host-first-backup-failed` then stay open on purpose: the newest data can be only on the disk of that
+server. `backup-verify-failed` with `No successful data backup receipts found` stays open too, if that server
+never had a good backup. Before you delete that disk, read them and check that you have all the data that you need. `ph-ops`
+closes the other issues that ask for a server in use.
+
+If the VM was gone before you fenced it, there can also be one `backup-verify-failed` issue for each day from the loss of the VM to the next
+`ph-ops` run after the fence. The check cannot know on which day the VM went away. These issues close when the day is too old for the check.
+
+If the whole resource group of that server is gone, `ph-ops` cannot see that the VM is gone. Its runs stay red with
+`VM observation: failed`, and there is one more issue for each day, until the last start of the server is too old for the check (about 47 days).
 
 ## When the weekly port scan does not run
 
@@ -118,4 +122,4 @@ If the line says that the address is not known, there is no weekly scan. The add
 - `disk`: no workflow of this release opens it.
 - `kit-soak-failed` and `repository-rules`: only in the public repository of the product.
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** [Fix a server problem](troubleshooting.md)

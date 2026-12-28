@@ -1,8 +1,9 @@
-# Renew what expires every 30 days
+# Renew what expires
 
 Two things end 30 days after you made them: the GitHub token of the agents and the expiry date of the server. Do both on the same day.
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use); `<host-dns-name>` and `<vm-id>` are in
-[Words that all pages use](README.md#words-that-all-pages-use).
+
+**Before you begin:** finish [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) of the install. You need the login of
+`<machine-user>` on GitHub, and you must be able to approve a `production` run. The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## Renew the GitHub token
 
@@ -26,9 +27,21 @@ the host and in Paperclip, and you must replace both before you delete the old o
 3. If you use the coding agent in Paperclip, replace the token in Paperclip's GitHub connection too
    ([kit README](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in), step 6).
    Nothing on the host updates that copy, and `ph-ops` does not check it.
-4. The running apps keep the old token until they restart. Do step 7 of
-   [D1](alert-drills.md#d1-worker-token-close-to-expiry): a `ph-power` start, and the check that the
-   containers restarted.
+4. Restart the apps, because they keep the old token until then. Start the server with `ph-power`, also if it is on. The backup of
+   this run restarts the app containers:
+
+   ```sh
+   gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+   ```
+
+   When the run is green, check that every app container is younger than the new token:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> sudo docker ps --format "'{{.Names}} {{.Status}}'"
+   ```
+
+   Expected: for the containers of `paperclip`, `hermes` and `sandbox`, the `Up` time is shorter than the time since step 2. If a
+   container is older, keep both tokens and report it.
 5. Check that the new token can push from every app you installed. With Paperclip, let a coding run push a
    branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
    branch there: this tests the copy on the host. Do not go on until each push works.
@@ -44,7 +57,7 @@ Nothing is deleted, and you can still renew.
 To renew, deploy the same release again, even if nothing else has to change:
 
 1. Check that it is more than 150 minutes before `shutdown_time`.
-2. Dispatch and approve, as in [B2](first-deploy.md#b2-dispatch-and-approve). The server can be off: the run
+2. Start the workflow and approve it, as in [B2](first-deploy.md#b2-dispatch-and-approve). The server can be off: the run
    starts it, and stops it again at the end.
 
    ```sh
@@ -60,10 +73,10 @@ An upgrade, a finalize and a completed rollback also set a new date. `ph-power`,
 `ph-rotate-age` do not.
 
 **If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
-[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
+[step 7 of the upgrade](upgrade.md#7-finalize) instead: it sets the new date and closes the upgrade.
 The command above only sets the date and prints the handoff manifest again.
 
 **If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
-done. Dispatch it again: the next run finishes it.
+done. Start the workflow again: the next run finishes it.
 
-**Next:** [Install a later release](upgrade.md) · [Operator pages](README.md)
+**Next:** [Updates and restarts](automatic-updates.md)

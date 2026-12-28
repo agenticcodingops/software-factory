@@ -2,9 +2,9 @@
 
 The server stops every day, so that you do not pay for it at night. No workflow starts it again: you do.
 
-**Before you begin:** [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) of the install is done. Before that,
-`ph-power` does not exist in your instance repository: see [the end of B5](first-deploy.md#next-steps). These commands need only the
-GitHub CLI. Placeholders are in [Words that all pages use](README.md#words-that-all-pages-use).
+**Before you begin:** finish [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) of the install. Before that,
+`ph-power` does not exist in your instance repository, and [First sign-in](first-deploy.md#first-sign-in) and
+[Next steps](first-deploy.md#next-steps) say how to start the server. These commands need only the GitHub CLI. The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## Start it
 
@@ -36,7 +36,7 @@ the same command: it also works on a running server.
 After an upgrade, `ph-power` cannot start the server until you have done the
 [handoff](upgrade.md#6-hand-off-the-ops-workflows), and the server makes no backup until the [finalize](upgrade.md#7-finalize).
 
-If the run is red, see [When something goes wrong](troubleshooting.md).
+If the run is red, see [Fix a server problem](troubleshooting.md).
 
 ## Stop it
 
@@ -46,14 +46,14 @@ Stop it yourself when you finish early, or before `shutdown_time`. The same work
 gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=stop
 ```
 
-Wait for the run as in step 2 above. Expected: the run is green, and in the [issue `Status`](alert-drills.md#before-you-start) of your instance repository,
+Wait for the run as in step 2 above. Expected: the run is green, and in the [issue `Status`](troubleshooting.md#print-the-status-issue) of your instance repository,
 the part of `ph-power` has a line that starts with `stop: deallocated`, or `stop: already deallocated` if the server was off before. The log of the run does not have this line.
 
-To undo it, start the server again. A server that is off still costs money for its disks: see [Cost](cost.md).
+To undo it, start the server again. A server that is off [still costs money](cost.md#what-still-costs-money-while-the-vm-is-off) for its disks and its public IP address.
 
 ## When it stops by itself
 
-With [`always_on`](always-on.md) the first two do not apply.
+With [`always_on`](always-on.md), the daily stop after `daily_run_hours` and the stop at `shutdown_time` do not apply.
 
 | When | What happens |
 | --- | --- |
@@ -68,4 +68,4 @@ that sees it.
 To change the times: `daily_run_hours` is in `config/instance.tfvars.json`. For `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
 
-**Next:** [Alert issues](alerts.md) · [Operator pages](README.md)
+**Next:** during the install, [Prove that it works](live-checks.md). Later, [Renew what expires](renewals.md).
