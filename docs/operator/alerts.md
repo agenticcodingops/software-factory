@@ -63,6 +63,7 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
+| `post-deploy-failed` | Verification rolled back the deploy, rejected the inputs or left no result | Open the linked run. If the result is missing, inspect the target now. See [post-deploy verification](../post-deploy.md) | By hand after checking the target |
 | `deploy-failed` | a `ph-deploy` run stopped. With `resize-failed` in the text, a size change did not work. **If the text says `THE HOST IS OFF`, the apps are away until you act** | [When the run stops](first-deploy.md#b4-when-the-run-stops). For `resize-failed`: [the steps](change-size.md#if-the-run-stops-with-resize-failed) | By hand, when a later run ends well. A few close themselves |
 | `push-target-ambiguous` | a merge started a `ph-deploy` run that did not know its target. Nothing was deployed | with `default-target-missing`, nothing: this is normal after a merge | By hand |
 | `owner-trust-step` | a deploy ended well. You must now hand off the ops workflows | first install: [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), then [C1](live-checks.md#c1-finalize-the-first-install). Upgrade: [steps 5 to 7](upgrade.md#5-check-the-applications) | Yes, by the finalize |
