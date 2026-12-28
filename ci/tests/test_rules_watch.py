@@ -15,7 +15,10 @@ import urllib.error
 
 import yaml
 
-from ci import rules_watch
+try:
+    from ci import rules_watch
+except ImportError:  # Code before this tool: each test then fails in its own body.
+    rules_watch = None
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "/repos/example-org/example"
