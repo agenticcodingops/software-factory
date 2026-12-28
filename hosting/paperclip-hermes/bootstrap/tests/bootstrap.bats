@@ -5699,6 +5699,8 @@ PY
   [[ "$output" == *'OK: Budget: Standard_B4as_v2 costs GBP 48.00'*'This line counts with override_cost true: write it in the host file too'* ]]
   # The cap itself still counts: 35 days cost 56, more than 80 % of 60.
   checked 12 1 0 --monthly-credit 100 --headroom 20 --pilot-monthly-cap 60 --override-cost
+  # Azure gets a budget of 70, not 70.9: 35 days cost 56.28, more than 80 % of 70 and less than 80 % of 70.9.
+  PRICE=0.201 checked 12 1 0 --monthly-credit 100 --headroom 20 --pilot-monthly-cap 70.9 --override-cost
   run trust --override-cost
   [ "$status" -eq 1 ]
   [[ "$output" == *'--override-cost applies to check mode only'* ]]

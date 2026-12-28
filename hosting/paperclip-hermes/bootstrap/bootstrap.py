@@ -2071,6 +2071,7 @@ class Bootstrap:
         require(not (always_on and self.a.no_budget_webhook), "--no-budget-webhook: a server that runs 24 hours a day needs the budget webhook")
         settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on or self.a.override_cost}
         start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
+        budget = min(budget, plan.azure_budget(settings))  # Azure gets a whole number.
         results, sku = [], {}
 
         def point(label, read, unknown, options=None):
