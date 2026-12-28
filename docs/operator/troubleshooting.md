@@ -26,8 +26,9 @@ gh run list --repo <org>/<instance-repo> --limit 10
 gh run view <run-id> --repo <org>/<instance-repo> --log-failed | grep -E 'refused|failed|untrusted-context'
 ```
 
-Expected: one or more lines like `refused: refused: schedule-mismatch: ...`. The last name before the explanation is the
-**reason**, here `schedule-mismatch`. The word `refused` can be there twice. If the command prints nothing, open
+Expected: each line begins with the job, the step and the time. After them comes the message, for example
+`refused: refused: schedule-mismatch: ...`. The last name before the explanation is the **reason**, here `schedule-mismatch`.
+The word `refused` can be there twice. If the command prints nothing, open
 the run in the browser and read the last lines of the red step.
 
 **`ph-ops`, `ph-power` or `ph-cost-guard` is red**, and the log says only `ops-failed: one or more duties failed; see Status`. Then the

@@ -47,8 +47,8 @@ behaves differently, stop and report it.
 Report a weakness that somebody could attack in private instead: see the [security policy](../../SECURITY.md).
 These rules hold wherever a page says "report", and for every **Report back** box:
 
-- Never write the URL of a run, an issue or a pull request, also when a page asks for it: it contains the names of your organization
-  and your private repository. Write the name of the workflow or the title, and the date and time.
+- Never write the URL of a run, an issue or a pull request of your instance repository, also when a page asks for it. It contains
+  the names of your organization and your private repository. Write the name of the workflow or the title, and the date and time.
 - Replace names, addresses, logins and IDs of Azure, GitHub and Tailscale with `<...>`.
 - Never send a secret, a key, a token or the content of your data.
 
