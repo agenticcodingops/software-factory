@@ -237,6 +237,7 @@ To move the instance to a later release before the install is complete, do these
 not enough: Azure and Tailscale trust only the exact release you authorized, so the run would be
 refused. From then on, `<release-tag>` and `<release-sha>` mean the later release in every step,
 B6 included. After B7, remove the old release with [step 8](upgrade.md#8-remove-the-old-release).
+Before A8 there is a shorter way: [Change to a later release before A8](first-install.md#change-to-a-later-release-before-a8).
 
 **A fix that you merge can start a run by itself.** A merge that changes only
 `config/host-<target>.tfvars.json` starts a `ph-deploy` run for `<target>`: approve that run and do not

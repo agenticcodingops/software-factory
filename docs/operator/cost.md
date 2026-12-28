@@ -263,6 +263,9 @@ forecast, but they do not stop the server for it.
 **"Forecast malformed or unavailable; evaluation failed closed."**, or another text that ends like this: the check could not read the cost, or a setting is missing. This does not say that
 you spent too much. The run is red, and this check stops nothing while it cannot read.
 
+Look in the `Status` issue for a line that begins with `why the cost`. `HTTP 429` means that Azure was busy for more than two minutes: nothing is
+wrong with your settings, and the next run checks again. For any other text, or without such a line:
+
 1. Check that `monthly_credit`, `pilot_monthly_cap`, `headroom` and `billing_period_start_day` (1 to 28) are set
    ([A5](first-install.md#a5-fill-in-the-instance-configuration), A12).
 2. If they are, wait for the next daily run. In the first 48 hours of a new subscription, Azure can answer no cost question at all:

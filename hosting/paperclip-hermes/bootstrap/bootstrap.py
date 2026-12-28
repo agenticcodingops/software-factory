@@ -394,6 +394,7 @@ def codeowners_text(owners, mode):
 SOURCE_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 RELEASE_SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+CALLED_SHA = re.compile(r"(?m)^ *(?:- )?uses: *[^\s@#]+@([0-9a-f]{40})\b")
 TEMPLATE_CALLER = re.compile(r"    uses: agenticcodingops/software-factory/\.github/workflows/(ph-[a-z-]+\.yml)@0{40} # v0\.0\.0")
 # https://docs.renovatebot.com/config-presets/ (github>owner/repo//path/name#tag reads path/name.json at the tag)
 TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v0.0.0"
@@ -1398,6 +1399,7 @@ class Bootstrap:
             self.save("bootstrap.json", self.config)
             for relative, content in rendered.items():
                 self.put_file(relative, content, create_only=True)
+            self.name_other_callers(rendered, sha, tag)
             if self.load("config/instance.tfvars.json") is None:
                 self.save("config/instance.tfvars.json", json.loads((ROOT / "templates/instance/config/instance.tfvars.json").read_text()))
         # https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
@@ -1448,6 +1450,20 @@ class Bootstrap:
         self.save("config/receipts/bootstrap.json", {"gates_verified": True, "reviewers": reviewers,
                                                      "probe_run": run["id"], "merge_mode": merge_mode})
         progress("Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.")
+
+    def name_other_callers(self, rendered, sha, tag):
+        """init never changes a caller that is on main already: name each one that calls another release."""
+        others = []
+        for path in rendered:
+            if path.startswith(".github/workflows/ph-") and path not in self.pending_files:
+                current = self.gh(f"repos/{self.repo()}/contents/{path}?ref={self.publish_base}")
+                called = CALLED_SHA.findall(base64.b64decode(current["content"]).decode("utf-8", "replace"))
+                if called != [sha]:
+                    others.append(path.rpartition("/")[2])
+        if others:
+            progress(f"NOTICE init does not change these callers on main, and they do not call the release {tag} ({sha}): " + ", ".join(others)
+                     + ". Azure and Tailscale refuse a caller of a release that they do not trust. See 'Change to a later release before "
+                     "A8' in docs/operator/first-install.md, or docs/operator/upgrade.md after that step")
 
     def put_file(self, path, content, create_only=False, ref=None):
         # Every file staged for one bootstrap PR is compared at one pinned main commit, and publish_files

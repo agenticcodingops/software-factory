@@ -358,6 +358,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         with mock.patch.object(azure,"az",side_effect=context.WorkflowError("azure-error")):
             self.assertIsNone(self.verify())
         self.assertIn("backup-verify-failed",self.status_text())
+        self.assertRegex(self.status_text(),"why (the backup check failed|a backup file could not be checked): azure-error")
         self.assertIn("backup-verify-failed",self.alert_kinds())
 
     def test_no_age_or_other_binary_invoked(self):
