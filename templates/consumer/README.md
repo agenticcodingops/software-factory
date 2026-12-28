@@ -13,9 +13,12 @@ Branch rulesets need a public repository or GitHub Pro, Team or Enterprise. An a
    Choose the JSON file for your application type. For example, run `cp "$template/risk-maps/api.json" risk-map.json` for an API.
    Match the paths to your layout. Keep the T3 rules for trust, deployment and policy. Add the matching names and capital letters used by your project.
    Add a rule for each uncovered file. A path with no rule is T3 and cannot use an exclusion.
-   For JS or TS tested with `node:test` on Node 24, narrow the default exclusion to keep only red-green for those paths. Jest and Vitest still need both exclusions. The map has entries
+   A T2 or T3 file that is not Python, shell, JavaScript or TypeScript also needs an entry in `exclusions`, or each change to it is red. The map has entries
    for the usual languages, settings and images. For these files only the test count and the review protect a change.
    If Bats or pytest tests cover a program in one of these languages, move its paths to the entry that excludes only `diff-mutation`.
+   The map also excludes JavaScript and TypeScript, because most projects use Jest or Vitest, which the mutation check does not support. If your tests run with
+   `node --test` on Node 24, change the entry of those paths so that it excludes only `red-green`. When these tests need packages, also add
+   `javascript-setup: npm ci --ignore-scripts` under `with:` of the `diff-mutation` job after you install the caller.
 3. For a repository with tests, run `mkdir -p ci` and create `ci/test.sh` now. Have it install test dependencies, run the suite and write a fresh JUnit or TAP report.
    It must return an error if the suite fails. Run `bash ci/test.sh` locally and keep reports out of Git.
    Copy `"$template/test-suites.json"` to `ci/test-suites.json`. Fill in the report format and path.

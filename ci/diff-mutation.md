@@ -123,7 +123,8 @@ Use registered `node:test` tests that Node discovers with `node --test`. The gat
 Node 24 strips TypeScript annotations. It cannot run enums that need emitted JavaScript or resolve `tsconfig` paths.
 ES module imports of local files need a file extension. Projects that need a build, JSX, Yarn Plug'n'Play, Jest and Vitest
 need other adapters. Exclude their paths with a reason in the base map or gate config and run their native suite.
-Split changes that need both Python and Node mutation runs. Python setup still runs with the rights of the job.
+Python setup still runs with the rights of the job, so one run of the gate does not test Python and Node code together. A repository with
+both languages calls the gate twice, see [Python and JavaScript in one repository](#python-and-javascript-in-one-repository).
 
 For each changed range, the gate copies the committed source to an empty folder and passes
 `--mutate source.ts:start-end` (with the actual suffix) to the pinned Stryker CLI.
@@ -133,17 +134,21 @@ The gate reads the plan before it runs consumer setup or tests. It rejects unexp
 source, locations and statuses. It merges touching ranges and rejects lone CR, U+2028 and U+2029 in either version.
 Git and the parser agree on line numbers for LF and CRLF files.
 
-The pinned Babel parser compares both versions. Changes only to comments or layout have no mutants.
+The pinned Babel parser compares both versions. Changes only to comments or layout have no mutants. When the old version cannot
+be parsed, for example because the change repairs it, all of its lines count as code. A new version that cannot be parsed fails.
 Imports and type-only declarations without mutants are listed. A change with only these parts is `not_applicable`.
-For other changed code, a line without its own mutant is listed at T2. At T3 the gate runs an original-source control with
-`NODE_V8_COVERAGE` and Node's test coverage reporter. It fails a line with no recorded execution. A changed line where a
-multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
-A mutable change with zero mutants fails unless a reviewed entry covers it. For an uncovered line, copy the
-`path::line#anchor` key from the failure into `accepted_unmutated` on the base branch.
+For other changed code, a line without its own mutant is listed at T2. At T3 the gate runs the original source once with
+`NODE_V8_COVERAGE`. The first word on the line must have run, in any test process and in any copy of the module. Otherwise the line fails.
+So an arm of `? :`, the line below an `if` without braces and a class field each count by themselves when they have their own line.
+A changed line where a multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
+A change of code with zero mutants fails in both tiers unless a reviewed entry covers it. The failure prints the key, such as
+`path::line#anchor`, for `accepted_unmutated` on the base branch.
 
-The result lists deleted statements from the old hunk with `removed: true`. The gate can mutate surviving neighbours.
-A test of those neighbours cannot establish what the deleted code used to do. A replacement of the same statement kind
-can look like an edit, so review removals in the diff too.
+Where code went and no code came in its place, the gate lists each removed statement or line with `removed: true` and mutates
+the lines before and after it. This is also so when a comment now stands there. When such a neighbour has a mutant that no test
+detects, the change can fail for a test that was missing before. When the neighbours have no mutants, the removal is only listed.
+A test of the neighbours cannot show what the removed code did. Code that a change replaces with other code is not listed as removed,
+so also review removals in the diff.
 
 The gate installs the tool outside the project with `npm ci --ignore-scripts`.
 It gives Stryker its own config, no plugins, no ignorers and only the JSON reporter.
@@ -164,18 +169,23 @@ Each sampled mutant runs between two controls on the same instrumented source.
 The gate fixes one mutation switch in the source for that run. There is no active
 mutant ID in the environment. The reporter reads events in the parent test runner.
 At least one registered test must pass on a control. A file that just loads, or only
-skipped or todo tests, cannot satisfy it. A registered test that throws counts as a kill when both controls pass.
-File load failures, failed hooks and crashes count as runtime errors. Node ignores a failing todo test.
+skipped or todo tests, cannot satisfy it. A registered test that fails counts as a kill when both controls pass: it throws, also in
+a callback, it leaves a rejected promise, or it passes its own time limit. Give a test that waits for a callback or an event a `timeout`:
+without one, a mutant that never calls back can hang the run and counts as a timeout of the gate.
+File load failures, failed hooks and crashes outside a test count as runtime errors. Node ignores a failing todo test.
 A failed control prints a bounded diagnostic with the file, test name and message in the job log. A suite that passes every mutant leaves every one survived.
 Without per-test coverage, an untested mutant is also reported as survived.
 
 A survivor key is `path::js#anchor-change`. The anchor hashes the first source line.
-For repeated lines the anchor ends with `~1`, `~2` and so on, in file order. Inserting an identical line can change these keys.
+For equal lines in a file the anchor also ends with the number of the line and how many there are, such as `~1of2`. So a new equal line
+ends every entry for that text, and the gate reports them as stale: it must not use an entry that was accepted for another line. In
+the same change, correct the numbers in the entries of the lines that did not change.
 The second digest covers the mutator, replacement, columns and source lines.
-Moving the lines leaves the key unchanged. Changing them can make a reviewed entry stale.
+Moving a line that has no equal leaves the key unchanged. Changing it can make a reviewed entry stale.
 The gate checks keys anchored on added or removed lines and keys for deleted files.
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
-throw when it recognizes a mutant. Coverage comes from Node's control run and measures lines, not every expression on a line.
+throw when it recognizes a mutant. Coverage looks at the first word of a line, not at every expression on it: `if (a) return b;` on one
+line counts as run when only the condition ran.
 The control runs consumer code. A test that deliberately interferes with V8 coverage or executes code just to record coverage
 can make that evidence misleading. Review the tests at T3.
 
@@ -183,6 +193,33 @@ The upstream references describe [configuration and mutation ranges](https://str
 the [JSON schema](https://github.com/stryker-mutator/mutation-testing-elements/blob/master/packages/report-schema/src/mutation-testing-report-schema.json),
 the [Jest runner](https://stryker-mutator.io/docs/stryker-js/jest-runner/) and
 the [Vitest runner](https://stryker-mutator.io/docs/stryker-js/vitest-runner/).
+
+#### Python and JavaScript in one repository
+
+Call the workflow once for each language. Each call has its own config, which excludes the other language with a reason, and its own
+artifact name. Require both jobs. A change in one language then ends as `not_applicable` in the other job.
+
+```yaml
+jobs:
+  mutation-python:
+    permissions: {contents: read}
+    uses: agenticcodingops/software-factory/.github/workflows/sf-diff-mutation.yml@<40-character SHA> # vX.Y.Z
+    with:
+      config: ci/diff-mutation-python.toml
+      artifact-name: diff-mutation-python
+  mutation-javascript:
+    permissions: {contents: read}
+    uses: agenticcodingops/software-factory/.github/workflows/sf-diff-mutation.yml@<40-character SHA> # vX.Y.Z
+    with:
+      config: ci/diff-mutation-javascript.toml
+      artifact-name: diff-mutation-javascript
+      javascript-setup: npm ci --ignore-scripts
+```
+
+The Python config excludes `**/*.js`, `**/*.ts` and the other suffixes that you use, the JavaScript config excludes `**/*.py`. See
+[Config file](#config-file).
+
+#### Time
 
 The local Cloud run took the times below, including tool installation where needed.
 CI runs these scenarios in parallel. Package downloads and runner load affect the times.
@@ -390,7 +427,7 @@ shop.price.x_refund__mutmut_1#c8467931
 | `survivors[]` | `key`, `path`, `line`, `mutator`, `tier` and `outcome` |
 | `accepted[]` | `key` and `reason` of each survivor that the base commit accepts |
 | `later[]` | `list`, `entry` and `reason` of each exception that this change adds. None of them counted |
-| `not_mutated[]` | `path`, `code` and `tier` of each changed part without mutants. `removed`: the code is gone. `accepted`: the reason in the base commit. `fails`: it failed the gate |
+| `not_mutated[]` | `path`, `code`, `key` and `tier` of each changed part without mutants. `key` is the name for the list of accepted entries. `removed`: the code is gone. `accepted`: the reason in the base commit. `fails`: it failed the gate |
 | `skipped[]` | Changed paths that were not mutated, with the case and reason |
 | `trust` | What a pass does not prove, in one sentence. The job summary has it too |
 

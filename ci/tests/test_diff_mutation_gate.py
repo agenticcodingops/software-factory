@@ -702,7 +702,8 @@ class GapTests(GateTestCase):
     def test_code_outside_a_function_fails_at_t3_and_is_listed_at_t2(self):
         result = self.judge(self.CONSTANT)
         self.assertEqual(result["verdict"], "pass")
-        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3", "tier": "T2",
+        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3",
+                                                   "key": "src/shop/price.py::<module>", "tier": "T2",
                                                   "removed": False, "accepted": None, "fails": False}])
         self.assertIn("; 1 changed part of the code got no mutants", result["reason"])
         result = self.judge(self.CONSTANT, "T3")
