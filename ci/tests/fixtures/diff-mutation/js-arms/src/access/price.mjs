@@ -102,3 +102,8 @@ export class Hidden {
       .#secret;
   }
 }
+
+export function label(order) {
+  return `${need(order).number}
+    of the secret`;
+}

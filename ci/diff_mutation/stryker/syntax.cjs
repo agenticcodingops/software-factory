@@ -203,6 +203,13 @@ function probe(text, wanted) {
       const line = node.key.loc.start.line;
       unit(node.key, 'expression', node.key.start, node.key.end, node.key.start <= firstWord[line] && firstWord[line] < node.key.end ? line : 0);
     }
+    // The text after `${...}` is reached when that value is known. A tag gets all of its text together, after the last value.
+    if (node.type === 'TemplateLiteral') {
+      node.quasis.slice(1).forEach((text, index) => {
+        const value = parent.type === 'TaggedTemplateExpression' ? node.expressions.at(-1) : node.expressions[index];
+        units.push({ line: 0, kind: 'after', at: value.start, end: value.end, from: text.start - 1, to: text.end + 1 });
+      });
+    }
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
     // The variables of `for (... of ...)` get a value for each item, so the lines in them count in the body.
     if (/^For(In|Of)Statement$/.test(node.type)) {
@@ -281,6 +288,7 @@ function probe(text, wanted) {
     } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}${field}${id}=(${count},void 0);`]);
     else if (kind === 'value') edits.push([at, 1, 0, `=(${count},void 0);`]);
     else if (kind === 'named') edits.push([at, 1, -end, `(${count},{[${JSON.stringify(name)}]:`], [end, 0, -at, `}[${JSON.stringify(name)}])`]);
+    else if (kind === 'after') edits.push([at, 1, -end, `(value=>(${count},value))((`], [end, 0, -at, '))']);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
     else if (kind === 'entry') edits.push([at, 1, -end, `...(${count},null),`]);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
