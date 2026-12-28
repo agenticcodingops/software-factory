@@ -4,6 +4,8 @@ The `checks` job writes `gate-result.json` and uploads it as `gate-result-<head_
 A failed check, missing suite record, or failure to write or upload the result makes the job fail.
 A failed run can still have a file. A null value means unknown and provides no evidence of success.
 
+The [post-deploy record](post-deploy.md) comes from the deployment run. Match it to the gate result by repository and head SHA, then check the target and deployed digest. Each run publishes its own artifact.
+
 ## Fields in version 1
 
 The [schema](../factory/schemas/gate-result.v1.json) lists the allowed keys and values.

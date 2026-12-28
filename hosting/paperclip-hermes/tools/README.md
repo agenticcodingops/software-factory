@@ -1740,3 +1740,7 @@ On one machine, for a first look and not as proof:
 ```sh
 python3 hosting/paperclip-hermes/tools/red-green.py --base-sha "$(git merge-base origin/main HEAD)" --head-sha "$(git rev-parse HEAD)"
 ```
+
+## Post-deploy contract
+
+See [Verify a deployment and roll it back](../../../docs/post-deploy.md) for the caller, permissions and result checker.
