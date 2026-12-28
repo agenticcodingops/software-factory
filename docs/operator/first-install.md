@@ -420,6 +420,7 @@ You need these numbers too. You write the same ones in [A5](#a5-fill-in-the-inst
 | `--monthly-credit`, `--headroom` | `monthly_credit` and `headroom` in A5 |
 | `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Cost](cost.md#check-your-budget-before-the-first-month) says how to choose it |
 | `--vm-size` | Only if you do not want `Standard_B4as_v2`, the size for both apps |
+| `--override-cost` | Only if you will write `"override_cost": true` in the host file in A12, for example because your credit is small. It has no value. `headroom` then does not lower the budget of the server: see [Cost](cost.md#check-your-budget-before-the-first-month). It is not the input `override_cost` of a `ph-deploy` run |
 | `--no-budget-webhook` | Only if you will [install without the budget webhook](#install-without-the-budget-webhook). It has no value. The command then says which protection is missing, and refuses `--hours 24` |
 
 ```sh
