@@ -125,3 +125,5 @@ Agents may dispatch some workflows. "Agents never approve" ([ADR 0001, Workflows
 | 13 | **[HUMAN]** Close the pilot: lock WORM retention at `pilot_end_date` | Operator | [terraform README](../../hosting/paperclip-hermes/terraform/README.md#pilot-closure-operator-at-pilot_end_date) | Code |
 | 14 | **[HUMAN]** Provision the `RELEASE_PLEASE_TOKEN` machine-user secret | Operator | [Release token and rulesets](../ci.md#release-token-and-rulesets) | Yes; releases work since 2026-12-06 ([evidence](evidence.md#releases)) |
 | 15 | **[HUMAN]** Merge `ph-*.yml` changes when the org cannot enforce the required workflow | Operator | [ADR 0001, decision 11](../adr/0001-azure-deployment.md#decisions) | Code |
+
+**Next:** [Limits](limits.md) · [All documentation](../README.md)

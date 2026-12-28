@@ -37,3 +37,5 @@ Build, Test, Harden, Release and Deploy.
 - **Test.** CI runs the same checks on every pull request and every push to `main` ([ci.yml](../../.github/workflows/ci.yml)). The `kit-e2e` job tests an upgrade rollback and a restore from an older version in containers.
 - **Release.** Release Please cuts tagged releases with a kit archive, a checksum and, after v0.9.0, a signed provenance attestation ([Releases and protection](../ci.md#releases-and-protection)). One release, v0.7.1, has no kit archive. The first release, v0.1.0, is from 2026-12-06 ([evidence](evidence.md#releases)).
 - **Deploy.** The `ph-deploy` workflow waits for a person's approval in the `production` environment ([ph-deploy.yml](../../.github/workflows/ph-deploy.yml)). It has never run against a real subscription.
+
+**Next:** [How it works](how-it-works.md), or [Limits](limits.md) · [All documentation](../README.md)

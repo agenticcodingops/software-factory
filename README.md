@@ -15,7 +15,7 @@ approvals, encrypted backups and the tests.
 > settings, and calls no AI provider. The Azure deployment is tested only offline, with mock providers and stubbed cloud
 > CLIs. This repository contains no evidence of a live Azure deployment.
 
-[Read the limits](#know-the-limits-first) · [Install it on Azure](#install-it-on-azure)
+[Read the limits](#know-the-limits-first) · [Install it on Azure](#install-it-on-azure) · [All documentation](docs/README.md)
 
 ## First step: get the release
 
@@ -55,10 +55,12 @@ You need:
 
 Then follow the [install guide](docs/operator/first-install.md):
 
-1. Set up the accounts and tools in [Prerequisites](docs/operator/first-install.md#prerequisites), which has the exact list.
-2. The commands above were step A1. Write down the SHA, stay in the `software-factory` folder and go on with
+1. [Check your budget](docs/operator/cost.md#check-your-budget-before-the-first-month): step A2 asks for these numbers. That page
+   also says what Azure charges while the server is off.
+2. Set up the accounts and tools in [Prerequisites](docs/operator/first-install.md#prerequisites), which has the exact list.
+3. The commands above were step A1. Write down the SHA, stay in the `software-factory` folder and go on with
    [step A2](docs/operator/first-install.md#a2-create-the-instance-directory).
-3. Step A2 ends with a check of your GitHub organisation and Azure subscriptions. It changes nothing, and lists the usual
+4. Step A2 ends with a check of your GitHub organisation and Azure subscriptions. It changes nothing, and lists the usual
    problems that would stop an install. It does not look at Tailscale or at your Entra role. It has offline tests only: it was
    not tried with a real subscription.
 
@@ -93,11 +95,12 @@ The [status table](#status) lists every part.
 
 | You want to | Read |
 | --- | --- |
+| Find any page | [Documentation index](docs/README.md) |
 | Install it on Azure | [First install](docs/operator/first-install.md), then the [operator pages](docs/operator/README.md) |
 | Fix a problem, or understand a message | [When something goes wrong](docs/operator/troubleshooting.md) |
 | See how the parts fit together | [How it works](docs/site/how-it-works.md) |
 | See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
-| Use only the pull request checks, in your own repository | [Fail when tests did not run](docs/test-count-guard.md), or [when no changed test fails on the old code](hosting/paperclip-hermes/tools/README.md#red-then-green). Also [one required status](gates/required/README.md), [diff mutation](ci/diff-mutation.md) and the [risk map](risk-map/README.md) |
+| Use only the pull request checks, in your own repository | [Which check does what](docs/README.md#use-only-the-checks-for-pull-requests). You do not have to install the product |
 | Change this repository | [Contributing](CONTRIBUTING.md) and [local checks](#local-checks) |
 | Report a vulnerability | [Security policy](SECURITY.md). Do not open an issue for it |
 
@@ -150,7 +153,7 @@ Status of this tree, including commits after the last release. [version.txt](ver
 | A supported install of the kit on your own machine, without Azure (option B) | Proposed: planned for later. The kit exists, but the guide, an install on a real machine and a scheduled backup without Azure are missing | [ADR 0003](docs/adr/0003-hosting-options.md) |
 | Components other than the Paperclip and Hermes deployment | Not started | none |
 
-The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment. Site claims for that table are in [docs/site/facts.md](docs/site/facts.md).
+The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment.
 
 ## Design of the Azure deployment
 

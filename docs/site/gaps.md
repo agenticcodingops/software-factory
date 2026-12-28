@@ -1,8 +1,9 @@
 # Gaps
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> **This page is not a guide.** It is a note for people who write about this project. If you want to use the product, read [Limits](limits.md).
+> The questions were collected on 2026-12-25. For current status, see the [README status table](../../README.md#status).
 
-Questions an article would need answered that this repository cannot answer. They go to the author. None is answered here by guesswork. Questions that the repository answers now were removed: the answers are in [Evidence](evidence.md), [Limits](limits.md) and [How it works](how-it-works.md).
+These are questions that this repository cannot answer. They go to the author of the project. None is answered here by guesswork. Questions that the repository answers now were removed: the answers are in [Evidence](evidence.md), [Limits](limits.md) and [How it works](how-it-works.md).
 
 ## Deployment and use
 
@@ -45,3 +46,5 @@ Questions an article would need answered that this repository cannot answer. The
 ## Documentation conflicts
 
 1. ADR 0001 names a second ADR, on the pilot security model, in its planned layout ([ADR 0001, Repository layout](../adr/0001-azure-deployment.md#repository-layout)). That ADR is not written, and its planned number, 0002, now belongs to [another ADR, on change risk tiers](../adr/0002-change-risk-tiers.md). Will it be written?
+
+[All documentation](../README.md)

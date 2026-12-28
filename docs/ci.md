@@ -494,3 +494,5 @@ Nobody can bypass the rule, administrators included. If it ever blocks a repair,
 
 The rule does not ask that a branch is up to date with `main` first. Two pull requests that are green alone can
 therefore fail together. CI runs again on `main` after each merge and shows that.
+
+[All documentation](README.md)
