@@ -114,4 +114,4 @@ If the line says that the address is not known, there is no weekly scan. The add
 ## Names that you do not get
 
 - `disk`: no workflow of this release opens it.
-- `kit-soak-failed`: only in the public repository of the product.
+- `kit-soak-failed` and `repository-rules`: only in the public repository of the product.

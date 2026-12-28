@@ -1,0 +1,34 @@
+name: Rules watch
+
+# Separate from ci.yml: the release gate reads the newest CI run on main, so a missing rule there would block a release.
+# See docs/ci.md, "Watch the rules".
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rules-watch
+  cancel-in-progress: false
+
+jobs:
+  rules:
+    # The rules and the guide are those of this repository, so a fork or a copy must not open an alert. After a rename of
+    # the repository, change the name here: until then the job is skipped.
+    if: github.repository == 'agenticcodingops/software-factory' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # For the alert. Reading the rules needs only the metadata of the repository, which every token can read.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the live rules with the expected ones, and open or close the ops-alert issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I ci/rules_watch.py
