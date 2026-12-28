@@ -62,6 +62,7 @@ class PlanGuardCliTests(unittest.TestCase):
             ("bad-json.json", "{", "Expecting property name"),
             ("bad-shape.json", '{"resource_changes":[{"change":{"actions":null}}]}', "NoneType"),
             ("bad-body.json", '{"resource_changes":[{"type":"azurerm_linux_virtual_machine","change":{"actions":["update"],"after":{"body":"text"}}}]}', "no attribute 'get'"),
+            ("bad-later-shape.json", '{"resource_changes":[{"type":"azapi_update_resource","change":{"actions":["create"],"after":{"type":"Microsoft.Storage/storageAccounts/blobServices@2025-06-01"}}},{}]}', "'change'"),
         )
         with tempfile.TemporaryDirectory() as tmp:
             for filename, content, diagnostic in invalid_plans:

@@ -229,6 +229,13 @@ Shutdown defaults to 22:00 and backup to 21:15; invalid times or a smaller gap f
 `always_on = true` turns the daily shutdown off: the schedule stays and Azure gets it as disabled, without a change to
 the VM. The tools pass `true` only for a literal `true` in the host file of a target that is not a drill.
 `tools/plan-guard.py PLAN.json` rejects protected deletions/replacements and retention/lifecycle changes.
+A `create` or a replacement of a blob service or container may not turn off versioning, soft delete, restore, the change
+feed or container immutability. The AVM storage module writes to a blob service that exists already, so a new address can
+weaken it. If another address in the same plan manages or gives up that blob service, the new address may not give a
+retention setting another value. An `azapi_update_resource` may leave a setting out, because the provider then keeps the
+value in Azure; the guard does not compare with such a gap. Use a `moved` block for a new address of the same resource.
+The guard cannot compare with a blob service that an earlier apply removed from the state. If the plan knows neither
+the ID of the new resource nor its parent and name, the guard compares only with the addresses that the plan gives up.
 `--override-replace` authorizes delete-only VM changes, which have no successor to preserve.
 Updates and replacements still reject protocol/maintenance tag changes and changed/unknown existing VM bootstrap data.
 RG/subscription deletion, replacement or forgetting is also protected: deleting a parent can cascade

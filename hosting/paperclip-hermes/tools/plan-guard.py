@@ -46,6 +46,45 @@ def azapi_kind(resource, before, after):
     return str(before.get("type") or after.get("type", "")).split("@", 1)[0].lower()
 
 
+def retention_settings(kind):
+    if kind == "microsoft.storage/storageaccounts/blobservices":
+        return ("isVersioningEnabled", "deleteRetentionPolicy", "containerDeleteRetentionPolicy", "restorePolicy", "changeFeed")
+    if kind == "microsoft.storage/storageaccounts/blobservices/containers":
+        return ("immutableStorageWithVersioning",)
+    return ()
+
+
+def arm_properties(values):
+    return (values.get("body") or {}).get("properties") or {}
+
+
+def turned_off(setting):
+    return setting is False or isinstance(setting, dict) and setting.get("enabled") is False
+
+
+def left_out(resource, properties, setting):
+    # azapi_update_resource merges its body into the service: a setting that the body leaves out stays as it is, but a
+    # null removes it. azapi_resource sends only its own body.
+    return resource["type"] == "azapi_update_resource" and setting not in properties
+
+
+def other_managers(changes, resource, kind, after):
+    """Yield each other resource in the plan that manages the service of `after`, and its present settings."""
+    def arm_id(values):
+        known = values.get("resource_id") or values.get("id")
+        if not known and values.get("parent_id") and values.get("name"):
+            # The provider fills in the ID only during the apply when the configuration gives the parent and the name.
+            known = "/".join((values["parent_id"], Path(kind).name, values["name"]))
+        return (known or "").casefold()
+    target = arm_id(after)
+    for other in changes:
+        before = other["change"].get("before") or {}
+        if other is not resource and azapi_kind(other, before, {}) == kind:
+            # Without a known ID, the new resource can manage any service that another address gives up in this plan.
+            if arm_id(before) == target or not target and "delete" in other["change"]["actions"]:
+                yield other, arm_properties(before)
+
+
 def unknown_disk_deletion(value):
     for key in ("body", "properties", "storageProfile", "dataDisks"):
         if value is True:
@@ -164,19 +203,29 @@ def guard(plan, override_replace=False):
             for key in ("immutableStorageWithVersioning", "allowSharedKeyAccess"):
                 if old_props.get(key) != new_props.get(key) or unknown_at(unknown, "body", "properties", key):
                     issues.append(f"{addr}: storage protection changed: {key}")
-        retention_keys = ()
-        if kind == "microsoft.storage/storageaccounts/blobservices":
-            retention_keys = ("isVersioningEnabled", "deleteRetentionPolicy", "containerDeleteRetentionPolicy", "restorePolicy", "changeFeed")
-        elif kind == "microsoft.storage/storageaccounts/blobservices/containers":
-            retention_keys = ("immutableStorageWithVersioning",)
         if before and after:
-            for key in retention_keys:
+            for key in retention_settings(kind):
                 old = before.get("body", {}).get("properties", {}).get(key)
                 new = after.get("body", {}).get("properties", {}).get(key)
                 if old != new or unknown_at(unknown, "body", "properties", key):
                     issues.append(f"{addr}: storage retention changed/unknown: {key}")
-        elif retention_keys and actions != ["delete"] and unknown_at(unknown, "body"):
-            issues.append(f"{addr}: storage retention is unknown")
+        # A replacement can point an address at another service, and can also change the type. Then `before` does not
+        # show the settings of the service that the new resource writes to, so check a replacement like a new resource.
+        new_kind = azapi_kind(resource, {}, after)
+        new_keys = retention_settings(new_kind) if "create" in actions else ()
+        if new_keys:
+            new = arm_properties(after)
+            if unknown_at(unknown, "body"):
+                issues.append(f"{addr}: storage retention is unknown")
+            for key in new_keys:
+                if turned_off(new.get(key)):
+                    issues.append(f"{addr}: storage retention turned off: {key}")
+            # The blob service exists with its account. A "create" of azapi_update_resource writes to it, so the old
+            # settings are not in this change, but in the change of the address that managed the service until now.
+            for other, old in other_managers(plan["resource_changes"], resource, new_kind, after):
+                for key in new_keys:
+                    if not left_out(resource, new, key) and not left_out(other, old, key) and old.get(key) != new.get(key):
+                        issues.append(f"{addr}: storage retention differs from {other['address']}: {key}")
         if not before and kind == "microsoft.storage/storageaccounts":
             policy = after.get("body", {}).get("properties", {}).get("immutableStorageWithVersioning") or {}
             if policy.get("immutabilityPolicy", {}).get("state") == "Locked":
@@ -195,7 +244,7 @@ def main():
             print(issue)
         print(f"plan-guard: {len(issues)} finding(s)")
         return int(bool(issues))
-    except (AttributeError, OSError, ValueError, TypeError) as exc:
+    except (AttributeError, KeyError, OSError, ValueError, TypeError) as exc:
         print(f"plan-guard: {exc}", file=sys.stderr)
         return 2
 
