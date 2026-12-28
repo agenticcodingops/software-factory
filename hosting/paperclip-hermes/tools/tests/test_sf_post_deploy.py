@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -94,8 +95,17 @@ class Contract(unittest.TestCase):
             with patch.dict(os.environ, dict(SF_SMOKE_SECRET="smoke", SF_ROLLBACK_SECRET="rollback", GITHUB_TOKEN="test")):
                 self.assertTrue(pd.execute(config, "warmup", 1)["timed_out"])
                 stat = Path("/proc") / child.read_text().strip() / "stat"
-                if stat.exists():
-                    self.assertEqual(stat.read_text().split()[2], "Z")
+                # SIGKILL prevents further user code. Allow the scheduler to finish
+                # removing the process or marking it as a zombie under CI load.
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        if stat.read_text().split()[2] == "Z":
+                            break
+                    except FileNotFoundError:
+                        break
+                    self.assertLess(time.monotonic(), deadline, "smoke child survived timeout")
+                    time.sleep(0.01)
                 self.assertEqual(pd.execute(config, "rollback", 1)["exit_code"], 0)
 
     def test_check_rejects_missing_evidence(self):
