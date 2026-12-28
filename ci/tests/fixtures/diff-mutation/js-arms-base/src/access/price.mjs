@@ -22,3 +22,14 @@ export function owner(order) {
     ?.owner
     .name;
 }
+
+export function level(value, order) {
+  let seen = 0;
+  switch (value) {
+    case 0:
+      seen += 1;
+    case order.name:
+      seen += 1;
+  }
+  return seen;
+}

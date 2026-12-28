@@ -172,7 +172,8 @@ function probe(text, wanted) {
     // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
     if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract) unit(node, node.static ? 'static field' : 'field');
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
-    else if (node.type === 'SwitchCase' && node.test) wrap(node.test);
+    // The case before can fall through, and then this value is never compared.
+    if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
       const inner = child.type.startsWith('Export') ? child.declaration ?? child : child;
       if (lists[node.type] === key) {
