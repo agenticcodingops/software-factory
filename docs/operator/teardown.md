@@ -1,9 +1,9 @@
-# Teardown: removing the host
+# Remove the server
 
-Use this when you want to stop paying for the host. Placeholders are the ones in
-[Values you will use](first-install.md#values-you-will-use) and in [Words that all pages use](README.md#words-that-all-pages-use).
+Use this page when you want to stop paying for the server. **Nobody has done these steps on a real server yet.** They come from the code
+and its tests. The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
-To use a backup after the host is gone, see [Restore](restore.md). Do it soon: a backup
+To use a backup after the server is gone, see [Get a working server back](restore.md). Do it soon: a backup
 can be [gone 45 days after it was made](restore.md#find-and-download-the-backup).
 
 `ph-teardown` has two modes:
@@ -12,6 +12,9 @@ can be [gone 45 days after it was made](restore.md#find-and-download-the-backup)
 | --- | --- | --- |
 | `park` | the VM, its OS disk, NIC, public IP, network security group and network | the data disk (protected), every backup, the vault |
 | `destroy` | everything `park` deletes, plus the data disk, after a fresh verified final backup | every backup, the vault |
+
+**Use `destroy` if you do not need this server back.** This release cannot bring a parked server back into service
+([Park instead of destroy](#park-instead-of-destroy)).
 
 A third mode, `probe-device`, deletes nothing. It is a check for
 [`DEVICE_DELETE`](before-flags.md#125-device_delete).
@@ -34,7 +37,7 @@ it by hand, on a new server under another target name: [Restore](restore.md).
 
 1. Check the host is healthy and initialized (it must be running a completed install). A live VM
    takes its own final backup; do not pass `backup_receipt`.
-2. Dispatch, typing the confirmations exactly:
+2. Start the workflow, and type the confirmations exactly:
 
    ```sh
    gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
@@ -59,7 +62,7 @@ it by hand, on a new server under another target name: [Restore](restore.md).
    - `then run: sf-bootstrap.sh trust ... --remove-target ...`
 5. Commit the JSON line, exactly as printed, as `config/receipts/destroy-<target>.json` in
    `<instance-dir>` in a PR, then [review and merge](first-install.md#review-and-merge) it.
-6. Delete the tailnet device by hand (next section). The run also opened an issue
+6. [Delete the tailnet device by hand](#delete-the-tailnet-device-by-hand). The run also opened an issue
    `teardown-failed: <target>` saying the device was not deleted; close it once you have.
 7. If this was your last host and you do not install again, turn the scheduled workflows off. Otherwise they go on, open
    alerts for a server that is gone, and use [paid Actions minutes](cost.md#what-still-costs-money-while-the-vm-is-off):
@@ -88,7 +91,7 @@ If the run stops:
 | `refused: ... destroy-record-failed` | the target is destroyed; only its receipt could not be written. Do not dispatch the destroy again, and close the issue `disk-unprotected: <target>` if it is still open. Go on with step 5 above: the printed JSON line then names the run's authorization, `receipts/<target>/destroy-auth-<key>.json` |
 | `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice). When the notice goes on with `or already deleted`, first look in the Azure portal for the disk that it names. If the disk is gone, follow the rest of the notice instead |
 
-**About `--remove-target`.** The printed `trust ... --remove-target` command refuses to remove the
+The printed `trust ... --remove-target` command refuses to remove the
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
 target stays registered with no host.
 
@@ -273,18 +276,26 @@ the machine that the line names after `remove the tailnet device by hand`.
 ## Park instead of destroy
 
 `park` stops compute charges but keeps the data disk (protected) and the backups. **In this
-release a parked host cannot be brought back into service.** Service stays down after a park
-until the restore work of #123 and #124 ships (see [Before a flag is turned on](before-flags.md)):
+release a parked host cannot be brought back into service.**
 
-- `ph-restore phase=rebuild target=<target>` creates a new VM and rejoins the tailnet, but it
-  restores no data and no service: the new OS disk has no kit checkout and the VM has no backup
-  since its creation, so the workflows treat it as uninitialized (`restore.py` module notes). The old
-  Docker state on the data disk is renamed to `/data/retained-<UTC time>`, not deleted. It is still your
-  data, although `sfctl status` on the new VM no longer shows it.
-- `ph-restore phase=restore` refuses `restore-fetch-unavailable` while `restore.STAGED_FETCH` is
-  off (#123, `_restore` in `hosting/paperclip-hermes/tools/sfwf/restore.py`).
-- `ph-deploy` refuses `restore-required` on a rebuilt VM while
-  `deploy.REAUTHORIZE_RESTORED` is off (#124, `select_path` in `deploy.py`).
+If you do not need this host back, **[destroy](#destroy-the-host) it**: every backup and
+the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you
+accept paying for the disk until then.
+
+### Park the server
+
+```sh
+gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
+  -f target=<target> -f mode=park -f confirm=<target-rg>
+```
+
+Expected end: `parked: <target>; the data disk is retained and protected; restore with ph-restore phase=rebuild target=<target>, then phase=restore target=<target> blob=<blob>`.
+The second half of that line names the path for a release with #123 and #124; in this release
+the `phase=restore` step refuses ([What does not work after a park](#what-does-not-work-after-a-park)). Write down the `final backup <backup-id>`
+line in case you destroy within 24 hours.
+Do not pass `confirm_destroy` or `backup_receipt` with `park`; it refuses them.
+
+### If the park stops
 
 A park has succeeded when its log ends with `parked: <target>; ...`. If the run stops:
 
@@ -295,6 +306,8 @@ A park has succeeded when its log ends with `parked: <target>; ...`. If the run 
 | `refused: ... park-receipt-incomplete` | no VM exists, and the run could not show that nothing used the disk since the interrupted park. If the line says `this run deleted nothing`, network resources can also be left. Dispatch again when the line says so; otherwise stop and report |
 | `refused: ... park-plan-unexpected` or `plan-refused` | this run deleted nothing: its plan would change more than a park may change. If the park before it stopped after the VM was deleted, the plan did not match the record of that park; a park by v0.11.0 or earlier has no such record. Delete nothing by hand; stop and report |
 | `refused: ... park state unexpected` or `the resource group must hold only the data disk` | something that the park should have deleted is still there, and no record of an interrupted park explains it, or the resource group holds another disk. Delete nothing by hand; stop and report |
+
+### Destroy a parked server
 
 A parked target can still be destroyed, but only for 24 hours after the park's final backup:
 `destroy` then needs `-f backup_receipt=<backup-id>`, the ID from the park's
@@ -313,19 +326,19 @@ Otherwise the destroy refuses `backup-receipt-required` and no workflow can remo
 **destroy** a stopped first install; do not park it. This holds above all after the join: a park of a joined
 first install leaves a disk that no workflow can remove.
 
-**Which to choose.** If you do not need this host back, **destroy** it (above): every backup and
-the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you
-accept paying for the disk until then.
+### What does not work after a park
 
-```sh
-gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
-  -f target=<target> -f mode=park -f confirm=<target-rg>
-```
+Service stays down after a park until the restore work of #123 and #124 ships
+(see [Features that are switched off](before-flags.md)):
 
-Expected end: `parked: <target>; the data disk is retained and protected; restore with ph-restore phase=rebuild target=<target>, then phase=restore target=<target> blob=<blob>`.
-The second half of that line names the path for a release with #123 and #124; in this release
-the `phase=restore` step refuses as described above. Write down the `final backup <backup-id>`
-line in case you destroy within 24 hours.
-Do not pass `confirm_destroy` or `backup_receipt` with `park`; it refuses them.
+- `ph-restore phase=rebuild target=<target>` creates a new VM and rejoins the tailnet, but it
+  restores no data and no service: the new OS disk has no kit checkout and the VM has no backup
+  since its creation, so the workflows treat it as uninitialized (`restore.py` module notes). The old
+  Docker state on the data disk is renamed to `/data/retained-<UTC time>`, not deleted. It is still your
+  data, although `sfctl status` on the new VM no longer shows it.
+- `ph-restore phase=restore` refuses `restore-fetch-unavailable` while `restore.STAGED_FETCH` is
+  off (#123, `_restore` in `hosting/paperclip-hermes/tools/sfwf/restore.py`).
+- `ph-deploy` refuses `restore-required` on a rebuilt VM while
+  `deploy.REAUTHORIZE_RESTORED` is off (#124, `select_path` in `deploy.py`).
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** if nothing should stay, [Remove everything](remove-everything.md)
