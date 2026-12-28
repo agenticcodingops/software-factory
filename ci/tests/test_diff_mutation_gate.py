@@ -293,7 +293,7 @@ class StrykerTests(GateTestCase):
 
     def test_mixed_runtime_change_is_refused_before_consumer_setup(self):
         result = self.gate(self.change({"src/shop/price.py": CHANGED, "src/price.js": "export const a = true;"}))
-        self.assert_fails(result, "split JavaScript and Python")
+        self.assert_fails(result, "Call the gate once for each language")
         self.assertEqual(self.replay.commands, [])
 
 
@@ -342,7 +342,8 @@ class StrykerReviewTests(GateTestCase):
         self.assertGreaterEqual(result["counts"]["killed"], 2)
         self.assertEqual(result["counts"]["runtime_error"], 0)
         adapter = cli.Stryker()
-        self.assertTrue(all(adapter.valid_key(f"src/a.ts::js#{'a' * 16}~{n}-{'b' * 16}") for n in (1, 2)))
+        self.assertTrue(all(adapter.valid_key(f"src/a.ts::js#{'a' * 16}{n}-{'b' * 16}") for n in ("", "~1of2", "~12of30")))
+        self.assertFalse(adapter.valid_key(f"src/a.ts::js#{'a' * 16}~1-{'b' * 16}"))
 
     def test_adjacent_deletions_plan_once_and_list_both_statements(self):
         result, commands = self.scenario("js-deletions")
@@ -379,6 +380,83 @@ class StrykerReviewTests(GateTestCase):
                                ("before(() => {throw new Error('bad hook')}); test('check', () => {});", "error")):
             run = self.report("import {test, before} from 'node:test';\n" + body)
             self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected))
+
+    def test_failures_in_callbacks_promises_and_time_limits_belong_to_the_registered_test(self):
+        for body in ("test('callback', (t, done) => setImmediate(() => {throw new Error('late')}));",
+                     "test('promise', (t, done) => {Promise.reject(new Error('nobody waits'))});",
+                     "test('slow', {timeout: 50}, () => new Promise(done => setTimeout(done, 5000)));"):
+            with self.subTest(body=body):
+                run = self.report("import test from 'node:test';\n" + body)
+                self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, "failed test"))
+
+    def covered(self, files):
+        """Run node --test with real V8 coverage, and return the parts of each file that ran."""
+        for name, content in files.items():
+            (self.folder / name).write_text(content, encoding="utf-8")
+        run = subprocess.run(["node", "--test", "--test-reporter=" + str(CI / "diff_mutation/stryker/reporter.mjs"), "suite.test.mjs"],
+                             capture_output=True, text=True, cwd=self.folder.resolve(),
+                             env={**os.environ, "NODE_V8_COVERAGE": str(self.folder / "coverage")})
+        verdict, _, payload = run.stdout.partition("\n")
+        self.assertEqual(verdict, "passed", run.stdout + run.stderr)
+        return json.loads(payload)
+
+    def assert_ran(self, parts, source, word, expected):
+        place = source.index(word)
+        self.assertEqual(any(start <= place < end for start, end in parts), expected, word)
+
+    def test_coverage_sees_arms_branches_and_fields_that_did_not_run(self):
+        source = """export function price(order) {
+  if (order.vip)
+    return order.secret;
+  return order.member
+    ? order.low
+    : order.usual;
+}
+export class Account {
+  field = price;
+}
+"""
+        parts = self.covered({"price.mjs": source, "suite.test.mjs": "import test from 'node:test'; import {price} from './price.mjs';\n"
+                              "test('usual', () => { price({}); });"})["price.mjs"]
+        for word, expected in (("order.vip", True), ("order.secret", False), ("order.member", True), ("order.low", False),
+                               ("order.usual", True), ("field", False)):
+            self.assert_ran(parts, source, word, expected)
+
+    def test_coverage_joins_every_copy_of_a_module(self):
+        source = "module.exports = n => {\n  if (n) return 'first';\n  return 'second';\n};\n"
+        suite = """import test from 'node:test'; import {createRequire} from 'node:module';
+const load = createRequire(import.meta.url);
+test('two copies', () => {
+  load('./copy.cjs')(true);
+  delete load.cache[load.resolve('./copy.cjs')];
+  load('./copy.cjs')(false);
+});
+"""
+        parts = self.covered({"copy.cjs": source, "suite.test.mjs": suite})["copy.cjs"]
+        for word in ("'first'", "'second'"):
+            self.assert_ran(parts, source, word, True)
+
+    def test_a_new_equal_line_cannot_use_an_accepted_entry(self):
+        result, _ = self.scenario("js-equal")
+        self.assertEqual(result["accepted"], [])
+        survivor, = result["survivors"]
+        self.assertRegex(survivor["key"], "~1of2-")
+
+    def test_an_entry_for_the_other_equal_line_stays_valid(self):
+        old, new = "a;\nif (x) {}\n", "if (x) {}\na;\nif (x) {}\n"
+        adapter = cli.Stryker()
+        found = adapter.inspect(cli.changes.Change("src/a.mjs", "T3", False, False, None, True, old.encode(), new.encode(),
+                                                   ((1, 1),), (), ("if (x) {}",), ((0, 0, 1, 1),)))
+        text = hashlib.sha256(b"if (x) {}").hexdigest()[:16]
+        for suffix, expected in (("", True), ("~1of2", True), ("~2of2", False)):
+            self.assertEqual(adapter.in_scope(f"src/a.mjs::js#{text}{suffix}-{'b' * 16}", [found], []), expected, suffix)
+
+    def test_a_change_without_mutants_prints_the_key_that_accepts_it(self):
+        result, _ = self.scenario("js-none")
+        row, = result["not_mutated"]
+        self.assertRegex(row["key"], r"^src/price\.ts::line#[0-9a-f]{16}$")
+        self.assertIn(row["key"], result["reason"])
+        self.assertIn(row["key"], (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
 
     def test_failing_todo_has_nodes_exit_semantics(self):
         run = self.report("import test from 'node:test'; test('ready', () => {}); "

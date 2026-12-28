@@ -1,0 +1,15 @@
+export function price(order, rate) {
+  return order.vip
+    ? order.secret
+    : rate;
+}
+
+export function fee(order) {
+  if (order.vip)
+    return order.secret;
+  return order.fee;
+}
+
+export class Account {
+  secret = String;
+}

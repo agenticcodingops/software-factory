@@ -1,7 +1,7 @@
 """Plan mutations in source-only projects, then run node:test in fresh Linux namespaces."""
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -16,17 +16,30 @@ from .adapters import Adapter, ONLY_T3, Gap, Inspection, Mutant
 
 TOOLS = Path(__file__).with_name("stryker")
 SWITCH = b"if (ns.activeMutant === id)"
-KEY = re.compile(r"(.+)::js#([0-9a-f]{16})(?:~[1-9][0-9]*)?-([0-9a-f]{16})")
+KEY = re.compile(r"(.+)::js#(([0-9a-f]{16})(?:~[1-9][0-9]*of[1-9][0-9]*)?)-([0-9a-f]{16})")
 
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def line_anchors(text):
+    """Name each line by its text. Equal lines also get their number and how many there are, so a new equal line,
+    wherever it stands, cannot take over an entry that was accepted for another one."""
+    lines = text.split("\n")
+    counts, seen, anchors = Counter(lines), Counter(), {}
+    for number, line in enumerate(lines, 1):
+        seen[line] += 1
+        anchors[number] = digest(line) + (f"~{seen[line]}of{counts[line]}" if counts[line] > 1 else "")
+    return anchors
+
+
 @dataclass(frozen=True)
 class Script(Inspection):
     source: str = ""
     hunks: tuple = ()
+    anchors: dict = field(default_factory=dict)
+    texts: frozenset = frozenset()  # the digests of all added and removed lines
 
 
 def merged_ranges(ranges, size):
@@ -50,8 +63,11 @@ class Stryker(Adapter):
         return KEY.fullmatch(key) is not None
 
     def in_scope(self, key, inspections, deleted):
-        path, anchor, _ = KEY.fullmatch(key).groups()
-        return path in deleted or any(found.path == path and anchor in found.units for found in inspections)
+        path, anchor, text, _ = KEY.fullmatch(key).groups()
+        # In scope: a changed line, and an entry whose line no longer exists or has another number of equal lines.
+        return path in deleted or any(
+            found.path == path and (anchor in found.units or text in found.texts and anchor not in found.anchors.values())
+            for found in inspections)
 
     def inspect(self, change):
         source = change.head.decode("utf-8")
@@ -60,9 +76,13 @@ class Stryker(Adapter):
             raise GateError(f"{change.path}: remove the Stryker disable directive before running the gate")
         if any(re.search(r"\r(?!\n)|[\u2028\u2029]", text) for text in (old, source)):
             raise GateError(f"{change.path}: use LF or CRLF. A lone CR, U+2028 or U+2029 disagrees with Git line numbers")
-        anchors = frozenset(digest(line) for line in (*change.added, *change.removed))
-        return Script(change.path, changed=merged_ranges(change.ranges, len(source.split("\n"))),
-                      units=anchors, before=old, source=source, hunks=change.hunks)
+        anchors = line_anchors(source)
+        old_lines, lines = old.split("\n"), source.split("\n")
+        added = {line for _, _, start, size in change.hunks for line in range(start, start + size)}
+        removed = {line for start, size, _, _ in change.hunks for line in range(start, start + size)}
+        texts = {digest(lines[line - 1]) for line in added} | {digest(old_lines[line - 1]) for line in removed}
+        return Script(change.path, changed=merged_ranges(change.ranges, len(lines)), units=frozenset(anchors[line] for line in added),
+                      before=old, source=source, hunks=change.hunks, anchors=anchors, texts=frozenset(texts))
 
     def prepare(self, context):
         context.node = Path(shutil.which("node") or "/missing/node").resolve()
@@ -82,22 +102,19 @@ class Stryker(Adapter):
         (context.etc / "nsswitch.conf").write_text("hosts: files\npasswd: files\n")
 
     def plan(self, context, inspections):
-        mutants, gaps = [], []
+        mutants, gaps, context.words = [], [], {}
         for found in inspections:
             tool = context.folder / "tool"
             command = [str(context.node), "--disable-warning=ExperimentalWarning", str(tool / "syntax.cjs")]
             revisions = {"path": found.path, "base": found.before, "head": found.source, "hunks": found.hunks}
             syntax = json.loads(context.execute(command, tool, "parse JavaScript", stdin=json.dumps(revisions)))
             hunks = syntax["hunks"]
+            context.words[found.path] = syntax["words"]
             if syntax["same"] or not hunks:
                 context.unchanged[found.path] = "only comments or layout changed"
                 continue
             lines = found.source.split("\n")
-            counts, seen = Counter(lines), Counter()
-            anchors = {}
-            for number, text in enumerate(lines, 1):
-                seen[text] += 1
-                anchors[number] = digest(text) + (f"~{seen[text]}" if counts[text] > 1 else "")
+            anchors = found.anchors
             for first, last in syntax["removed"]:
                 statement = "\n".join(found.before.split("\n")[first - 1:last]).strip()
                 gaps.append(Gap(found.path, f"removed#{digest(statement)}", f"old line {first}: {statement[:160]}", removed=True))
@@ -110,30 +127,40 @@ class Stryker(Adapter):
                 elif kind:
                     label = "type" if syntax["onlyTypes"] else kind
                     gaps.append(Gap(found.path, f"line#{anchors[number]}", f"line {number}: {label}"))
-            old_lines = found.before.split("\n")
-            for first, size, _, head_size in hunks:
-                if head_size:
+            old_lines, kinds = found.before.split("\n"), syntax["lines"]
+            listed = {line for first, last in syntax["removed"] for line in range(first, last + 1)}
+            if not executable and not syntax["onlyTypes"] and not syntax["removed"] and not any(kinds.get(str(n)) for n in added):
+                # A punctuation-only edit can change the tree through automatic semicolon insertion.
+                if not syntax["oldKinds"]:
+                    executable.add(min(added) if added else min(start for start, _ in found.changed))
+            selected = []
+            for first, size, start, head_size in hunks:
+                new = range(start, start + head_size)
+                if executable.intersection(new):
+                    selected.append((start, start + head_size - 1))
                     continue
+                if any(kinds.get(str(line)) == "code" for line in new) or syntax["onlyTypes"]:
+                    continue
+                lost = False
                 for line in range(first, first + size):
                     kind = syntax["oldKinds"].get(str(line))
-                    if kind in ("import", "type"):
-                        gaps.append(Gap(found.path, f"removed#{digest(old_lines[line - 1])}",
-                                        f"old line {line}: {kind}", removed=True))
-            has_new_tokens = any(syntax["lines"].get(str(n)) for n in added)
-            removed_code = bool(syntax["removed"])
-            if not executable and not removed_code and not has_new_tokens and not syntax["onlyTypes"]:
-                # A punctuation-only edit can change the tree through automatic semicolon insertion.
-                if not syntax["oldKinds"] or "code" in syntax["oldKinds"].values():
-                    executable.add(min(added) if added else min(start for start, _ in found.changed))
-            if not executable and (added or not removed_code):
+                    if kind == "code":
+                        lost = True
+                    if not kind or line in listed or kind != "code" and any(kinds.get(str(number)) for number in new):
+                        continue
+                    text = old_lines[line - 1].strip()[:160] if kind == "code" else kind
+                    gaps.append(Gap(found.path, f"removed#{digest(old_lines[line - 1])}", f"old line {line}: {text}", removed=True))
+                if lost:
+                    # Code went and none came in its place, also when a comment stands there now: mutate its neighbours.
+                    selected.append((start - 1, start + head_size) if head_size else (start, start + 1))
+            if executable and not selected:  # that punctuation-only edit, when it only removed lines
+                selected = [(min(executable), min(executable) + 1)]
+            if not selected:
                 context.unchanged[found.path] = "only imports, types or layout changed"
                 continue
             touched = set()
-            selected = [(first, first + size - 1) if size else (first, first + 1) for _, _, first, size in hunks]
             for start, end in sorted(merged_ranges(selected, len(lines))):
-                if added and not any(start <= line <= end for line in executable):
-                    continue
-                scoped = self.range_plan(context, found, start, end, lines, anchors, syntax["lines"])
+                scoped = self.range_plan(context, found, start, end, lines, anchors, kinds)
                 mutants.extend(scoped)
                 touched.update(mutant.line for mutant in scoped)
             for line in sorted(executable - touched):
@@ -196,7 +223,8 @@ class Stryker(Adapter):
         coverage = self.baseline(context, coverage=True)
         settled = []
         for gap in gaps:
-            ran = gap.lines[0] in coverage.get(gap.path, ())
+            place = context.words.get(gap.path, {}).get(str(gap.lines[0]))
+            ran = place is not None and any(start <= place < end for start, end in coverage.get(gap.path, ()))
             settled.append(replace(gap, fails=() if ran else ONLY_T3, code=gap.code + (" (ran)" if ran else " (not run)")))
         return settled
 
@@ -215,10 +243,7 @@ class Stryker(Adapter):
         with TemporaryDirectory(dir=context.folder) as directory:
             workspace = Path(directory)
             shutil.copytree(exported, workspace, dirs_exist_ok=True, symlinks=True)
-            tests = list(self.tests)
-            if coverage:
-                tests.insert(1, "--experimental-test-coverage")
-            status, answer = context.execute.attempt(self.command(context, workspace, tests, coverage=coverage),
+            status, answer = context.execute.attempt(self.command(context, workspace, self.tests, coverage=coverage),
                                                      context.folder, "node --test on original source")
             verdict, _, payload = answer.partition("\n")
             if status != 0 or verdict != "passed":

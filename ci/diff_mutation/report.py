@@ -42,8 +42,8 @@ def markdown(result):
     for removed, title in ((False, "Changed code that got no mutants"), (True, "Code removed")):
         if rows := [row for row in result["not_mutated"] if row["removed"] == removed]:
             lines += ["", f"#### {title}", "", "The score says nothing about it."]
-            lines += _table(["File", "Tier", "Code", "Result"], [
-                [cell(row["path"]), row["tier"], cell(row["code"]),
+            lines += _table(["File", "Tier", "Code", "Key", "Result"], [
+                [cell(row["path"]), row["tier"], cell(row["code"]), cell(row["key"]),
                  "fails" if row["fails"] else f"accepted: {cell(row['accepted'])}" if row["accepted"] else "listed only"] for row in rows])
     if result["skipped"]:
         lines += ["", "#### Changed T2 and T3 paths that were not mutated"]

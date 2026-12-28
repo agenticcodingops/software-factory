@@ -36,6 +36,7 @@ jobs:
           constant, csharp, comment, docs, typescript, javascript, js-weak, js-none, js-disable,
           js-red, js-empty, js-forged, js-comment, js-accepted, js-stale, js-setup, javascript-weak,
           js-vip-uncovered, js-vip-covered, js-registered, js-deletions, js-layout, js-separator, js-workspace, js-types-only,
+          js-arms, js-guard, js-element, js-callback, js-equal, js-repair,
         ]
     permissions:
       contents: read

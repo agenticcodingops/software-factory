@@ -109,7 +109,7 @@ def judge_gap(gap, change, config):
     # ADR 0002: no exclusion counts for a path that no rule of the risk map matches.
     reason = None if change.no_rule else getattr(config, table).get(f"{gap.path}::{gap.name}")
     fails = change.tier in gap.fails and reason is None
-    row = {"path": gap.path, "code": gap.code, "tier": change.tier, "removed": gap.removed, "accepted": reason, "fails": fails}
+    row = {"path": gap.path, "code": gap.code, "key": f"{gap.path}::{gap.name}", "tier": change.tier, "removed": gap.removed, "accepted": reason, "fails": fails}
     if not fails:
         return row, None
     what = "removed" if gap.removed else "changed, and no mutant checks"
@@ -133,7 +133,9 @@ def judge_gaps(result, gaps, targets, planned, config):
                  and row["path"] not in unchanged and row["tier"] not in mutated and (not planned or row["path"] in functions)]
     if unchecked:
         return ["the changed code gave no mutants: "
-                + "; ".join(f"{risk_map.shown(row['path'])} ({row['tier']}): {row['code']}" for row in unchecked)]
+                + "; ".join(f"{risk_map.shown(row['path'])} ({row['tier']}): {row['code']} [{risk_map.shown(row['key'])}]"
+                            for row in unchecked)
+                + f". If that is right, first add each key in brackets to {ACCEPTED['unmutated']}, in a change of its own"]
     if not planned:
         result["skipped"] += [{"path": row["path"], "tier": row["tier"], "case": "accepted without mutants",
                                "reason": f"{row['code']}: {row['accepted']}"}
@@ -249,7 +251,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
     targets, result["skipped"], problems = scope(changed, config, adapters)
     result["languages"] = sorted({adapter.language for _, adapter, found in targets if found.changed})
     if len(result["languages"]) > 1:
-        problems.append("split JavaScript and Python mutation changes so consumer Python setup cannot alter Node tooling")
+        problems.append("one run of the gate cannot test Python and JavaScript together. Call the gate once for each language, each time "
+                        "with a config that excludes the other one, or split the change")
     if options.scope_only:
         return problems
     if problems:
@@ -358,8 +361,9 @@ def conclude(result, problems):
         result["verdict"] = "not_applicable"
         cases = sorted({f"code removed ({risk_map.shown(row['path'])}: {risk_map.shown(row['reason'])})"
                         if row["case"] == "code removed" else row["case"] for row in result["skipped"]})
-        if any(row["removed"] for row in result["not_mutated"]) and not any(case.startswith("code removed") for case in cases):
-            cases = sorted(set(cases) | {"code removed"})
+        removed = [row["code"] for row in result["not_mutated"] if row["removed"]]
+        if removed and not any(case.startswith("code removed") for case in cases):
+            cases = sorted(set(cases) | {f"code removed ({risk_map.shown(', '.join(removed))})"})
         result["reason"] = (f"no changed T2 or T3 path has code to mutate: {', '.join(cases)}" if cases
                             else "no T2 or T3 path changed")
 
