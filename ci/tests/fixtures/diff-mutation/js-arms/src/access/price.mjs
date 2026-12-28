@@ -11,6 +11,8 @@ export function fee(order) {
 }
 
 export class Account {
+  code =
+    String;
   token;
   secret = String;
 }

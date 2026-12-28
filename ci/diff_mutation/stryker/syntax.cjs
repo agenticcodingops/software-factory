@@ -169,12 +169,8 @@ function probe(text, wanted) {
     }
     if (node.type === 'CatchClause') entry(node.body, node);
     if (/^Optional(Member|Call)Expression$/.test(node.type)) optional(node);
-    // A class field without a value gets `undefined` as its value.
-    if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.value && !node.abstract) {
-      const sure = node.definite ? tree.tokens.find(token => token.type.label && token.start >= node.key.end && text[token.start] === '!') : null;
-      unit(node, 'field', text[node.end - 1] === ';' ? node.end - 1 : node.end);
-      units.at(-1).dot = sure?.start ?? null;
-    }
+    // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
+    if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract) unit(node, node.static ? 'static field' : 'field');
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
     else if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
@@ -230,10 +226,8 @@ function probe(text, wanted) {
     else if (kind === 'property') {
       if (dot !== null) edits.push([dot, 1, 0, '', 1]);
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
-    } else if (kind === 'field') {
-      if (dot !== null) edits.push([dot, 1, 0, '', 1]);
-      edits.push([at, 1, 0, `=(${count},void 0)`]);
-    } else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
+    } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}#__sfField${id}=(${count},void 0);`]);
+    else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
   // At one place, close the inner parts first, and open the outer ones first.
