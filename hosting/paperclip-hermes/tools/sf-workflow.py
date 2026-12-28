@@ -19,6 +19,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("self-verify", "print-context", "print-claims", "gate-latch"):
         commands.add_parser(name)
+    post = commands.add_parser("post-deploy")
+    post.add_argument("stage", choices=("smoke", "rollback", "record", "check", "alert"))
+    post.add_argument("path", nargs="?")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("--target")
     resolve.add_argument("--push", action="store_true")
@@ -51,6 +54,9 @@ def main(argv=None):
     flip.add_argument("--test", type=int, choices=range(1, 10), required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "post-deploy":
+            from sfwf import postdeploy
+            return postdeploy.main(args.stage, args.path)
         if args.command == "gate-latch":
             from sfwf import context
             clearance = context.gate_clearance_text()

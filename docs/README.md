@@ -74,6 +74,7 @@ The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change
 | [Setup](site/setup.md) | Prepare a computer to run the checks and the container tests |
 | [CI, local checks and releases](ci.md) | Each check, how a release is made, and the settings of this repository |
 | [Gate result](gate-result.md) | Read the suite counts and verify which CI run produced them |
+| [Post-deploy verification](post-deploy.md) | Verify the deployed digest and check the rollback result |
 | [Before a flag is turned on](operator/before-flags.md) | The live checks that a switched-off feature still needs |
 
 ### Decisions
