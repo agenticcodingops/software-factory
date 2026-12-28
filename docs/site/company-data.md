@@ -91,3 +91,5 @@ If you connect more, for example a chat service or a tool for an agent, add its 
 4. **Rules for people.** Say which data may go to an agent, who may write to it, and who deletes data on request and after a restore.
 
 The reasons and more sources are in [ADR 0003](../adr/0003-hosting-options.md#company-data-and-gdpr).
+
+**Next:** the [first install](../operator/first-install.md) · [All documentation](../README.md)

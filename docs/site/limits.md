@@ -123,3 +123,5 @@ All of these were open on 2026-12-28. The link shows the state now.
 ## Licence
 
 MIT License ([LICENSE](../../LICENSE)). [PROVENANCE.md](../../PROVENANCE.md) says where the code came from.
+
+**Next:** [Company data and AI providers](company-data.md), or [Cost](../operator/cost.md) · [All documentation](../README.md)

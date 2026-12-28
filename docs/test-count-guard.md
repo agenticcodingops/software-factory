@@ -187,3 +187,5 @@ python3 ../software-factory/ci/count_tests.py --config ci/test-suites.json --jso
 ```
 
 `--suite NAME` checks one suite, and can be repeated.
+
+**Next:** the [other checks for pull requests](README.md#use-only-the-checks-for-pull-requests) · [All documentation](README.md)

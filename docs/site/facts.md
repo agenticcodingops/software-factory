@@ -1,6 +1,7 @@
 # Site facts sheet
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> **This page is not a guide.** It is for people who write about this project: each claim has the file that supports it. If you want to use the product,
+> begin with the [README](../../README.md). Compared with the files on 2026-12-28. For current status, see the [README status table](../../README.md#status).
 
 Each row is one plain-English claim. The source is a committed file that states it. UNKNOWN means the repository does not support publishing the claim.
 
@@ -18,3 +19,5 @@ Each row is one plain-English claim. The source is a committed file that states 
 | diagram | The current diagram groups the Compose kit, CI including its mock plans, the separate kit-e2e job, the release, the Azure stacks that are tested only offline, and the production approval. Its arrows are stage groups, not job dependencies. | `docs/site/how-it-works.md` | `## Current flow` |
 | unknown-alpha | UNKNOWN: the repository does not say "Alpha testing in progress" or "not ready for beta". The status table uses Implemented, Pilot, Proposed and Not started. | `README.md` | `## Status` |
 | unknown-live-azure | UNKNOWN: no file in this repository records a live Azure apply, a passing production approval, or a measured pilot outcome. | `README.md` | opening paragraphs |
+
+[All documentation](../README.md)

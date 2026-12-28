@@ -1,6 +1,6 @@
 # Evidence
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> The entries go up to 2026-12-25. For current status, see the [README status table](../../README.md#status).
 
 This page is a record of dated events. It holds only what this repository, its pull requests, issues and workflow runs record. All dates are UTC. Older entries describe the state on their date, not today.
 
@@ -160,3 +160,5 @@ Image digests were resolved on 25 November 2026 for Hermes `v0.23.4`, `postgres:
 ## What is not evidence
 
 No live deployment, restore, token exchange or cloud authorization is recorded. A green CI run proves the kit in containers and the rest offline, not on Azure. The bootstrap README calls its checks "offline implementation checks" ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md#acceptance-evidence)). The WP4 audit says Azure RBAC propagation, feature registration, BillingMonth support and live Logic Apps execution "remain instance acceptance gates" ([terraform review-audit](../../hosting/paperclip-hermes/terraform/review-audit.md#independent-pre-push-review-wp4fix4)).
+
+[All documentation](../README.md)
