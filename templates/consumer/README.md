@@ -103,7 +103,7 @@ Review coverage for T2 and T3 is separate evidence. Review edits to the caller i
 
 - No test changed: add a test that fails on the base and passes on the head.
 - Only a comment or a docstring changed: no test can prove it. Put it in a pull request that also has a proving test.
-- Code was only moved or renamed: set `refactor_allowed` on its rule in the base map first. Start the title with `refactor: `
+- Code was only moved or renamed: set `refactor_allowed` on its rule in the base map first. Start the title with `refactor:` and a space,
   and change a test that passes on both sides. See the [red-green guide](../../hosting/paperclip-hermes/tools/README.md#red-then-green).
 - Mutation says `failed to collect stats`: check the `pythonpath` advice in "Prepare the base branch".
 - No runner found the test: check its file name, adapter and setup.
