@@ -351,6 +351,14 @@ class StrykerReviewTests(GateTestCase):
         self.assertEqual(plans, ["source.mjs:1-3"])
         self.assertEqual(sum(row["removed"] for row in result["not_mutated"]), 2)
 
+    def test_a_removed_statement_is_listed_once_without_its_parts(self):
+        self.repo = self.folder / "nested"
+        record = fixture.stryker_record("js-deletions")
+        record["syntax"][0]["removed"] = [[2, 4], [2, 4], [3, 3], [4, 4]]
+        result = self.gate(fixture.make("js-deletions", self.repo), replay=lambda seconds: StrykerReplay(record))
+        row, = [row for row in result["not_mutated"] if row["removed"]]
+        self.assertTrue(row["code"].startswith("old line 2: "))
+
     def test_import_and_interface_are_listed_beside_mutants(self):
         result, _ = self.scenario("js-registered")
         for what in ("line 1: import", "line 2: type"):

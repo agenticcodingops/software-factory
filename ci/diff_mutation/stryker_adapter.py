@@ -115,7 +115,9 @@ class Stryker(Adapter):
                 continue
             lines = found.source.split("\n")
             anchors = found.anchors
-            for first, last in syntax["removed"]:
+            statements = {tuple(row) for row in syntax["removed"]}  # an exported function is two statements in one place
+            for first, last in sorted(row for row in statements if not any(
+                    other != row and other[0] <= row[0] and row[1] <= other[1] for other in statements)):
                 statement = "\n".join(found.before.split("\n")[first - 1:last]).strip()
                 gaps.append(Gap(found.path, f"removed#{digest(statement)}", f"old line {first}: {statement[:160]}", removed=True))
             added = {line for _, _, start, size in hunks for line in range(start, start + size)}
