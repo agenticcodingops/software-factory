@@ -261,7 +261,7 @@
         "not": {
           "enum": [
             "sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient",
-            "sf-maintenance-until", "expires"
+            "sf-maintenance-until", "expires", "sf-public-ip"
           ]
         }
       },

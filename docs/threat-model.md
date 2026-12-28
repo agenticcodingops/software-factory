@@ -175,9 +175,11 @@ Run command is the Azure function that starts a program on the server as root. I
 | Threat | Control | Test |
 |---|---|---|
 | A stranger connects to the server (E) | No inbound rule in the network, no password sign-in | (plan) [host.tftest.hcl][host]: `new_host_invariants`; [test_terraform_contract.py][contract]: `test_network_intermediaries_and_inbound_are_rejected` |
-| A later change opens a port (E) | Each deployment scans the public address and fails on an open port, or when the scan is not complete | [test_ph_deploy.py][deploy]: `test_failures_never_advance_approved_sha`; [test_ph_selftest.py][selftest]: `test_test9_open_port_fails`. **Live: open**, a scan between deployments is [issue 39][i39] |
+| A later change opens a port (E) | Each deployment scans the public address and fails on an open port, or when the scan is not complete. `ph-ops` repeats the scan about once a week while the server is on. After an upgrade from v0.12.0 or older, it starts only when the upgrade is finalized. Root on the server can stop the weekly scan with forged records for as long as it writes them, and the Status issue then shows a false date; it cannot change the address. The scans of `ph-deploy` and `ph-selftest` do not use these records | [test_ph_deploy.py][deploy]: `test_failures_never_advance_approved_sha`; [test_ph_selftest.py][selftest]: `test_test9_open_port_fails`; [test_ph_ops.py][ops]: `test_an_open_port_opens_the_alert_and_the_next_run_scans_again`. **Live: open**, [issue 39][i39] |
 | An application listens on all addresses of the server (E) | Compose publishes two ports, both only on `127.0.0.1` | (text) [test_wp3.py][wp3]: `test_compose_publishes_two_ports_and_only_on_the_loopback_address` |
 | Tailscale Serve sends to a wrong address, or without HTTPS (I) | The health check compares each address and the HTTPS setting | [test_wp3.py][wp3]: `test_health_checks_exact_routes_for_selected_profiles`. **Live: open** |
+
+**Open**: before the first public release, the operator reviews the Caddyfile and the SSH configuration by hand ([issue 39][i39]).
 
 ## 10. Agent sandbox and outbound traffic
 

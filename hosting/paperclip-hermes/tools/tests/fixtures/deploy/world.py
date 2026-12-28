@@ -166,7 +166,7 @@ class DeployWorld:
         self.offered = {"Standard_B2as_v2", "Standard_B4as_v2", "Standard_D4as_v5"}  # the sizes Azure can give this VM
         self.planned_sizes = []  # vm_size in the variables of every host plan
         self.vm_present, self.in_state = True, True
-        self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID}
+        self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID, "sf-public-ip": IP}
         self.vm_custom_data = CUSTOM_OLD
         self.resume_render, self.fresh_render = CUSTOM_RESUME, CUSTOM_FRESH
         self.state_addresses, self.disks, self.state_disk_id = [], [], DISK_ID

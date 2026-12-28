@@ -37,6 +37,10 @@ v0.11.0 or older. These releases do not know `budget_webhook`, and they need the
 `config/host-<target>.tfvars.json`. Without that line, a rollback to them stops before it starts
 ([C3](live-checks.md#c3-roll-back-inside-the-recovery-window) says what to do then).
 
+**If you come from v0.12.0 or older, there is no weekly port scan between step 4 and step 7.** The run of step 4 still scans the
+server. `ph-ops` needs the address of the server for its weekly scan, and step 7 stores it, in the tag `sf-public-ip`. It is not
+stored earlier because `ph-deploy` of a release older than v0.12.0 refuses a server that has this tag, also in a rollback.
+
 ## 1. Get the new release
 
 1. Read the [release notes](https://github.com/agenticcodingops/software-factory/releases) of every release after yours.
@@ -216,7 +220,8 @@ Open Paperclip and Hermes, sign in, and look at your data. Then choose:
   the upgrade: what you changed after it is lost. Only `ph-deploy` must go back to `<release-sha>`. Then report the problem.
 
 After step 7 there is no rollback. Do not install an older release then: a newer application can change its database so that
-the older one cannot read it. Report the problem.
+the older one cannot read it. Also, `ph-deploy` of a release older than v0.12.0 refuses the server, because step 7 gives it the tag
+`sf-public-ip`. Report the problem.
 
 ## 6. Hand off the ops workflows
 

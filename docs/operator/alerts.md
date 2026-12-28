@@ -42,7 +42,7 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 | `backup-verify-failed` | the weekly check found a backup that is missing, cannot be read, or is more than 20 percent smaller than the one before it | read the text. If you deleted much data, a smaller backup is right. Otherwise start the server with `ph-power` for a new backup, and report it | Yes, when the next weekly check is good, or when the backup, the day or the stop is too old for the check (45 to 47 days). With `always_on`, a missed nightly backup opens no issue if `ph-ops` took a new one soon after it |
 | `stop-outstanding` | a workflow had to stop the server, and the stop is not confirmed. **You may still pay for it** | run `ph-power` with `action=stop`. If that fails, stop the VM in the Azure portal | Yes |
 | `fenced-running` | a server whose status is `fenced` must stay off, but it is not off. Another server does its work or will do it, so two servers can do the same jobs, and you pay for both | stop it with `ph-power` and `action=stop`. If that is red and the VM has a lock, delete the lock and stop it again. Then lock it: [Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server), step 2. `ph-ops` does not stop it for you | Yes, by the next `ph-ops` run after the server is off or gone, or after the status is `active` again |
-| `port-scan-open` | a public port of the server answers | stop the server with `ph-power` and report the ports | By hand |
+| `port-scan-open` | a public port of the server answers. `ph-deploy` and `ph-selftest` look for this, and `ph-ops` about once a week while the server is on | stop the server with `ph-power` and report the ports | Yes for the one from `ph-ops`: by a later `ph-ops` run that scans the server and finds no open port, by the next `ph-deploy` run that finds no open port, or when the server is gone. One from `ph-deploy` or `ph-selftest`: by hand |
 | `disk-unprotected` | a teardown stopped while the data disk had no protection | do nothing else with this target. Follow [After an unprotected-disk notice](teardown.md#after-an-unprotected-disk-notice) | Yes, when the destroy is complete |
 | `recipient-mismatch`, `recipient-unproven` | the workflow cannot prove that it talks to the right server, so it sent no secret | on a first install, see [B4](first-deploy.md#b4-when-the-run-stops). Later: report it | By hand |
 | `merge-gate-missing` (from `ph-plan` the title is `Merge gate missing`) | the rules that protect `main` are not as they were set | repeat [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets). If you did not change them, find out who did | Yes, by `ph-host-monitor` |
@@ -95,6 +95,21 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 | `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |
 | `old-trust-destroy` | after a move of the vault, the old one is not needed any more, but this release cannot remove it | do what the text says, and leave the issue open | Yes, but not in this release |
 | `barrier-leak` | a move of the vault found files that it did not expect | stop the move and report it | By hand |
+
+## When the weekly port scan does not run
+
+`ph-ops` scans the public address of the server about once a week, and only while the server is on. The Status issue shows the
+result in the line that starts with `port scan:`. Only `no open port` means that the scan was complete. After `did not run` or
+`NOT complete`, the next run tries again. `not due` shows the date of the last complete scan, which can be one of `ph-deploy`.
+
+`did not run` has a reason: the server is off, a stop or the end of the job is near, or the address is not known. So a later run does
+not always scan. If a scan is due and there is no record of a complete scan in the last 14 days, the `ph-ops` run is red. While the
+server is off, or while an upgrade waits for its finalize, the run stays green without a scan. So a green run does not prove a scan:
+look at the date.
+
+If the line says that the address is not known, there is no weekly scan. The address is stored when the upgrade is finalized, or by a
+`ph-deploy` run at the approved release. So [finalize the upgrade](upgrade.md#7-finalize). If it is finalized already, dispatch
+`ph-deploy` again.
 
 ## Names that you do not get
 

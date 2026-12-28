@@ -27,6 +27,7 @@ import base64
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import ipaddress
 import json
 import math
 import os
@@ -556,8 +557,8 @@ class Run:
         self.duty("host status", self.observe_host)
         return True
 
-    def affordable(self, name):
-        """True while this run has a slot and the time for one more long host command; else a line says why not."""
+    def find_deadline(self, name):
+        """Set the end of this job, once. False when it is not known."""
         if self.deadline is None:
             try:
                 self.deadline = job_deadline(self.target)
@@ -570,9 +571,15 @@ class Run:
                     self.deadline = timeguard.instant(value["created_at"]) + timedelta(minutes=270)
                     self.lines.append(name + ": budget from run creation time")
                 except Exception:
-                    self.failed = True
-                    self.lines.append(name + ": deferred: job and run start metadata unavailable")
                     return False
+        return True
+
+    def affordable(self, name):
+        """True while this run has a slot and the time for one more long host command; else a line says why not."""
+        if not self.find_deadline(name):
+            self.failed = True
+            self.lines.append(name + ": deferred: job and run start metadata unavailable")
+            return False
         # The 2 hours that a script may run, and the 20 minutes that RunCommand waits for Azure after it.
         if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=140):
             self.lines.append(name + ": deferred: per-run budget")
@@ -1666,6 +1673,91 @@ def update_alert(run, text):
         run.lines.append("update alert: notification unavailable; the next run tries again")
 
 
+SCAN_EVERY, SCAN_LATE = timedelta(days=7), timedelta(days=14)
+SCAN_TIME = timedelta(minutes=30)  # more than the installation of nmap (5 minutes) and the two scans need together
+SCAN_LIMIT = ("--host-timeout", "10m")  # for each scan; a scan that reaches it is incomplete
+
+
+def last_scan(run):
+    """When ph-ops or ph-deploy last stored a scan of this VM without an open port, or None. The time is that of the storage service."""
+    prefix = receipts.naming(run.target, "port-scan", run.vm["vmId"]).removesuffix(".json") + "-"
+    with vault_session(run.target):
+        return max(map(_listed_at, azure.blob_list(run.target, account(run.target), "backups", prefix, identity="ops")), default=None)
+
+
+def scan_overdue(run, since):
+    """Make the run red after 14 days without a complete scan. since is None when the records could not be read."""
+    if since is not None and run.now() - since > SCAN_LATE:
+        run.failed = True
+        run.lines.append("port scan: there is no record of a complete scan in the last 14 days")
+
+
+def port_scan(run):
+    """Repeat the port scan of ph-deploy once a week, from this runner, while the server is on.
+
+    It comes last and is no duty, so it delays no backup, renewal or stop of this run. The address is the tag that only the
+    deploy identity can write: the server cannot send the scan to another address. Only a complete scan without an open port
+    is stored, so every other result is tried again by the next run. A scan that is due and does not run also counts for the 14 days.
+    """
+    if run.vm is None:
+        return
+    address, since = run.vm["tags"].get("sf-public-ip"), None
+    if run.power != "running":
+        run.lines.append("port scan: did not run: the server is not on (Azure says: " + str(run.power) + ")")
+        return
+    if address is None:
+        # Normal while the upgrade is not finalized, or not started (then the mode is not normal). After that, a write of the tag failed.
+        if run.mode != "normal" or any(key in run.vm["tags"] for key in azure.RECOVERY_TAGS):
+            run.lines.append("port scan: did not run: the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release")
+            return
+        run.lines.append("port scan: did not run: the address is not known; dispatch ph-deploy again, which stores it")
+    try:
+        last = last_scan(run)
+        since = last or timeguard.instant(run.vm["timeCreated"])
+        if address is None:
+            scan_overdue(run, since)
+            return
+        if last is not None and run.now() - last < SCAN_EVERY:
+            run.lines.append("port scan: not due; the last one, without an open port: " + last.date().isoformat())
+            return
+        skipped = None
+        if not run.find_deadline("port scan"):
+            skipped = "the end of this job is not known"
+        elif due_within(run, SCAN_TIME) or run.deadline - run.now() < SCAN_TIME:
+            skipped = "a stop or the end of this job is near"
+        if skipped:
+            run.lines.append("port scan: did not run: " + skipped + "; the next run tries again")
+            scan_overdue(run, since)
+            return
+        from . import deploy, install  # deploy imports this module.
+        install.install("nmap", timeout=300)
+        try:
+            deploy.port_scan(str(ipaddress.ip_address(address)), *SCAN_LIMIT)
+        except context.WorkflowError as exc:
+            if exc.reason != "port-scan-open":
+                raise
+            run.failed = True
+            run.finding("port-scan-open", port_scan_text(run.target, exc.guidance))
+            return
+        if azure.power_state(run.target) != "running":
+            raise ValueError("a server that is off has no open port")
+        run.clear("port-scan-open")
+        write_receipt(run.target, "port-scan", run.vm["vmId"] + "-" + operation(),
+                      dict(target=run.target, vm_id=run.vm["id"], scanned_at=run.now().isoformat()))
+        run.lines.append("port scan: no open port")
+    except Exception:
+        run.lines.append("port scan: NOT complete, so it says nothing about the ports; the next run tries again")
+        scan_overdue(run, since)
+
+
+def port_scan_text(target, ports):
+    return ("A scan from the internet reached this server: " + ports + ". No port may be open, because you reach the server only "
+            "through Tailscale. NEXT: stop the server with this command, then report the ports:\n\n"
+            "gh workflow run ph-power.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + target
+            + " -f action=stop\n\nYou do not have to close this issue. While the server is on, each ph-ops run scans it again, and closes "
+            "this issue when no port is open.")
+
+
 def worm(run):
     value = config.instance().get("pilot_end_date")
     if value is None or timeguard.instant(value) > run.now():
@@ -1754,6 +1846,7 @@ FENCED_CLOSES = (("expires", "ops"), ("host-off", "ops"), ("token-expiry", "ops"
 # These can still say something about a server that runs, so they close only when it is off or gone.
 FENCED_OFF_CLOSES = (("cost-forecast", "ops"), ("cost-forecast", "ph-ops"), ("cost-authz", "ops"),
                      ("cost-authz", "ph-ops"), ("memory-kill", "ops"), ("host-update", "ops"), ("agent-unavailable", "ops"),
+                     ("port-scan-open", "ops"),
                      ("host-uninitialized", "ops"), ("sha-mismatch", "ops-ph-ops"), ("sha-mismatch", "ops-ph-power"),
                      ("sha-mismatch", "ops-ph-cost-guard"))
 
@@ -1871,6 +1964,7 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         elif absent:
             memory(run)
             updates(run)
+            run.duty("port scan alert", lambda: run.clear("port-scan-open"))
         else:
             run.duty("dead-man", lambda: dead_man(run))
         if run.vm_observed:
@@ -1886,6 +1980,7 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.lines.append("host observation: failed")
     if off is False:
         run.duty("fenced alert", lambda: run.clear("fenced-running", text="Closed: this target is not fenced any more."))
+    port_scan(run)
     run.finish()
     return run
 

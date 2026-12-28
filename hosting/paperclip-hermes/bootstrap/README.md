@@ -568,7 +568,9 @@ alert. The handoff is then, per release and per target, in this order:
    host apply or port scan failure), which finalize does not prove fixed. A
    failed finalize leaves all of them open. A stop between the
    two steps leaves no tags and a journal still awaiting handoff; rerun finalize
-   to complete it. A partial state with only `sf-recovery-until` left (one lost
+   to complete it. Last, finalize stores the public address of the server for the
+   weekly port scan of `ph-ops`, in the tag `sf-public-ip`. If that write fails, the
+   finalize is still green. A partial state with only `sf-recovery-until` left (one lost
    delete) is removed the same way. After a first install (no upgrade journal), or once a backup
    has overwritten a completed journal, finalize requires no recovery tags and
    proves the approved kit through the host agent's `current` SHA; a rerun is a
@@ -614,7 +616,7 @@ run `sfctl rollback` a second time, but it checks the health and goes on. Its en
   the recovery SHA that the `rollback-handoff-pending` run or a failed clean-up
   opened. If that run stops after the
   removal and before those alerts close, the next dispatch at the recovery SHA
-  re-applies it and closes them after the port scan (no tag write, no
+  re-applies it and closes them after the port scan (no approval tag write, no
   `sfctl rollback`).
 
 An unhealthy host at the re-check before the removal stops the rollback
@@ -635,7 +637,8 @@ If recovery tags are still present beside a completed journal (for example
 after a manual `sfctl complete-upgrade`), a dispatch at the recovery SHA refuses
 `handoff-finalized` and runs no `sfctl rollback`. After a normal finalize no
 recovery SHA exists, and going back to the previous release is an ordinary
-upgrade.
+upgrade. `ph-deploy` of v0.11.0 or older refuses it (`plan-refused`) while the
+VM has the tag `sf-public-ip`.
 
 Operator actions this release depends on (never run by agents):
 

@@ -1735,6 +1735,7 @@ class RestoreAuthorizeTests(MoveTestCase):
 
     def test_authorize_sequence(self):
         self.ready_authorize()
+        self.tags.pop("sf-public-ip", None)
         self.assertIsNone(self.run_phase("authorize"), self.stdout)
         sas = self.index(lambda e: e[0] == "sas" and e[1] == "cw")
         delivery = self.command_index("sfctl", "set-backup-credential")
@@ -1744,6 +1745,9 @@ class RestoreAuthorizeTests(MoveTestCase):
         scan = self.index(lambda e: e[0] == "nmap")
         tag = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
         self.assert_order(sas, delivery, backup, upgrade, health, scan, tag)
+        # A finalize stores it later: until then, the move can be given up and an older release must accept the server.
+        self.assertNotIn("sf-public-ip", self.tags)
+        self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
         self.assertFalse(self.log[delivery][2]["canary"])
         self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
         self.assertIn(("owner-trust-step", "demo", S), self.alerts)

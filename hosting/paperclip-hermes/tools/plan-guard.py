@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 PROTOCOL = ("sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient")
-LIVE_TAGS = (*PROTOCOL, "sf-maintenance-until")
+LIVE_TAGS = (*PROTOCOL, "sf-maintenance-until", "sf-public-ip")
 PROTECTED = {"azurerm_subscription", "azurerm_resource_group", "azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine", "azurerm_managed_disk", "azurerm_storage_account", "azurerm_storage_container", "azurerm_storage_blob", "azurerm_key_vault", "azurerm_key_vault_secret", "tailscale_acl"}
 
 

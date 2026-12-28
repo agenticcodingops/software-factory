@@ -776,6 +776,7 @@ class AzureBaseTests(unittest.TestCase):
                 azure.set_protocol_tags("demo", {"expires": "2099-01-01T00:00:00+00:00"})  # no caller picks a date
             run.assert_not_called()
         self.assertIn("expires", azure.PROTOCOL)
+        self.assertIn("sf-public-ip", azure.PROTOCOL)  # else the next plan removes the tag
 
     def test_the_tags_of_the_tools_are_found_in_any_spelling(self):
         tags = {"Expires": "date", "SF-Approved-Sha": "sha", "owner": "me"}

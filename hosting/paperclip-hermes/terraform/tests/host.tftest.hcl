@@ -82,7 +82,7 @@ run "new_host_invariants" {
 }
 run "upgrade_preserves_bootstrap_and_protocol" {
   command = plan
-  variables { protocol_tags = { sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-until = "2026-11-27T00:00:00Z", sf-delivery-recipient = "age1fixture", sf-maintenance-until = "2026-11-26T14:00:00Z", expires = "2026-12-20T14:00:00+00:00" } }
+  variables { protocol_tags = { sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-until = "2026-11-27T00:00:00Z", sf-delivery-recipient = "age1fixture", sf-maintenance-until = "2026-11-26T14:00:00Z", expires = "2026-12-20T14:00:00+00:00", sf-public-ip = "203.0.113.10" } }
   assert {
     condition     = alltrue([for key, val in var.protocol_tags : output.invariants.tags[key] == val && output.invariants.vm.tags[key] == val]) && output.invariants.custom_data == var.bootstrap_custom_data && output.disk.protection_enabled
     error_message = "All current protocol tags and original bootstrap pass unchanged through upgrades/moves."
