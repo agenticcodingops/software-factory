@@ -1624,7 +1624,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         after = self.command_index("restore.sh")
         self.assertFalse([e for e in self.log[after:] if e[0] == "command" and (e[1][:2] == ("sfctl", "upgrade") or e[1][0] == "backup.sh" or e[2]["canary"])])
         self.assertNotIn("pin", self.names())
-        text = self.alerts[("restore-pending", "demo", KEY)]["text"]
+        text = self.alerts[("restore-pending", "demo", "restore-" + self.vm["vmId"])]["text"]
         self.assertIn("dispatch ph-move phase=authorize from_target=primary to_target=demo", text)
         self.assertNotIn("ph-restore", text)
         self.assertNotIn("ph-deploy", text)
@@ -1711,7 +1711,7 @@ class RestoreAuthorizeTests(MoveTestCase):
                 self.assertIn("restore evidence not recorded", str(error))
                 self.assertTrue(self.has("restore.sh"))
                 self.assertFalse(self.has("sfctl", "messaging"))
-                self.assertNotIn(("restore-pending", "demo", KEY), self.alerts)
+                self.assertNotIn("restore-pending", [kind for kind, _, _ in self.alerts])
         with self.subTest("VM ID compared case-insensitively"):
             self.setup_world()
             self.ready_restore()
@@ -1771,11 +1771,64 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
 
     def test_authorize_refuses_a_host_of_another_source_repository(self):
-        self.ready_authorize()
-        self.agent_source = "example-fork/software-factory"
-        self.refused(self.run_phase("authorize"), "source-mismatch")
-        self.assertFalse(self.has("sfctl", "upgrade"))
-        self.assertFalse(self.protocol_writes())
+        """Issue 177: before anything changes, and again just before the fetch."""
+        fork = "example-fork/software-factory"
+
+        with self.subTest("before anything changes"):
+            self.setup_world()
+            self.ready_authorize()
+            self.agent_source = fork
+            self.refused(self.run_phase("authorize"), "source-mismatch")
+            for command in (("sfctl", "start-services"), ("sfctl", "set-backup-credential"), ("backup.sh",), ("sfctl", "upgrade")):
+                self.assertFalse(self.has(*command), command)
+            self.assertNotIn("sas", self.names())
+            self.assertFalse(self.protocol_writes())
+        with self.subTest("the run started the VM: only the cleanup touches the services"):
+            self.setup_world()
+            self.ready_authorize()
+            self.agent_source, self.power = fork, "deallocated"
+            self.refused(self.run_phase("authorize"), "source-mismatch")
+            self.assertFalse(self.has("sfctl", "upgrade") or self.has("sfctl", "set-backup-credential") or self.protocol_writes())
+            self.assertEqual(self.power, "deallocated")
+        with self.subTest("again just before the fetch"):
+            self.setup_world()
+            self.ready_authorize()
+            self.hooks["backup"] = lambda: setattr(self, "agent_source", fork)
+            self.refused(self.run_phase("authorize"), "source-mismatch")
+            self.assertTrue(self.has("backup.sh"))
+            self.assertFalse(self.has("sfctl", "upgrade"))
+        with self.subTest("already upgraded: nothing is fetched"):
+            self.setup_world()
+            self.ready_authorize()
+            self.backup_proof()
+            self.agent_source = fork
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+
+    def test_authorize_closes_the_alert_of_the_restore_phase(self):
+        """Issue 123: the restore phase opens restore-pending under the VM's key, and authorize closes that one."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                self.setup_world()
+                self.ready_authorize()
+                if published:
+                    self.tags["sf-approved-sha"] = S
+                self.assertIsNone(self.run_phase("authorize"), self.stdout)
+                self.assertEqual([e for e in self.log if e[0] == "resolve" and e[1] == "restore-pending"],
+                                 [("resolve", "restore-pending", "restore-" + self.vm["vmId"])])
+        with self.subTest("GitHub does not answer: no handoff is printed, and a repeated run prints it"):
+            self.setup_world()
+            self.ready_authorize()
+            with mock.patch.object(move.alerts, "resolve", side_effect=RuntimeError("fixture")):
+                self.assertIsNotNone(self.run_phase("authorize"))
+            self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+            self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
+        with self.subTest("a refused run leaves it open"):
+            self.setup_world()
+            self.ready_authorize()
+            self.failing.add("backup")
+            self.refused(self.run_phase("authorize"), "deploy-failed")
+            self.assertFalse([e for e in self.log if e[0] == "resolve" and e[1] == "restore-pending"])
 
     def test_authorize_upgrade_journal_guards(self):
         with self.subTest("unresolved earlier upgrade"):

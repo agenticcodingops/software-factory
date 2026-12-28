@@ -2343,6 +2343,8 @@ def reauthorize(job, opts, vm, names, source, tag):
     current = agent_status.get("current")
     if current is None:
         raise refused("deploy-failed", "the agent reports no active kit")
+    if not own and current != sha:
+        runcmd.require_source(t)  # before a credential, a backup or the upgrade; _run checks again just before the fetch
     job.line("re-authorize: callers, recipient and restored host verified")
     start_services(job, vm, fenced=True)
     if not own:

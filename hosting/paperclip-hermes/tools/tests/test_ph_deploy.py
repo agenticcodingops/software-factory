@@ -3929,6 +3929,52 @@ class ReauthorizeTests(DeployTestCase):
                     self.assertIn(("alert", "deploy-failed", w.NEW), self.log)
                     self.absent("command")
 
+    def test_the_source_is_checked_before_anything_changes(self):
+        """Issue 177."""
+        fork = "example-fork/software-factory"
+        changes = (("command", "sfctl", "start-services"), ("command", "sfctl", "messaging"), ("sas",),
+                   ("command", "sfctl", "set-backup-credential"), ("command", "backup.sh"), ("command", "sfctl", "upgrade"), ("write",))
+
+        def refused_early():
+            self.refused(self.run_deploy(), "source-mismatch")
+            for change in changes:
+                self.absent(*change)
+            self.assertEqual(self.approved_writes(), [])
+            self.at("alert", "deploy-failed", w.NEW)
+        with self.subTest("the host fetches from another repository"):
+            self.restored_world(kit=w.OLD)
+            self.agent_source = fork
+            refused_early()
+        with self.subTest("the run started the VM: only the cleanup touches the services"):
+            self.fresh()
+            self.restored_world(kit=w.OLD)
+            self.agent_source, self.power = fork, "deallocated"
+            self.refused(self.run_deploy(), "source-mismatch")
+            self.absent("sas")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual((self.approved_writes(), self.power), ([], "deallocated"))
+        with self.subTest("again just before the fetch"):
+            self.fresh()
+            self.restored_world(kit=w.OLD)
+            self.hooks["backup"] = lambda: setattr(self, "agent_source", fork)
+            self.refused(self.run_deploy(), "source-mismatch")
+            self.at("command", "backup.sh")
+            self.absent("command", "sfctl", "upgrade")
+        with self.subTest("the restored kit is already this release: nothing is fetched"):
+            self.fresh()
+            self.restored_world(kit=w.NEW)
+            self.agent_source = fork
+            self.ok(self.run_deploy())
+        with self.subTest("an earlier run already upgraded: nothing is fetched"):
+            self.fresh()
+            self.restored_world(kit=w.OLD)
+            self.failing.add("complete-upgrade")
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.new_run()
+            self.failing.discard("complete-upgrade")
+            self.agent_source = fork
+            self.ok(self.run_deploy())
+
     def test_always_on_needs_one_more_run(self):
         for value in (True, False):
             with self.subTest(always_on=value):

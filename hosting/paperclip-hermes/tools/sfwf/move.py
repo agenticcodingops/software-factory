@@ -1157,7 +1157,9 @@ def authorize():
     return _run_phase("authorize", _authorize)
 
 
-def _handoff(job, inputs, sha, tag):
+def _handoff(job, inputs, sha, tag, guid):
+    # The restore phase opened this alert. Close it first: if GitHub does not answer, a repeated run comes here again.
+    alerts.resolve("restore-pending", job.target, "restore-" + guid)
     deploy.emit_manifest(job, sha, tag, job.source, (now() + HANDOFF_WINDOW).isoformat())
     if inputs["drill"]:
         stage, cleanup = drill_lines(job.target)
@@ -1212,7 +1214,7 @@ def _authorize(job):
             _restore_evidence(job, status_value, vm, fence)
         deploy.tag_readback(t, {"sf-approved-sha": sha})
         job.line("authorize: already published")
-        return _handoff(job, inputs, sha, tag)
+        return _handoff(job, inputs, sha, tag, vm["vmId"])
     if approved:
         raise deploy.refused("destination-authorized-elsewhere", "the destination carries another sf-approved-sha")
     # Step 4.
@@ -1228,6 +1230,8 @@ def _authorize(job):
             and last.get("candidate_sha") == sha)
     if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
+    if not done:
+        runcmd.require_source(t)  # before a credential, a backup or the upgrade; deploy._run checks again just before the fetch
     deploy.start_services(job, vm, fenced=True)
     if done:
         job.line("upgrade to the source release already awaiting handoff")
@@ -1262,7 +1266,7 @@ def _authorize(job):
     deploy.tag_readback(t, {"sf-approved-sha": sha})
     job.line("sf-approved-sha published on " + t + ": " + sha)
     job.line(MOVE_JOURNAL_NOTICE)
-    _handoff(job, inputs, sha, tag)
+    _handoff(job, inputs, sha, tag, vm["vmId"])
 
 
 # ---------------------------------------------------------------- release-source and cutover (6.8)

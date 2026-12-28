@@ -338,7 +338,10 @@ contract maximum; exit outcomes come from the contract. Readiness maps running
 or unknown cloud-init to retry-later; error, missing key or unavailable agent
 to agent-unavailable; a digest mismatch refuses. `runcmd.require_source` refuses `source-mismatch`
 before each agent fetch and each `sfctl upgrade`, and once before an upgrade changes anything, when the host's `source` is not the verified
-`workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`. Recipient reads always use the
+`workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`.
+The re-authorization of a restored host and `ph-move phase=authorize` make that first check before they deliver a
+credential, take a backup or upgrade. If the run had started the VM, its cleanup still starts the services and tries the
+backup before the stop. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
 All kit commands use `/opt/software-factory/current` (`$KIT` below), the link to the
@@ -883,7 +886,8 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   its SHA (otherwise `reauthorize-release-mismatch`): first data backup, kit at
   the release with its journal completed, port scan, then `sf-approved-sha`
   with readback, `install-complete-<vmGuid>`, and the `restore-pending` alert
-  resolved. While the flag is False a restored VM carries no `sf-approved-sha`,
+  resolved. Every restore keys that alert by the VM's GUID, so a repeated restore updates the same alert;
+  after a move's restore, `ph-move phase=authorize` resolves it. While the flag is False a restored VM carries no `sf-approved-sha`,
   the run raises `restore-pending`, ph-deploy refuses `restore-required`, and
   ph-ops only deallocates it. So no workflow takes its first data backup or
   upgrades it (ADR step 6) until a reviewed PR turns the flag on.
