@@ -477,6 +477,10 @@ refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses yo
 Go on only when Q-D, C1, P1, the restore drill, the alert drills and the self-tests have all passed, and you have prepared for a lost
 login. This is a pilot: put only data on the server that you can lose.
 
+**With v0.11.0 or older, [install a later release](upgrade.md) first.** The self-tests of these releases cannot all pass, because
+test 1 always says `unavailable`. About 5 days after the last run of the upgrade, do the [self-tests](#run-the-self-tests) again with
+the new release.
+
 ## More checks for later
 
 You do not need these for the start. Do them when their time comes.

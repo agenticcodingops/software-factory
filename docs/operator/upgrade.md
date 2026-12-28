@@ -243,8 +243,35 @@ upgrade: **what you changed after it is lost.** Only `ph-deploy` goes back to `<
    `tags: sf-recovery-sha and sf-recovery-until removed` and `rollback: complete`. The server then runs the old release, and `ph-power`
    works again.
 
-If the run stops, look for its message in the table of [C3](live-checks.md#c3-roll-back-inside-the-recovery-window). `recovery-expired`
-means that the 24 hours are over: go on with steps 6 and 7, and report the problem.
+If the run stops, look for its message in the table of [C3](live-checks.md#c3-roll-back-inside-the-recovery-window). For
+`recovery-expired`, do the next section.
+
+### If the rollback stops with `recovery-expired`
+
+The 24 hours are over. The run changed nothing on the server, which still has the new release. But `ph-deploy.yml` now names the old
+release, and step 7 works only when it names the new one. So first put the new release back:
+
+1. In `<instance-dir>`, change the `uses:` line again:
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/restore-<new-tag>
+   sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-deploy\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<new-sha> # <new-tag>|' .github/workflows/ph-deploy.yml
+   rm .github/workflows/ph-deploy.yml.bak
+   git diff --stat
+   ```
+
+   Expected: one file, with one line changed. If you removed the two `vm_size` parts for the rollback, put them back too.
+2. Commit it, open a pull request, and [review and merge](first-install.md#review-and-merge) it:
+
+   ```sh
+   git commit -am "chore: put <new-tag> back"
+   git push origin chore/restore-<new-tag>
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/restore-<new-tag> --fill
+   ```
+
+   The merge starts a run of `ph-deploy` that stops with `default-target-missing`: close its issue.
+3. Go on with steps 6 and 7, and report the problem. In step 6, `<run-id>` is still the run of step 4.
 
 ### After step 7 there is no way back
 

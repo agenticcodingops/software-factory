@@ -369,13 +369,14 @@ This can happen because of a budget, a missing payment method or an outage at Gi
 What to do:
 
 1. Look at **Budgets and alerts** as above, and at [GitHub Status](https://www.githubstatus.com/). Solve the reason.
-2. If it takes longer than a day, decide if the server may go on. To stop it without the workflows:
+2. If it takes longer than a day, decide if the server may go on. You can stop it without the workflows, but this takes no backup
+   first:
 
    ```sh
    az vm deallocate --ids <vm-id>
    ```
 
-   This takes no backup first. `<vm-id>` is the output of
+   `<vm-id>` is the output of
    `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
 3. When the workflows run again, start the server with `ph-power`. This renews the credential and takes a backup.
 

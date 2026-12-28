@@ -166,15 +166,16 @@ in to the host while the destroy runs.
 Use this for a first install that has joined and cannot be finished yet, for example because it needs a
 fix. If its applications were never started, you can
 [remove it](#remove-a-first-install-that-stopped) instead. Azure turns it off at `shutdown_time` every day, but each
-`ph-deploy` run turns it on again and leaves it on. To stop paying for compute at once:
+`ph-deploy` run turns it on again and leaves it on.
+
+Do not use this command before the join: remove that host instead, as above. After the join, to stop paying for compute at once:
 
 ```sh
 az vm deallocate --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
 ```
 
 The disks and the public IP address still cost money. When you can go on, dispatch `ph-deploy` as in
-[B2](first-deploy.md#b2-dispatch-and-approve): it starts the VM again. Do not do this before the join:
-remove that host instead, as above.
+[B2](first-deploy.md#b2-dispatch-and-approve): it starts the VM again.
 
 ## After an unprotected-disk notice
 
@@ -283,6 +284,12 @@ the vault stay. Park only if you plan to wait for #123 and #124 to bring this ho
 accept paying for the disk until then.
 
 ### Park the server
+
+**Do not park a first install that stopped.** If it has joined the tailnet, the park leaves a disk that no workflow can remove.
+[Remove it](#remove-a-first-install-that-stopped) instead.
+
+If the server was in use, a workflow can still destroy it after the park, but only while the final backup of the park is less than
+24 hours old ([Destroy a parked server](#destroy-a-parked-server)).
 
 ```sh
 gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
