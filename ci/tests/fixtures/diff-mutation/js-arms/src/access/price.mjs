@@ -57,3 +57,11 @@ export function pick(order, keys) {
   return need(order)
     [keys.secret];
 }
+
+export function parts(order) {
+  const {
+    number,
+    limit: other,
+  } = need(order);
+  return [number, other];
+}

@@ -187,6 +187,10 @@ function probe(text, wanted) {
       if (lists[node.type] === key) {
         // A function declaration works wherever it stands, also after a return.
         if (!/^(FunctionDeclaration|EmptyStatement)$/.test(declared.type)) unit(child, 'statement');
+        // The names in `const { a, b } = value()` have a value only after the whole statement.
+        const patterns = declared.type === 'VariableDeclaration' ? declared.declarations.map(row => row.id)
+          : declared.type === 'ExpressionStatement' && plain(declared.expression).type === 'AssignmentExpression' ? [plain(declared.expression).left] : [];
+        for (const row of patterns) if (/Pattern$/.test(row.type)) units.push({ line: 0, kind: 'statement', at: child.end, from: row.start, to: row.end });
       } else if (/Statement$/.test(node.type) && ['consequent', 'alternate', 'body'].includes(key) && node.type !== 'LabeledStatement') {
         if (!/^(BlockStatement|FunctionDeclaration)$/.test(child.type)) unit(child, 'branch');
       } else if ((node.type === 'ConditionalExpression' && key !== 'test') || (node.type === 'LogicalExpression' && key === 'right') ||
@@ -241,7 +245,7 @@ function probe(text, wanted) {
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
     } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}${field}${id}=(${count},void 0);`]);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
-    else if (kind === 'shorthand') edits.push([at, 1, -end, `${name}:(${count},`], [end, 0, -at, ')']);
+    else if (kind === 'shorthand') edits.push([at, 1, -end, `[${JSON.stringify(name)}]:(${count},`], [end, 0, -at, ')']);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
   // At one place, close the inner parts first, and open the outer ones first.
