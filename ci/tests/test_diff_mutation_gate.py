@@ -283,6 +283,9 @@ class StrykerTests(GateTestCase):
         node, = [step for step in workflow["jobs"]["gate"]["steps"] if step.get("uses", "").startswith("actions/setup-node@")]
         self.assertEqual(node["if"], "${{ steps.scope.outputs.javascript == 'true' }}")
         self.assertEqual(node["with"]["package-manager-cache"], "false")
+        sandbox, = [step for step in workflow["jobs"]["gate"]["steps"] if "apt-get install" in step.get("run", "")]
+        self.assertIn("bubblewrap", sandbox["run"])
+        self.assertEqual(sandbox["if"], node["if"])
 
     def test_mixed_runtime_change_is_refused_before_consumer_setup(self):
         result = self.gate(self.change({"src/shop/price.py": CHANGED, "src/price.js": "export const a = true;"}))

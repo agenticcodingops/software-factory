@@ -140,7 +140,7 @@ It keeps static mutants and leaves type checks alone. Neither a consumer Stryker
 `Stryker disable` is refused. Plain whole-line comment changes can skip the tool.
 Ambiguous text, such as a line inside a template string, still goes through planning.
 
-The job needs Linux with Bubblewrap and working user namespaces. Consumer setup runs
+The job needs Linux with working user namespaces. The workflow installs Bubblewrap if it is missing. Consumer setup runs
 in a separate copy with network access. Only its local `node_modules` directory is kept.
 Tests get a fresh project copy, private processes, an empty home and no network.
 They cannot write to the gate checkout or its result directory. A report planted in

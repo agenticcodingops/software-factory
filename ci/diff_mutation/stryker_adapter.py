@@ -50,8 +50,6 @@ class Stryker(Adapter):
         return Inspection(change.path, changed=ranges, units=anchors, before=source)
 
     def prepare(self, context):
-        if not shutil.which("bwrap"):
-            raise GateError("install bubblewrap on the Linux runner to isolate JavaScript tests")
         context.node = Path(shutil.which("node") or "/missing/node").resolve()
         tool = context.folder / "tool"
         tool.mkdir()
