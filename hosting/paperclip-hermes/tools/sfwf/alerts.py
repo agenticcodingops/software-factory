@@ -99,4 +99,4 @@ def from_kit_stderr(target, stderr, *, key="kit"):
     if isinstance(stderr, str) and any(line.startswith("ops-alert:") for line in stderr.splitlines()):
         # Host stderr may contain secret material; use a fixed notification body.
         open_or_update("rollback-failed", target, key, "Host kit requires operator attention",
-                       "The kit reported an ops-alert. Inspect the private host journal.")
+                       "The kit reported an ops-alert. What to do: docs/operator/alerts.md, rollback-failed.")

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 import uuid
 
 import cost_fixture
@@ -1015,6 +1016,47 @@ class OpsTests(Fixture, unittest.TestCase):
 
 
 REAL_HEALTH = runcmd.health  # the fixture replaces it
+
+
+class CauseTests(Fixture, unittest.TestCase):
+    """Status says why a check failed, in words of this code only."""
+
+    def setUp(self):
+        self.setup_fixture()
+
+    def line(self, error):
+        run = ops.Run("primary", "ph-ops.yml", lambda: self.now)
+        run.duty("start", mock.Mock(side_effect=error))
+        self.assertTrue(run.failed)
+        return run.lines[-1]
+
+    def test_a_failed_check_names_its_outcome_and_reason(self):
+        for error, cause in (
+                (context.WorkflowError("stop-failed", "deallocation not confirmed"), "stop-failed: deallocation not confirmed"),
+                (context.WorkflowError("start-failed", "VM did not become running"), "start-failed: VM did not become running"),
+                (context.WorkflowError("recipient-unproven", "recipient re-entry limit"), "recipient-unproven: recipient re-entry limit"),
+                (context.WorkflowError("login-failed"), "login-failed"),
+                (urllib.error.HTTPError("https://example.test/private", 429, "private", {}, None), "HTTP 429"),
+                (cost.CostAuthz("cost-authz"), "CostAuthz"),
+                (KeyError("example-private"), "KeyError")):
+            with self.subTest(cause=cause):
+                self.assertEqual(self.line(error), "start: failed: " + cause)
+
+    def test_a_failed_check_never_shows_other_text(self):
+        for hidden in ("config/targets/primary.json", "00000000-0000-0000-0000-000000000000", "operator@example.com", "token=abc",
+                       "https://example.test", "example1", "two  spaces", "a line\nmore", "<!-- /sf-status -->", "x" * 61, "", None):
+            with self.subTest(hidden=hidden):
+                self.assertEqual(self.line(context.WorkflowError("refused", hidden, "the guidance")), "start: failed: refused")
+                self.assertEqual(self.line(context.WorkflowError(hidden, hidden)), "start: failed: no reason that can be shown")
+        self.assertEqual(self.line(RuntimeError("example private text")), "start: failed: RuntimeError")
+        self.assertEqual(self.line(urllib.error.HTTPError("https://example.test", "private", "private", {}, None)), "start: failed: HTTPError")
+
+    def test_the_status_issue_holds_the_cause(self):
+        with mock.patch.object(azure, "vm_show", side_effect=context.WorkflowError("azure-error", "CLI request failed")):
+            with self.assertRaises(context.WorkflowError):
+                ops.ops("primary")
+        self.assertIn("VM observation: failed: azure-error: CLI request failed", self.status_text())
+        self.assertNotIn("journal", self.status_text())
 
 
 class UpdateTests(Fixture, unittest.TestCase):

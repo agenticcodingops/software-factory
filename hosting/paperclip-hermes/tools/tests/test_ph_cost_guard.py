@@ -1,6 +1,8 @@
 """Authoritative cost queries and fail-closed configuration/authorization."""
 
 from datetime import timedelta
+import email.message
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.response
 
 import cost_fixture
 from test_ph_ops import Fixture, RESOURCE
@@ -322,6 +325,86 @@ class CostTests(Fixture,unittest.TestCase):
                 for call in patch.call_args_list:
                     self.assertEqual(call.args[1]["state"],"closed")
                     self.assertIn("Closed: this target has no VM",call.args[1]["body"])
+
+
+class BusyTests(Fixture,unittest.TestCase):
+    """HTTP 429 through the real transport: the run asks again, and a 429 that stays is never a run within the budget."""
+
+    def setUp(self):
+        self.setup_fixture()
+        self.actual=self.rg=1;self.busy={};self.requests=[];self.waited=[]
+        self.patch(mock.patch.object(config,"host",return_value={"resource_group_name":"rg-example","subscription_id":"fixture-subscription"}))
+        self.patch(mock.patch.object(azure,"az",return_value={"accessToken":"fixture"}))
+        self.patch(mock.patch.object(cost,"forecast",side_effect=lambda t,b:cost._management(t,"forecast",b)))
+        self.patch(mock.patch.object(cost.urllib.request.OpenerDirector,"open",lambda _,request,timeout:self.answer(request)))
+        self.patch(mock.patch.object(cost,"waits",getattr(cost,"waits",None),create=True))  # each Run sets its own
+        self.patch(mock.patch("sys.stderr",io.StringIO()))
+
+    def answer(self,request):
+        body=json.loads(request.data)
+        kind="forecast" if "/forecast?" in request.full_url else "rg" if "filter" in body["dataset"] else "subscription"
+        self.requests.append(kind)
+        if self.busy.get(kind,0):
+            self.busy[kind]-=1
+            headers=email.message.Message();headers["x-ms-ratelimit-microsoft.costmanagement-entity-retry-after"]="20"
+            raise urllib.error.HTTPError(request.full_url,429,"Too Many Requests",headers,io.BytesIO(b"{}"))
+        value=cost_fixture.forecast(body,self.forecast) if kind=="forecast" else response(self.rg if kind=="rg" else self.actual)
+        return urllib.response.addinfourl(io.BytesIO(json.dumps(value).encode()),email.message.Message(),request.full_url,200)
+
+    def wait(self,seconds):
+        self.waited.append(seconds)
+        self.now+=timedelta(seconds=seconds)
+
+    def guard(self,**kw):
+        self.log.clear();self.writes.clear();self.requests.clear();self.waited.clear();self.power_state="running"
+        try:return ops.cost_guard("primary",sleep=self.wait,**kw)
+        except context.WorkflowError as exc:
+            self.assertEqual(exc.outcome,"ops-failed");return None
+
+    def cleared(self):
+        return [v[1] for v in self.log if v[0]=="resolve" and v[1][0]=="cost-forecast"]
+
+    def test_a_busy_api_delays_the_cost_check_and_changes_no_result(self):
+        for kind in ("subscription","rg","forecast"):
+            for high in (False,True):
+                with self.subTest(kind=kind,high=high):
+                    self.busy={kind:2};self.rg=100 if high and kind!="forecast" else 1;self.forecast=951 if high and kind=="forecast" else 1
+                    self.assertIsNotNone(self.guard())
+                    self.assertEqual((self.requests.count(kind),self.waited[:2]),(3,[20,20]))
+                    self.assertEqual(("deallocate",) in self.log,high)
+                    self.assertEqual("cost-forecast" in self.alert_kinds(),high and kind=="forecast")
+
+    def test_an_api_that_stays_busy_is_never_a_run_within_the_budget(self):
+        for kind in ("subscription","rg","forecast"):
+            with self.subTest(kind=kind):
+                self.busy={kind:99}
+                self.assertIsNone(self.guard())  # The run fails.
+                self.assertEqual((self.requests.count(kind),self.waited),(7,[20]*6))
+                self.assertIn("cost-forecast",self.alert_kinds());self.assertEqual(self.cleared(),[])
+                self.assertIn("evaluation failed closed",self.status_text())
+                self.assertNotIn(("deallocate",),self.log)
+                self.assertNotIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
+
+    def test_a_forecast_that_stays_busy_does_not_stop_the_threshold_from_stopping_the_vm(self):
+        self.busy={"forecast":99};self.rg=100
+        self.assertIsNone(self.guard())
+        self.assertIn(("deallocate",),self.log);self.assertIn("cost-forecast",self.alert_kinds())
+
+    def test_one_run_waits_two_minutes_for_all_its_requests_and_the_next_run_starts_again(self):
+        self.busy={"subscription":3,"rg":3,"forecast":1}
+        self.assertIsNone(self.guard());self.assertEqual(self.waited,[20]*6)
+        self.busy={"subscription":3,"rg":3}
+        self.assertIsNotNone(self.guard());self.assertEqual(self.waited,[20]*6)
+
+    def test_the_known_deadline_of_the_run_ends_the_waits(self):
+        self.busy={"subscription":99}
+        self.assertIsNone(self.guard(deadline=self.now+timedelta(seconds=50)))
+        self.assertEqual(self.waited,[20,20]);self.assertIn("cost-forecast",self.alert_kinds())
+
+    def test_ops_reports_a_forecast_that_stays_busy(self):
+        self.busy={"forecast":99};self.power_state="running"
+        with self.assertRaises(context.WorkflowError):ops.ops("primary",sleep=self.wait)
+        self.assertEqual(self.waited,[20]*6);self.assertIn("cost-forecast",self.alert_kinds());self.assertEqual(self.cleared(),[])
 
 
 class CostHTTPTests(FakeAPITestCase):

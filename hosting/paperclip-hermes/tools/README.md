@@ -1109,6 +1109,10 @@ and an exact first-line marker. Human issues and embedded copied markers are
 never rewritten. Alert text/reasons escape HTML comment starts. Status text
 rejects both opening and closing section delimiters before making API calls.
 
+A check of `ph-ops`, `ph-power`, `ph-cost-guard` or `ph-backup-verify` that fails writes `<check>: failed: <cause>`. The cause
+is the outcome and the reason of a `WorkflowError`, each one only when it has nothing but words, or the status of an HTTP error,
+or else the type of the exception. It never holds the text of an exception, host stderr or guidance.
+
 Residual risk: Status updates are read-modify-write without an atomic Issues API
 compare-and-swap. Each update reads the issue again and merges its section once
 more when it is missing or different, at most 3 writes in all. A concurrent
@@ -1160,7 +1164,11 @@ SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storagese
 The key starts 5 minutes in the past, for hosts with a slow clock, so a 7-day SAS ends 5 minutes early.
 Cost query/forecast and Retail Prices fail on authorization errors (401/403),
 never treating them as zero. Query/forecast HTTP 204 returns `None` for no data,
-which callers must distinguish from zero spend. Cost requests reject every HTTP
+which callers must distinguish from zero spend. When Azure is busy (HTTP 429), the
+request is repeated after the longest wait that the retry headers of Cost Management
+or `Retry-After` ask for, or after 15 seconds without one: at most 60 seconds for one
+wait, 2 minutes for one run, and never past a known deadline of the run. A 429 that
+stays is an error, never zero spend. Cost requests reject every HTTP
 redirect, including HTTPS cross-host and HTTPS-to-HTTP redirects, so bearer
 headers are never forwarded to another hop. Retail pagination requires the same
 scheme, hostname, effective port and path; HTTPS `:443` is equivalent to an
