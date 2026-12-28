@@ -92,4 +92,4 @@ If you connect more, for example a chat service or a tool for an agent, add its 
 
 The reasons and more sources are in [ADR 0003](../adr/0003-hosting-options.md#company-data-and-gdpr).
 
-**Next:** the [first install](../operator/first-install.md) · [All documentation](../README.md)
+**Next:** [Security around the agents](../threat-model.md)

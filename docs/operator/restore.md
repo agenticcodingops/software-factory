@@ -606,7 +606,7 @@ You install the release that **made the backup**. A kit only restores a backup o
    issue. If you have set `default_target`, reject that run.
 
    The other steps of Part A belong to the whole instance. Do not repeat them.
-8. Do the [first deploy](first-deploy.md) from B1 to B3a. From here on, `<target>` and `<target-rg>` on that page mean
+8. Do the [Create the server](first-deploy.md) from B1 to B3a. From here on, `<target>` and `<target-rg>` on that page mean
    `<new-target>` and `<new-target-rg>`. Skip "First sign-in": the restore replaces this empty installation.
 9. Do [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) and
    [C1](live-checks.md#c1-finalize-the-first-install) for the new target. The branch `chore/ops-callers` can still exist

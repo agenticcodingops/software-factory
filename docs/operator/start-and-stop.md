@@ -68,4 +68,4 @@ that sees it.
 To change the times: `daily_run_hours` is in `config/instance.tfvars.json`. For `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
 
-**Next:** during the install, [Prove that it works](live-checks.md). Later, [Renew what expires](renewals.md).
+**Next:** if this is your first install, [Prove that it works](live-checks.md)

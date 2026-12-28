@@ -90,7 +90,7 @@ flowchart TD
 
 Sources for each step: Renovate and the gate ([renovate/README.md](../../renovate/README.md); [release-notes-gate.yml](../../.github/workflows/release-notes-gate.yml)); merge conditions ([ADR 0001, Upgrades step 4](../adr/0001-azure-deployment.md#upgrades)); release ([release.yml](../../.github/workflows/release.yml)); instance merge and deploy steps ([ADR 0001, Upgrades step 5](../adr/0001-azure-deployment.md#upgrades); [deploy.py](../../hosting/paperclip-hermes/tools/sfwf/deploy.py)); the handoff and its last run ([bootstrap README, Deploy handoff](../../hosting/paperclip-hermes/bootstrap/README.md#deploy-handoff)).
 
-**A first install is different.** It takes two `ph-deploy` runs, each with its own approval. Run 1 creates the host and joins it to the tailnet. Then it stops on purpose and ends red, because only you may enter the two secrets on the host. Run 2 starts the applications and takes the first backup ([First deploy](../operator/first-deploy.md)).
+**A first install is different.** It takes two `ph-deploy` runs, each with its own approval. Run 1 creates the host and joins it to the tailnet. Then it stops on purpose and ends red, because only you may enter the two secrets on the host. Run 2 starts the applications and takes the first backup ([Create the server](../operator/first-deploy.md)).
 
 ## What calls what on the host
 
@@ -117,7 +117,7 @@ Agents may dispatch some workflows. "Agents never approve" ([ADR 0001, Workflows
 | 5 | **[HUMAN]** CODEOWNER review of instance `.github/**`, `config/**` and every caller change. A person who works alone can opt in to merging their own pull requests | Operator or second person | [Who approves a review](../operator/first-install.md#who-approves-a-review); [Working alone](../../hosting/paperclip-hermes/rulesets/README.md#working-alone) | Code |
 | 6 | **[HUMAN]** Authorize the four ops refs of each release within the 24-hour recovery window | Owner | [First deploy, B6](../operator/first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) | Code |
 | 7 | **[HUMAN]** Review and merge the tailnet hardening PR before any host joins | Operator | [First install, A13](../operator/first-install.md#a13-tailnet-baseline-and-hardening) | Code |
-| 8 | **[HUMAN]** Type `DESTROY <target>` before a host and its data disk are removed. The run takes a fresh verified backup first, or needs the receipt of one. Only a first install whose applications never started needs no backup | Operator | [Teardown](../operator/teardown.md#destroy-the-host) | Code |
+| 8 | **[HUMAN]** Type `DESTROY <target>` before a host and its data disk are removed. The run takes a fresh verified backup first, or needs the receipt of one. Only a first install whose applications never started needs no backup | Operator | [Remove the server](../operator/teardown.md#destroy-the-host) | Code |
 | 9 | **[HUMAN]** Keep the backup key (an `age` private key) in a password manager; run `sf restore-assist` during a restore | Operator | [First install, A9](../operator/first-install.md#a9-create-the-backup-key-age-key); [ADR 0001, decision 8](../adr/0001-azure-deployment.md#decisions) | Code; the restore of a backup by workflow is switched off |
 | 10 | **[HUMAN]** Opt-in overrides: `--accept-vault-risk`, `override_cost`, `override_replace`, `allow_stale_backup`, `accept_runner_exposure` | Operator | [ADR 0001, decisions 2, 8, 13; Upgrades](../adr/0001-azure-deployment.md#decisions) | Code |
 | 11 | **[HUMAN]** Apply rulesets and install the Renovate app (GitHub settings) | Operator | [First install, A11](../operator/first-install.md#a11-rulesets-and-the-merge-gate-rulesets); [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md) | Code for the rulesets; the app is installed by hand |
@@ -126,4 +126,4 @@ Agents may dispatch some workflows. "Agents never approve" ([ADR 0001, Workflows
 | 14 | **[HUMAN]** Provision the `RELEASE_PLEASE_TOKEN` machine-user secret | Operator | [Release token and rulesets](../ci.md#release-token-and-rulesets) | Yes; releases work since 2026-12-06 ([evidence](evidence.md#releases)) |
 | 15 | **[HUMAN]** Merge `ph-*.yml` changes when the org cannot enforce the required workflow | Operator | [ADR 0001, decision 11](../adr/0001-azure-deployment.md#decisions) | Code |
 
-**Next:** [Limits](limits.md) · [All documentation](../README.md)
+**Next:** [Limits](limits.md)

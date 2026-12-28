@@ -22,7 +22,7 @@ These are questions that this repository cannot answer. They go to the author of
 
 1. What does a running instance cost per month? The ADR's figures are UK retail estimates ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
 2. How long does a restore take on a real host, and how much recent work does it lose? CI times a backup and a restore of a small test dataset on a runner ([Backup and restore times](../ci.md#backup-and-restore-times)). The kit asks the operator to record both values for pilot check 8 ([kit README](../../hosting/paperclip-hermes/kit/README.md#what-is-not-recovered)). No record is in the repository.
-3. How long does a first install take? The guide says that nobody has measured one, and gives a cautious allowance ([First deploy](../operator/first-deploy.md)).
+3. How long does a first install take? The guide says that nobody has measured one, and gives a cautious allowance ([Create the server](../operator/first-deploy.md)).
 4. What are the results of the ADR's live self-tests 1 to 9 and of the P1 denial test? None has run ([ADR 0001, Workflows](../adr/0001-azure-deployment.md#workflows)).
 5. How much did the automated reviews cost, in money or subscription usage?
 6. How long did each work package take in human time, and how much of it was review and approval?

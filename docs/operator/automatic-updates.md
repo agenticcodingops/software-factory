@@ -69,7 +69,7 @@ The issue `host-update: <target>` is open. Nothing goes back to the old version 
 tries again.
 
 1. Check that the apps open. If they do not, run [`ph-power` with `action=start`](start-and-stop.md#start-it), also if the server is
-   on. If the server cannot be reached, see [Break glass](break-glass.md#first-look-for-a-simple-cause).
+   on. If the server cannot be reached, see [You are locked out](break-glass.md#first-look-for-a-simple-cause).
 2. Look for the reason on the server:
 
    ```sh

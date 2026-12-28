@@ -33,7 +33,7 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
 
 This is final for a host that has a backup: afterwards `ph-deploy` refuses a new install of the same target
 with `restore-required`, and no workflow of this release can restore the backup (#123, #124). You can only restore
-it by hand, on a new server under another target name: [Restore](restore.md).
+it by hand, on a new server under another target name: [Get a working server back](restore.md).
 
 1. Check the host is healthy and initialized (it must be running a completed install). A live VM
    takes its own final backup; do not pass `backup_receipt`.
@@ -156,7 +156,7 @@ in to the host while the destroy runs.
    `trust ... --remove-target`: that would remove the target's access to Azure. If you already
    committed the line, remove it first. Move the instance to the fixed release
    ([how](first-deploy.md#b4-when-the-run-stops)), then dispatch `ph-deploy` as in
-   [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
+   [Create the server](first-deploy.md). Expected: `first install: fresh; VM absent`.
 
 > **Report back** ([without private names](README.md#how-to-report)): the date and time of the run, the `destroy authorized:` line and every `NOTICE` or `refused:`
 > line.

@@ -94,10 +94,10 @@ The bootstrap connects your GitHub organization, your Azure subscriptions and yo
 
 ## 4. Deploying Paperclip and Hermes
 
-Follow [First deploy](../operator/first-deploy.md) after the bootstrap. A first install is two runs of `ph-deploy`, each with its own approval. The first run stops on purpose and ends red. You then enter two secrets on the host, and the second run finishes the install.
+Follow [Create the server](../operator/first-deploy.md) after the bootstrap. A first install is two runs of `ph-deploy`, each with its own approval. The first run stops on purpose and ends red. You then enter two secrets on the host, and the second run finishes the install.
 
 You need a release later than v0.9.0. v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
 
-**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Teardown](../operator/teardown.md) for how to remove the host, and [Remove everything](../operator/remove-everything.md) for the rest.
+**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Remove the server](../operator/teardown.md) for how to remove the host, and [Remove everything](../operator/remove-everything.md) for the rest.
 
-**Next:** [CI, local checks and releases](../ci.md) · [All documentation](../README.md)
+**Next:** [CI, local checks and releases](../ci.md)

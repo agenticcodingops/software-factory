@@ -10,7 +10,7 @@ Read this page before you install. It says what this project does not do yet. If
 
 **You need a release later than v0.9.0.** v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
 
-**These features are switched off.** Their code is in the repository, but a constant in the code keeps each one off until its live check is done ([Before a flag is turned on](../operator/before-flags.md)). The workflows stop with a named refusal instead.
+**These features are switched off.** Their code is in the repository, but a constant in the code keeps each one off until its live check is done ([Features that are switched off](../operator/before-flags.md)). The workflows stop with a named refusal instead.
 
 | What you cannot do yet | What happens | Issue |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ These checks need a real deployment, so they are still open:
 - Budgets: whether forecast alerts drive action groups, and whether `BillingMonth` works for the offer, are unverified ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 - Paperclip image provenance and tag immutability are unconfirmed: upstream signs its `master` images, not its release images ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 
-The operator guide collects the checks that a first install can settle: [Live checks](../operator/live-checks.md) and [Alert drills](../operator/alert-drills.md).
+The operator guide collects the checks that a first install can settle: [Prove that it works](../operator/live-checks.md) and [Prove that the alerts work](../operator/alert-drills.md).
 
 ## Known constraints in the design
 
@@ -59,11 +59,11 @@ What the design does not cover:
 
 - **One Entra tenant for a vault move.** The new vault must be in the same tenant as the old one and as every active host ([Vault migration, Run order](../../hosting/paperclip-hermes/bootstrap/README.md#run-order)). Hosts can be in at most one tenant other than the vault's ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)).
 - **By default it is not a 24/7 service.** The host stops every day: soon after it has run for `daily_run_hours` (8 in the template, 14 at most), or at `shutdown_time` if that comes first. If the normal stop is missed, `ph-ops` stops the host as a backstop: up to two hours late by day and up to eight hours late at night, plus the time the run needs, unless `shutdown_time` comes earlier. No schedule starts it again: you do that with `ph-power` ([First deploy, B6](../operator/first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step); [ops.py](../../hosting/paperclip-hermes/tools/sfwf/ops.py)).
-- **A mode for 24 hours a day exists, but it is not supported yet.** The setting `always_on` has only offline tests. It has never run on a real Azure server, and its live check is open ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). Also with this mode ([Run the server 24 hours a day](../operator/always-on.md)):
+- **A mode for 24 hours a day exists, but it is not supported yet.** The setting `always_on` has only offline tests. It has never run on a real Azure server, and its live check is open ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). Also with this mode ([Run it 24 hours a day](../operator/always-on.md)):
   - the apps pause every night for the backup. Nobody has measured for how long;
   - the host stops, and stays off, when nobody approves a renewal within 30 days, or when a cost limit is reached. If a `ph-ops` run cannot read the settings from GitHub, it uses the daily stop and can stop the host too. No workflow starts it again; `ph-ops` only opens the issue `host-off`;
   - when GitHub Actions does not run, there is no check of the backups, no stop at the expiry date and no alert, and `shutdown_time` no longer protects you. Only the Azure budgets still act ([what you lose](../operator/cost.md#when-github-actions-does-not-run)).
-- **Changing the size of the host has never run on a real Azure server.** One approved run can do it, since v0.11.0. The apps are away meanwhile, and nobody has measured for how long. If Azure cannot provide the new size, the run goes back to the old one. If that fails too, the host stays off until you start it. Only x64 sizes of the families Basv2, Dasv5 and Easv5 are accepted ([Change the size](../operator/change-size.md); [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)).
+- **Changing the size of the host has never run on a real Azure server.** One approved run can do it, since v0.11.0. The apps are away meanwhile, and nobody has measured for how long. If Azure cannot provide the new size, the run goes back to the old one. If that fails too, the host stays off until you start it. Only x64 sizes of the families Basv2, Dasv5 and Easv5 are accepted ([Change the server size](../operator/change-size.md); [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)).
 - **The host can reboot at about 04:00 local time**, only when a security update needs it. Since v0.12.0, it skips the night while a backup, a restore or an upgrade runs. This is true for all hosts, and it has not been tested on a real server ([details](../operator/automatic-updates.md#the-server-can-reboot-at-night)).
 - **Docker and Tailscale update by themselves once a day**, since v0.12.0. This is offline-tested only, not on a real Azure server. A new Docker version restarts the apps, and it can be newer than the one that we tested. After a failed update nothing goes back to the old version: `ph-ops` opens an issue ([details](../operator/automatic-updates.md#docker-and-tailscale-update-by-themselves)).
 - **Only the same release can finish an interrupted first install** ([First deploy, B4](../operator/first-deploy.md#b4-when-the-run-stops)).
@@ -109,7 +109,7 @@ All of these were open on 2026-12-28. The link shows the state now.
 | [211](https://github.com/agenticcodingops/software-factory/issues/211) | The mode for 24 hours a day: what must be proven on a real server |
 | [212](https://github.com/agenticcodingops/software-factory/issues/212) | Changing the size of the host: what must be proven on a real server |
 | [186](https://github.com/agenticcodingops/software-factory/issues/186) | The stop by an Azure budget takes no backup. The missing mail is solved in the code |
-| [187](https://github.com/agenticcodingops/software-factory/issues/187) | After the first deploy, `ph-tailnet-import` cannot repair the policy of the tailnet. [Break glass](../operator/break-glass.md) has another way, which nobody has tried on a real tailnet |
+| [187](https://github.com/agenticcodingops/software-factory/issues/187) | After the first deploy, `ph-tailnet-import` cannot repair the policy of the tailnet. [You are locked out](../operator/break-glass.md) has another way, which nobody has tried on a real tailnet |
 | [200](https://github.com/agenticcodingops/software-factory/issues/200) | No workflow deletes a server that another one replaced. The status `fenced` alone does not stop every start: [the restore guide](../operator/restore.md#cases-1-and-2-make-a-replacement-server) also locks the old server and rejects its waiting runs |
 | [280](https://github.com/agenticcodingops/software-factory/issues/280) | Two risks that the operator of this project must accept or change: new versions of actions, Terraform and npm packages have no waiting time, and a hacked server could hide that its backups stopped |
 | [283](https://github.com/agenticcodingops/software-factory/issues/283) | Install, upgrade, rollback, park and destroy must be proven on a real server |
@@ -123,4 +123,4 @@ All of these were open on 2026-12-28. The link shows the state now.
 
 MIT License ([LICENSE](../../LICENSE)). [PROVENANCE.md](../../PROVENANCE.md) says where the code came from.
 
-**Next:** [Company data and AI providers](company-data.md), or [Cost](../operator/cost.md) · [All documentation](../README.md)
+**Next:** [Company data and AI providers](company-data.md)
