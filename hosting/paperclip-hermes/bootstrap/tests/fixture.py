@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import sys
 import zipfile
 import uuid
@@ -751,17 +752,28 @@ if exe == 'az':
              'immutabilityPolicy': {'policyMode': None, 'expiryTime': None} if os.environ.get('NO_WORM') else
                  {'policyMode': os.environ.get('WORM_MODE', 'locked'), 'expiryTime': os.environ.get('WORM_EXPIRY', '2099-01-01T00:00:00+00:00')}})
     if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': '20', 'currentValue': '4'}, {'name': {'value': 'standardBASv2Family'}, 'limit': '12', 'currentValue': '0'}])
+    if args[:3] == ['rest', '--method', 'post'] and '/providers/Microsoft.CostManagement/' in arm:
+        # COST_BUSY is the number of cost requests that Azure answers with 429, for each of the two kinds.
+        kind = arm.rsplit('/', 1)[1]; busy = state.get('cost_busy', {})
+        if busy.get(kind, 0) < int(os.environ.get('COST_BUSY', 0)):
+            state['cost_busy'] = {**busy, kind: busy.get(kind, 0) + 1}; write(DB, state)
+            if os.environ.get('SIGNAL_BUSY'):  # One second later, when bootstrap has this answer and waits.
+                subprocess.Popen(['sh', '-c', f'sleep 1; kill -TERM {os.getppid()}'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+            sys.exit('ERROR: Too Many Requests({"error":{"code":"429","message":"Too many requests. Please retry."}})')
     if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/providers/Microsoft.CostManagement/query'):
         sys.stdin.read()
         if os.environ.get('NO_COST') == 'new': sys.exit('ERROR: Not Found({"error":{"code":"SubscriptionNotFound"}})')
-        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied"}})')
+        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied","message":"' + SECRET + '"}})')
+        if os.environ.get('NO_COST') == 'offline': sys.exit("ERROR: HTTPSConnectionPool(host='management.azure.com', port=443): " + SECRET)
         out({'properties': {'rows': [], 'columns': [{'name': 'PreTaxCost', 'type': 'Number'}, {'name': 'Currency', 'type': 'String'}]}})
     if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/forecast'):
         sys.stdin.read()
         if os.environ.get('NO_COST') == 'new': sys.exit('ERROR: Not Found({"error":{"code":"SubscriptionNotFound"}})')
         if os.environ.get('NO_COST') == 'actual':
             out({'properties': {'rows': [[10, 'Actual'], [5, 'Actual']], 'columns': [{'name': 'Cost', 'type': 'Number'}, {'name': 'CostStatus', 'type': 'String'}]}})
-        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied"}})')
+        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied","message":"' + SECRET + '"}})')
+        if os.environ.get('NO_COST') == 'offline': sys.exit("ERROR: HTTPSConnectionPool(host='management.azure.com', port=443): " + SECRET)
         # Too little cost history. `az rest` prints the reason and then the body of the answer.
         if os.environ.get('NO_COST') == 'error': sys.exit('ERROR: Failed Dependency({"error":{"code":"FailedDependency"}})')
         if os.environ.get('NO_COST'): out(b'', raw=True)  # HTTP 204
