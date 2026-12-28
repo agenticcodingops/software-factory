@@ -5,17 +5,16 @@ behaves differently, stop and report it.
 
 ## The first install, in this order
 
-The boxes say where you work. The words on the arrows say what must be true before you go on.
+This is where you work, and where you wait. The table below has the pages.
 
 ```mermaid
 flowchart TD
-    A["Your computer: accounts, tools, budget,<br/>and your instance repository<br/>First install, up to A5"] --> B["Your computer: create the vault and<br/>the identities, connect Tailscale<br/>First install, A6 to A13"]
-    B -->|"ph-plan is green"| C["GitHub: approve run 1<br/>First deploy, B1 to B3"]
-    C -->|"the run ends red: expected"| D["The server, over Tailscale:<br/>enter two secrets<br/>First deploy, B3a"]
-    D --> E["GitHub: approve run 2<br/>First deploy, B3a"]
-    E -->|"the run ends green"| F["Your browser: sign in<br/>First deploy, B5"]
-    F -->|"within 24 hours after run 2"| G["GitHub: allow the ops workflows<br/>First deploy, B6"]
-    G --> H["Live checks, then real data"]
+    A["Your computer: prepare, steps A1 to A13"] --> B["GitHub: approve run 1"]
+    B -->|"ends red: expected"| C["The server: enter two secrets"]
+    C --> D["GitHub: approve run 2"]
+    D -->|"ends green"| E["Your browser: sign in"]
+    E --> F["GitHub: allow the ops workflows, within 24 hours"]
+    F --> G["Live checks, then real data"]
 ```
 
 | Step | Page |
