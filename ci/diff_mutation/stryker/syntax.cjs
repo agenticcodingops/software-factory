@@ -11,7 +11,7 @@ const typed = /^(ParenthesizedExpression|TS(As|Satisfies|NonNull)Expression|TSTy
 const inner = node => typed.test(node.type) ? inner(node.expression) : node;
 // Parentheses show in the tree when they change it. An empty statement in a list, such as the semicolon after a function, does nothing.
 function shape(node) {
-  return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined
+  return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined : typeof value === 'bigint' ? `${value}n`
     : Array.isArray(value) ? value.filter(item => item?.type !== 'EmptyStatement') : plain(value));
 }
 
@@ -110,7 +110,8 @@ function probe(text, wanted) {
   const tree = syntaxTree(text, { tokens: true });
   const firstWord = {}; // after the operators of the line
   for (const token of tree.tokens) {
-    if (token.type.label && token.type.label !== 'eof' && /[\p{L}\p{N}_$"'`[{]/u.test(text.slice(token.start, token.end))) {
+    if (token.type.label && token.type.label !== 'eof' && !['in', 'instanceof'].includes(token.type.label) &&
+        /[\p{L}\p{N}_$"'`[{]/u.test(text.slice(token.start, token.end))) {
       firstWord[token.loc.start.line] ??= token.start;
     }
   }
@@ -122,9 +123,14 @@ function probe(text, wanted) {
   const named = node => node.type === 'AssignmentExpression' && /^(module\s*\.\s*)?exports$/.test(text.slice(node.left.start, node.left.end));
   const units = [];
   const unit = (node, kind, at = node.start, end = node.end, line = node.loc.start.line) => units.push({ line, kind, at, end, from: node.start, to: node.end });
-  // A function or class without a name takes the name of its variable, and a counter around it would change that name.
-  const wrap = node => {
-    if (!/^(Function|ArrowFunction|Class)Expression$/.test(inner(node).type)) unit(node, 'expression');
+  // In these places a function or class without a name takes the name of its variable, and a counter around it would change that.
+  // The body of a function has its own counter. A class has none, so there its line counts as not run.
+  const wrap = (node, parent) => {
+    const names = /^(VariableDeclarator|ObjectProperty|Assignment(Expression|Pattern)|Class(Private|Accessor)?Property)$/.test(parent.type);
+    const type = names && inner(node).type;
+    if (type === 'ClassExpression' && /^(\|\||&&|\?\?)=$/.test(parent.operator ?? '||=')) {
+      if (!/^(VariableDeclarator|Class)/.test(parent.type)) unit(node, 'never');
+    } else if (!/^(Function|ArrowFunction|Class)Expression$/.test(type)) unit(node, 'expression');
   };
   const entry = (block, owner = block) => {
     const last = block.directives?.at(-1);
@@ -141,7 +147,7 @@ function probe(text, wanted) {
       const open = tree.tokens.find(token => token.type.label === '(' && token.start >= before.end);
       if (/Call/.test(node.type) && node.callee.type !== 'Import' && begins(first.start)) units.push({ line: first.loc.start.line, kind: node.arguments.length ? 'call,' : 'call', at: open.end, end: open.end, from: first.start, to: open.end });
       // Not a part of its own line, but around the lines in it.
-      for (const child of node.arguments) if (child.type !== 'SpreadElement' && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) unit(child, 'expression', child.start, child.end, 0);
+      for (const child of node.arguments) if (child.type !== 'SpreadElement') unit(child, 'expression', child.start, child.end, 0);
     } else if (node.computed) {
       unit(node.property, 'expression', node.property.start, node.property.end, begins(first.start) ? first.loc.start.line : 0);
     } else if (begins(node.property.start) || begins(first.start)) {
@@ -181,7 +187,7 @@ function probe(text, wanted) {
         ? { kind: 'statement', at: body.start + 1 } : { kind: 'branch', at: body.start, end: body.end } });
     }
     // The case before can fall through, and then this value is never compared.
-    if (node.type === 'SwitchCase' && node.test) wrap(node.test);
+    if (node.type === 'SwitchCase' && node.test) wrap(node.test, node);
     for (const [key, child] of children(node)) {
       const declared = child.type.startsWith('Export') ? child.declaration ?? child : child;
       if (lists[node.type] === key) {
@@ -198,15 +204,18 @@ function probe(text, wanted) {
           (node.type === 'ForStatement' && key !== 'init') || (node.type === 'DoWhileStatement' && key === 'test') ||
           (node.type === 'OptionalMemberExpression' && key === 'property' && node.computed) ||
           (node.type === 'AssignmentPattern' && key === 'right') || (/^Class(Private|Accessor)?Property$/.test(node.type) && key === 'value')) {
-        wrap(child);
-      } else if (values[node.type] === key && child.type !== 'SpreadElement' && child.start <= firstWord[child.loc.start.line] && firstWord[child.loc.start.line] < child.end) {
-        wrap(child);
-      } else if (((node.type === 'ObjectProperty' && key === 'value' && parent.type === 'ObjectExpression') || node.type === 'VariableDeclarator' && key === 'init') &&
-          firstWord[node.loc.start.line] === node.start && !lists.exported?.includes(node) && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) {
-        // The name begins the line, and an earlier part of the list can throw.
-        units.push({ line: node.loc.start.line, kind: node.shorthand ? 'shorthand' : 'expression', at: child.start, end: child.end, from: node.start, to: node.end, name: child.name });
+        wrap(child, node);
+      } else if ((values[node.type] === key || (key === 'value' && node.computed && parent.type === 'ObjectExpression')) && child.type !== 'SpreadElement' && child.start <= firstWord[child.loc.start.line] && firstWord[child.loc.start.line] < child.end) {
+        wrap(child, node);
+      } else if (node.type === 'VariableDeclarator' && key === 'init' && firstWord[node.loc.start.line] === node.start &&
+          !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) {
+        // The name begins the line, and an earlier variable can throw.
+        unit(child, 'expression', child.start, child.end, node.loc.start.line);
+      } else if (node.type === 'ObjectExpression' && child.type === 'ObjectProperty' && lists.exported !== node) {
+        // An earlier entry can throw. A spread of null adds nothing to the object.
+        unit(child, 'entry', child.start, child.end, firstWord[child.loc.start.line] === child.start ? child.loc.start.line : 0);
       }
-      if (named(node) && key === 'right' && child.type === 'ObjectExpression') lists.exported = child.properties;
+      if (named(node) && key === 'right' && child.type === 'ObjectExpression') lists.exported = child;
       walk(child, node);
     }
   })(tree.program, tree);
@@ -245,7 +254,7 @@ function probe(text, wanted) {
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
     } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}${field}${id}=(${count},void 0);`]);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
-    else if (kind === 'shorthand') edits.push([at, 1, -end, `[${JSON.stringify(name)}]:(${count},`], [end, 0, -at, ')']);
+    else if (kind === 'entry') edits.push([at, 1, -end, `...(${count},null),`]);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
   // At one place, close the inner parts first, and open the outer ones first.

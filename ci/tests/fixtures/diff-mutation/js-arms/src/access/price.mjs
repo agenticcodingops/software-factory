@@ -65,3 +65,12 @@ export function parts(order) {
   } = need(order);
   return [number, other];
 }
+
+export function entry(order, keys) {
+  return {
+    number: need(order).number,
+    [
+      keys.secret
+    ]: () => 1n,
+  };
+}
