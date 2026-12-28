@@ -258,7 +258,7 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 | Somebody uses the identity of the Logic App for something else (E) | It can only read and switch off servers, in the resource group of this server. `trust` refuses a role in the host file that has other rights | [bootstrap.bats][bats]: `trust refuses a host deallocator role that is not an SF VM Deallocator custom role`. **Live: open** |
 | The cost goes on while GitHub Actions does not run (D) | The budgets call the Logic App. Without it they only send mails, and only the daily stop of Azure is left. So `always_on`, which has no daily stop, is then refused | (plan) [host.tftest.hcl][host] and [host-no-webhook.tftest.hcl][hostnowebhook]: `billing_month_and_override_budget`; [test_always_on.py][alwayson]: `test_the_settings_that_it_needs`. **Live: open**, no budget has stopped a real server yet |
 
-**Next:** [Choose your budget](operator/cost.md)
+**Next:** [See all the steps](operator/README.md)
 
 [actions]: ../hosting/paperclip-hermes/tools/tests/test_actions_policies.py
 [adr]: adr/0001-azure-deployment.md

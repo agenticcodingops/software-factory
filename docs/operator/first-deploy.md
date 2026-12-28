@@ -556,4 +556,4 @@ Now here: [Renew the GitHub token](renewals.md#renew-the-github-token).
 
 Now here: [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).
 
-**Next:** when the install is complete, [Prove that it works](live-checks.md)
+**Next:** when the install is complete, [Start and stop the server](start-and-stop.md)
