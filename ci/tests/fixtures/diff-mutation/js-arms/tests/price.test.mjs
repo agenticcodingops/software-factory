@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fee, level, numbers, open, owner, price } from '../src/access/price.mjs';
+import { fee, level, numbers, open, owner, pick, price } from '../src/access/price.mjs';
 
 test('others pay the usual price', () => {
   assert.equal(price({ vip: false }, 7), 7);
@@ -9,4 +9,5 @@ test('others pay the usual price', () => {
   assert.equal(level(0), 2);
   assert.deepEqual(numbers([]), []);
   assert.throws(() => open(null), /no order/);
+  assert.throws(() => pick(null, {}), /no order/);
 });

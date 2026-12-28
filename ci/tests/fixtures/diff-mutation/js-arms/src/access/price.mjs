@@ -52,3 +52,8 @@ export function open(order) {
   return need(order)
     .pin;
 }
+
+export function pick(order, keys) {
+  return need(order)
+    [keys.secret];
+}

@@ -52,3 +52,8 @@ export function open(order) {
   return need(order)
     .key;
 }
+
+export function pick(order, keys) {
+  return need(order)
+    [keys.name];
+}

@@ -133,17 +133,17 @@ function probe(text, wanted) {
   // `a?.b` can skip the rest of its chain, with the arguments, and in `a().b` the call can throw. A line that begins with a later
   // part of a chain needs its own counter.
   const optional = node => {
-    const call = node.type === 'OptionalCallExpression';
+    const call = !/Member/.test(node.type);
     const before = call ? node.typeArguments ?? node.typeParameters ?? node.callee : node.object;
     const first = tree.tokens.find(token => token.type.label && token.start >= (call ? node.callee : before).end);
     const begins = place => firstWord[text.slice(0, place).split('\n').length] === place;
     if (call) {
       const open = tree.tokens.find(token => token.type.label === '(' && token.start >= before.end);
-      if (begins(first.start)) units.push({ line: first.loc.start.line, kind: node.arguments.length ? 'call,' : 'call', at: open.end, end: open.end, from: first.start, to: open.end });
+      if (/Call/.test(node.type) && node.callee.type !== 'Import' && begins(first.start)) units.push({ line: first.loc.start.line, kind: node.arguments.length ? 'call,' : 'call', at: open.end, end: open.end, from: first.start, to: open.end });
       // Not a part of its own line, but around the lines in it.
       for (const child of node.arguments) if (child.type !== 'SpreadElement' && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) unit(child, 'expression', child.start, child.end, 0);
     } else if (node.computed) {
-      if (begins(first.start)) unit(node.property, 'expression', node.property.start, node.property.end, first.loc.start.line);
+      unit(node.property, 'expression', node.property.start, node.property.end, begins(first.start) ? first.loc.start.line : 0);
     } else if (begins(node.property.start) || begins(first.start)) {
       const line = begins(node.property.start) ? node.property.loc.start.line : first.loc.start.line;
       // No counter can stand before a private name, so its line counts as not run.
@@ -169,7 +169,7 @@ function probe(text, wanted) {
       entry(node);
     }
     if (node.type === 'CatchClause') entry(node.body, node);
-    if (/^Optional(Member|Call)Expression$/.test(node.type) || (node.type === 'MemberExpression' && !node.computed &&
+    if (/^(Optional(Member|Call)|Call|New)Expression$/.test(node.type) || (node.type === 'MemberExpression' &&
       node.property.type !== 'PrivateName' && node.object.type !== 'Super' && !/^(module|exports)$/.test(node.object.name))) optional(node);
     // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
     if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract) unit(node, node.static ? 'static field' : 'field');
@@ -195,7 +195,7 @@ function probe(text, wanted) {
           (node.type === 'OptionalMemberExpression' && key === 'property' && node.computed) ||
           (node.type === 'AssignmentPattern' && key === 'right') || (/^Class(Private|Accessor)?Property$/.test(node.type) && key === 'value')) {
         wrap(child);
-      } else if (values[node.type] === key && child.type !== 'SpreadElement' && firstWord[child.loc.start.line] === child.start) {
+      } else if (values[node.type] === key && child.type !== 'SpreadElement' && child.start <= firstWord[child.loc.start.line] && firstWord[child.loc.start.line] < child.end) {
         wrap(child);
       } else if (((node.type === 'ObjectProperty' && key === 'value' && parent.type === 'ObjectExpression') || node.type === 'VariableDeclarator' && key === 'init') &&
           firstWord[node.loc.start.line] === node.start && !lists.exported?.includes(node) && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) {
@@ -226,6 +226,8 @@ function probe(text, wanted) {
     });
   }
   const edits = [];
+  let field = '#__sfField';
+  while (text.includes(field)) field += '_';
   for (const { id, kind, at, end, name, dot } of chosen.values()) {
     const mark = JSON.stringify(`${input.number}:${id}\n`);
     // counters.cjs gives the first way. The second one is for a process that a test starts with other Node options. With Node's
@@ -237,7 +239,7 @@ function probe(text, wanted) {
     else if (kind === 'property') {
       if (dot !== null) edits.push([dot, 1, 0, '', 1]);
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
-    } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}#__sfField${id}=(${count},void 0);`]);
+    } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}${field}${id}=(${count},void 0);`]);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
     else if (kind === 'shorthand') edits.push([at, 1, -end, `${name}:(${count},`], [end, 0, -at, ')']);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);

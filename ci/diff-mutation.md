@@ -192,7 +192,8 @@ A survivor key is `path::js#anchor-change`. The anchor hashes the first source l
 configuration with such a key, so take these keys out in a change of its own before you go back to one.
 For equal lines in a file the anchor also has a short digest of the two lines with text above and below, such as `~550c4ed0`. When these
 are equal too, it ends with the number of the line and how many there are, such as `~550c4ed0~1of2`. So a new line cannot use an entry
-that was accepted for an equal one. A change of the lines around an equal line ends its entry, and the gate reports it as stale. Remove
+that was accepted for an equal one. A change of the lines around an equal line ends its entry, and the gate reports it as stale.
+An entry belongs to the text, not to the function around it: code that moves with the same text around it keeps its entry. Remove
 the entry in the same change, and add the new key when the gate prints it for a later change of that line.
 A change of only the comment on a line also changes its key: put the new key in place of the old one in the same change.
 The second digest covers the mutator, replacement, columns and source lines.
