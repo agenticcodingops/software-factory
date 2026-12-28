@@ -607,8 +607,18 @@ The operator completes these steps:
 
    Give the agent one small task. Expected: the run succeeds, the usage page of your ChatGPT
    plan moves, and the usage page of the OpenAI API does not. Nobody has recorded this on a
-   real host yet. If the run stops with an error about a sandbox, a namespace or `bwrap`,
-   stop and report it. Do not turn the sandbox off.
+   real host yet.
+
+   **Codex's own sandbox is off here, and it cannot start.** Paperclip creates a `codex_local`
+   agent with `dangerouslyBypassApprovalsAndSandbox: true`. Leave this setting as it is. With
+   `false`, Codex starts each command in its sandbox, and that fails with
+   `bwrap: No permissions to create a new namespace`: the system call filter of Docker refuses it.
+   Tested on 2026-12-28 with `codex sandbox` in the pinned image, with the limits of this kit, on
+   Docker Desktop. No agent run was tested.
+
+   The wall around the agent is the container. Do not weaken it to get the sandbox. The sandbox
+   stops a command from writing outside its folder, but the command can still read the login, the
+   other files and the environment of the container.
 
    In a ChatGPT Business workspace, Codex can cost more than the seat. After the included
    allowance, it can use the
