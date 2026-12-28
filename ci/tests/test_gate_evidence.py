@@ -10,8 +10,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ci import gate_evidence
-
+try:
+    from ci import gate_evidence
+except ImportError:  # Code before this tool: each test then fails in its own body.
+    gate_evidence = None
 
 ROOT = Path(__file__).resolve().parents[2]
 
