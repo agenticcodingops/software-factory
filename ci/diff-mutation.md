@@ -153,7 +153,8 @@ that comes out of a block comment counts as changed code.
 A moved bracket or semicolon can change what the lines around it do, and no mutant shows that. When unchanged lines are no longer inside
 the same unchanged block, or a line with only brackets changes the program by itself, that line is listed at T2 and fails at T3. The
 brackets of a new `if` or a new function do not count. Indent the lines that moved, so that the diff shows them as changed code, or add
-the key that the failure prints to `accepted_unmutated` first.
+the key that the failure prints to `accepted_unmutated` first. When the same line stands inside and after a block, Git can match the wrong
+one, and an honest change can then look like a moved bracket.
  When such a neighbour has a mutant that no test
 detects, the change can fail for a test that was missing before. When the neighbours have no mutants, the removal is only listed.
 A test of the neighbours cannot show what the removed code did. Code that a change replaces with other code is not listed as removed,
@@ -199,7 +200,8 @@ The gate checks keys anchored on added or removed lines and keys for deleted fil
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
 throw when it recognizes a mutant. A test that compares the source text of a function
 or the value of `NODE_OPTIONS` fails with the counters. A process that a test starts with Node's `--permission` cannot count, so lines
-that run only there are `(not run)`.
+that run only there are `(not run)`. A line that begins with a private name in an optional chain, such as `.#key` after `a?.b`, is always
+`(not run)`: put it on the line before.
 StrykerJS reads each file as a module. A CommonJS file with a `return` outside of a function or an old octal number such as `0644` cannot
 be read: write that line in another way, or exclude the file.
 Node finds the names of `module.exports = { a, b }` in the source text. When the change touches that list, StrykerJS puts a switch

@@ -7,6 +7,8 @@ const ts = /\.[cm]?ts$/.test(input.path);
 const declarationFile = /\.d\.[cm]?ts$/.test(input.path);
 const metadata = new Set(['start', 'end', 'loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments']);
 const plain = node => node?.type === 'ParenthesizedExpression' ? plain(node.expression) : node;
+const typed = /^(ParenthesizedExpression|TS(As|Satisfies|NonNull)Expression|TSTypeAssertion)$/; // Node runs only what is in them
+const inner = node => typed.test(node.type) ? inner(node.expression) : node;
 // Parentheses show in the tree when they change it. An empty statement in a list, such as the semicolon after a function, does nothing.
 function shape(node) {
   return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined
@@ -38,8 +40,9 @@ function inspect(text) {
   const special = [];
   const statements = [];
   const values = new Set();
+  const kinds = {}; // what a block belongs to, by where it begins
   const empty = []; // `[]` and `{}` as values have only brackets, and still are code
-  (function walk(node) {
+  (function walk(node, parent) {
     const kind = specialKind(node);
     if (kind) {
       special.push([node.start, node.end, kind]);
@@ -49,9 +52,10 @@ function inspect(text) {
       statements.push([node.loc.start.line, node.loc.end.line, node.type]);
     }
     if (/^(Object|Array)Expression$/.test(node.type)) values.add(node.start);
+    if (node.type === 'BlockStatement') kinds[node.start] = /Function|Method/.test(parent.type) ? 'function' : parent.type;
     if (node.elements?.length === 0 || (node.type === 'ObjectExpression' && !node.properties.length)) empty.push(node.loc.start.line);
-    children(node).forEach(([, child]) => walk(child));
-  })(tree.program);
+    children(node).forEach(([, child]) => walk(child, node));
+  })(tree.program, tree);
   const lines = {};
   const marks = new Set(); // every line with a token, also one with only brackets
   for (const token of tree.tokens) {
@@ -71,7 +75,7 @@ function inspect(text) {
     const label = token.type.label;
     const line = token.loc.start.line;
     if (!['{', '${', '(', '[', '}', ')', ']'].includes(label)) continue;
-    const end = { line, label, value: values.has(token.start), index: seen[line] = (seen[line] ?? 0) + 1 };
+    const end = { line, label, value: values.has(token.start), kind: kinds[token.start], index: seen[line] = (seen[line] ?? 0) + 1 };
     if (['}', ')', ']'].includes(label)) pairs.push({ open: open.pop(), close: end });
     else open.push(end);
   }
@@ -120,7 +124,7 @@ function probe(text, wanted) {
   const unit = (node, kind, at = node.start, end = node.end, line = node.loc.start.line) => units.push({ line, kind, at, end, from: node.start, to: node.end });
   // A function or class without a name takes the name of its variable, and a counter around it would change that name.
   const wrap = node => {
-    if (!/^(Function|ArrowFunction|Class)Expression$/.test(plain(node).type)) unit(node, 'expression');
+    if (!/^(Function|ArrowFunction|Class)Expression$/.test(inner(node).type)) unit(node, 'expression');
   };
   const entry = (block, owner = block) => {
     const last = block.directives?.at(-1);
@@ -136,7 +140,7 @@ function probe(text, wanted) {
       const open = tree.tokens.find(token => token.type.label === '(' && token.start >= before.end);
       if (begins(first.start)) units.push({ line: first.loc.start.line, kind: node.arguments.length ? 'call,' : 'call', at: open.end, end: open.end, from: first.start, to: open.end });
       // Not a part of its own line, but around the lines in it.
-      for (const child of node.arguments) if (child.type !== 'SpreadElement' && !/^(Function|ArrowFunction|Class)Expression$/.test(plain(child).type)) unit(child, 'expression', child.start, child.end, 0);
+      for (const child of node.arguments) if (child.type !== 'SpreadElement' && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) unit(child, 'expression', child.start, child.end, 0);
     } else if (node.computed) {
       if (begins(first.start)) unit(node.property, 'expression', node.property.start, node.property.end, first.loc.start.line);
     } else if (begins(node.property.start) || begins(first.start)) {
@@ -165,6 +169,12 @@ function probe(text, wanted) {
     }
     if (node.type === 'CatchClause') entry(node.body, node);
     if (/^Optional(Member|Call)Expression$/.test(node.type)) optional(node);
+    // A class field without a value gets `undefined` as its value.
+    if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.value && !node.abstract) {
+      const sure = node.definite ? tree.tokens.find(token => token.type.label && token.start >= node.key.end && text[token.start] === '!') : null;
+      unit(node, 'field', text[node.end - 1] === ';' ? node.end - 1 : node.end);
+      units.at(-1).dot = sure?.start ?? null;
+    }
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
     else if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
@@ -220,6 +230,9 @@ function probe(text, wanted) {
     else if (kind === 'property') {
       if (dot !== null) edits.push([dot, 1, 0, '', 1]);
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
+    } else if (kind === 'field') {
+      if (dot !== null) edits.push([dot, 1, 0, '', 1]);
+      edits.push([at, 1, 0, `=(${count},void 0)`]);
     } else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
@@ -351,8 +364,8 @@ if (!onlyTypes && old.shape !== null) {
       if (was[index] && oldLines[was[index] - 1].trim() !== input.head.split('\n')[line - 1].trim() && alone(row)) moved.set(line, row);
     });
   }
-  // Each block must still hold the same unchanged code. A block whose first line changed is compared with the blocks that begin in
-  // the same hunk, and one of them must fit. Code that left a block is no surprise when a new block after its start holds it
+  // Each block must still hold the same unchanged code. A block whose first line changed is compared with the blocks of its kind that
+  // begin in the same hunk: in their order when there are as many as before, and otherwise one of them must fit. Code that left a block is no surprise when a new block after its start holds it
   // now, such as a new function, and the reverse for code that came in. The first line of such a block shows code. For an item
   // of a list, code in its hunk is enough.
   const hunkOf = side => new Map(input.hunks.flatMap(([base, oldCount, start, count], index) =>
@@ -368,8 +381,16 @@ if (!onlyTypes && old.shape !== null) {
   const later = (pair, than) => pair.open.line > than.open.line || (pair.open.line === than.open.line && pair.open.index > than.open.index);
   for (const was of old.pairs) {
     const place = kept.get(was.open.line);
-    const others = head.pairs.filter(({ open }) => place ? open.line === place && open.index === was.open.index
-      : newHunk.has(open.line) && newHunk.get(open.line) === oldHunk.get(was.open.line) && open.label === was.open.label && open.value === was.open.value);
+    let others = head.pairs.filter(({ open }) => place && open.line === place && open.index === was.open.index);
+    if (!place) {
+      const beside = (side, hunk, same) => side.pairs.filter(({ open }) => hunk.has(open.line) && hunk.get(open.line) === oldHunk.get(was.open.line) &&
+        open.label === was.open.label && open.value === was.open.value && (!same || open.kind === was.open.kind))
+        .sort((a, b) => a.open.line - b.open.line || a.open.index - b.open.index);
+      others = beside(head, newHunk, true);
+      const before = beside(old, oldHunk, true);
+      if (!others.length) others = beside(head, newHunk, false);
+      else if (was.open.kind && others.length === before.length) others = [others[before.indexOf(was)]];
+    }
     const fits = is => !code.some(([from, to]) => holds(was, from) ? !holds(is, to) && !fresh.some(pair => later(pair, is) && holds(pair, to))
       : holds(is, to) && !gone.some(pair => later(pair, was) && holds(pair, from)));
     if (!others.length || others.some(fits)) continue;

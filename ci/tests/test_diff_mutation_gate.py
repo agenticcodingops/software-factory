@@ -433,6 +433,21 @@ class StrykerReviewTests(GateTestCase):
         self.assertIn("--require=/counters.cjs", with_counters)
         self.assertIn("/counters.cjs", with_counters)
 
+    def test_a_pipe_in_place_of_the_counter_file_is_never_opened(self):
+        class Swapped(StrykerReplay):
+            def attempt(self, command, cwd, name, limit=None):
+                answer = super().attempt(command, cwd, name, limit)
+                if name == "node --test with counters":
+                    record = Path(command[command.index("/ran") - 1], "lines")
+                    record.unlink()
+                    os.mkfifo(record)
+                return answer
+
+        self.repo = self.folder / "swapped"
+        record = fixture.stryker_record("js-vip-covered")
+        result = self.gate(fixture.make("js-vip-covered", self.repo), replay=lambda seconds: Swapped(record))
+        self.assertEqual(result["verdict"], "pass", result)
+
     def test_the_counters_go_into_a_sandbox_folder_of_their_own(self):
         _, commands = self.scenario("js-vip-covered")
         with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]

@@ -258,14 +258,16 @@ class Stryker(Adapter):
                 answer = json.loads(self.parser(context, "add counters", request))
                 (workspace / path).write_bytes(answer["source"].encode())
                 counters.update({(path, int(line)): {f"{number}:{unit}" for unit in units} for line, units in answer["lines"].items()})
-            status, output = context.execute.attempt(self.command(context, workspace, self.tests, ran=ran), context.folder,
-                                                     "node --test with counters")
+            # Read from the file that is open since before the tests, not from the path: a test can put a pipe or a link there.
+            with open(Path(ran, "lines"), "x+b") as record:
+                status, output = context.execute.attempt(self.command(context, workspace, self.tests, ran=ran), context.folder,
+                                                         "node --test with counters")
+                record.seek(0)
+                seen = set(record.read(10_000_000).decode("utf-8", "replace").split())
             if status != 0 or output.partition("\n")[0] != "passed":
                 context.execute.show("node --test with counters", output[:4000])
                 raise GateError("node --test passes, but not when the gate adds counters to the changed lines. See the log. "
                                 "A test must not compare the source text of a function or the value of NODE_OPTIONS.")
-            record = Path(ran, "lines")
-            seen = set(record.read_text(encoding="utf-8").split()) if record.exists() else set()
         settled = []
         for gap in gaps:
             units = counters[gap.path, gap.lines[0]]

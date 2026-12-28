@@ -755,24 +755,58 @@
      "language": "javascript",
      "mutants": [
       {
-       "id": "1",
-       "mutatorName": "StringLiteral",
-       "replacement": "\"\"",
+       "id": "0",
+       "mutatorName": "ArrayDeclaration",
+       "replacement": "[\"Stryker was here\"]",
        "status": "Survived",
        "testsCompleted": 1,
        "location": {
         "end": {
-         "column": 23,
-         "line": 4
+         "column": 37,
+         "line": 1
         },
         "start": {
-         "column": 14,
-         "line": 4
+         "column": 35,
+         "line": 1
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 2
+        },
+        "start": {
+         "column": 7,
+         "line": 2
         }
        }
       }
      ],
-     "source": "export function close(user, log) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+     "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
     }
    },
    "schemaVersion": "1.0"
@@ -1369,7 +1403,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:420) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:419) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -1381,7 +1415,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:462) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:461) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -1393,7 +1427,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:504) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:503) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -2110,10 +2144,11 @@
       "10": "code",
       "13": "code",
       "14": "code",
-      "17": "code",
+      "15": "code",
       "18": "code",
       "19": "code",
-      "20": "code"
+      "20": "code",
+      "21": "code"
      },
      "hunks": [
       [
@@ -2130,14 +2165,14 @@
       ],
       [
        14,
-       1,
+       2,
        14,
-       1
+       2
       ],
       [
-       20,
+       21,
        1,
-       20,
+       21,
        1
       ]
      ],
@@ -2145,7 +2180,8 @@
       "3": "code",
       "9": "code",
       "14": "code",
-      "20": "code"
+      "15": "code",
+      "21": "code"
      },
      "removed": [],
      "hidden": [],
@@ -2164,11 +2200,12 @@
       13,
       14,
       15,
-      17,
+      16,
       18,
       19,
       20,
-      21
+      21,
+      22
      ],
      "brackets": []
     }
@@ -2194,7 +2231,7 @@
    ],
    "counters": [
     {
-     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  secret = ((globalThis.__sfRan??={})[\"0:2\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [((globalThis.__sfRan??={})[\"0:3\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,\"secret\")];\n}\n",
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  token=((globalThis.__sfRan??={})[\"0:2\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);\n  secret = ((globalThis.__sfRan??={})[\"0:3\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [((globalThis.__sfRan??={})[\"0:4\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,\"secret\")];\n}\n",
      "lines": {
       "3": [
        0
@@ -2205,8 +2242,11 @@
       "14": [
        2
       ],
-      "20": [
+      "15": [
        3
+      ],
+      "21": [
+       4
       ]
      }
     }
@@ -2273,7 +2313,7 @@
          "replacement": "items.length + 1",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 7,
+         "duration": 5,
          "location": {
           "end": {
            "column": 34,
@@ -2926,6 +2966,12 @@
      },
      "hunks": [
       [
+       1,
+       2,
+       1,
+       2
+      ],
+      [
        3,
        0,
        4,
@@ -2945,6 +2991,8 @@
       ]
      ],
      "oldKinds": {
+      "1": "code",
+      "2": "code",
       "12": "code"
      },
      "removed": [],
@@ -2983,6 +3031,35 @@
        "language": "javascript",
        "mutants": [
         {
+         "id": "1",
+         "mutatorName": "StringLiteral",
+         "replacement": "\"\"",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 4,
+         "location": {
+          "end": {
+           "column": 23,
+           "line": 4
+          },
+          "start": {
+           "column": 14,
+           "line": 4
+          }
+         }
+        }
+       ],
+       "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
          "id": "0",
          "mutatorName": "ArithmeticOperator",
          "replacement": "count - 2",
@@ -3001,7 +3078,7 @@
          }
         }
        ],
-       "source": "export function close(user, log) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+       "source": "export function close(user, log = []) {\n  if (user.admin) { // only admins\n    log.push('audit');\n    log.push('closing');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
       }
      },
      "schemaVersion": "1.0"

@@ -59,7 +59,7 @@
   "js-separator": {"before": ["js-separator-base"], "layers": ["js-separator"], "verdict": "fail", "reason": "use LF or CRLF", "exit": 1, "adapter": "javascript"},
   "js-workspace": {"before": ["js-workspace-base"], "layers": ["typescript", "js-workspace"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "setup": "npm ci --ignore-scripts --prefix packages/shop", "adapter": "javascript"},
   "js-types-only": {"layers": ["js-types-only"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0, "adapter": "javascript", "gaps": ["line 1: import", "line 1: type"]},
-  "js-arms": {"before": ["js-arms-base"], "layers": ["js-arms"], "verdict": "fail", "reason": "(not run)", "exit": 1, "adapter": "javascript", "gaps": ["? order.secret (not run)", "return order.secret; (not run)", "secret = String; (not run)", ".secret; (not run)"]},
+  "js-arms": {"before": ["js-arms-base"], "layers": ["js-arms"], "verdict": "fail", "reason": "(not run)", "exit": 1, "adapter": "javascript", "gaps": ["? order.secret (not run)", "return order.secret; (not run)", "secret = String; (not run)", ".secret; (not run)", "token; (not run)"]},
   "js-guard": {"before": ["js-guard-base"], "layers": ["js-guard"], "verdict": "fail", "reason": "T3: score", "exit": 1, "survivors": true, "adapter": "javascript", "gaps": ["old line 2: requireAdmin(user);"]},
   "js-element": {"before": ["js-element-base"], "layers": ["js-element"], "verdict": "fail", "reason": "T3: ", "exit": 1, "survivors": true, "adapter": "javascript", "gaps": ["old line 3: 'banned',"]},
   "js-callback": {"layers": ["js-callback"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "adapter": "javascript"},

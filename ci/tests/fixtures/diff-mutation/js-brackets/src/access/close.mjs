@@ -1,4 +1,4 @@
-export function close(user, log) {
+export function close(user, log = []) {
   if (user.admin) { // only admins
     log.push('audit');
     log.push('closing');
