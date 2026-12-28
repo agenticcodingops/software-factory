@@ -91,6 +91,7 @@ class StrykerReplay:
         self.record = record
         self.commands = []
         self.syntax = iter(record.get("syntax", ()))
+        self.counters = iter(record.get("counters", ()))
         self.plans = iter([record.get("plan"), *record.get("extra_plans", [])])
         self.statuses = iter(record.get("tests", ()))
 
@@ -103,11 +104,17 @@ class StrykerReplay:
             return self.record["baseline"]
         if name == "node --test":
             return next(self.statuses)
+        if name == "node --test with counters":
+            status, output, lines = self.record["ran"]
+            Path(command[command.index("/ran") - 1], "lines").write_text(lines, encoding="utf-8")
+            return status, output
         raise AssertionError(name)
 
     def __call__(self, command, cwd, name, stdin=""):
         if name == "parse JavaScript":
             return json.dumps(next(self.syntax))
+        if name == "add counters":
+            return json.dumps(next(self.counters))
         self.commands.append((name, command))
         if name == "Node version":
             return "v24.22.3"
@@ -315,13 +322,13 @@ class StrykerReviewTests(GateTestCase):
             self.assert_fails(result, "use LF or CRLF")
             self.assertEqual(self.replay.commands, [])
 
-    def test_v8_coverage_decides_the_unmutated_typescript_line(self):
+    def test_counters_decide_the_unmutated_typescript_line(self):
         for name, fails in (("js-vip-uncovered", True), ("js-vip-covered", False)):
             result, commands = self.scenario(name)
             row, = [row for row in result["not_mutated"] if "return order.secret" in row["code"]]
             self.assertEqual(row["fails"], fails)
-            baseline, = [cmd for stage, cmd in commands if stage == "node --test on original source"]
-            self.assertIn("NODE_V8_COVERAGE", baseline)
+            self.assertEqual(sum(stage == "node --test on original source" for stage, _ in commands), 1)
+            self.assertEqual(sum(stage == "node --test with counters" for stage, _ in commands), 1)
             self.assertEqual(sum(stage == "Stryker mutation plan" for stage, _ in commands), 1)
             self.assertFalse(any("value * 2" in row["code"] for row in result["not_mutated"]))
 
@@ -335,14 +342,14 @@ class StrykerReviewTests(GateTestCase):
         self.assertEqual(result["verdict"], "pass")
         row, = [row for row in result["not_mutated"] if "return order.secret" in row["code"]]
         self.assertEqual((row["tier"], row["fails"]), ("T2", False))
-        self.assertFalse(any("NODE_V8_COVERAGE" in cmd for _, cmd in runner.commands))
+        self.assertFalse(any(stage == "node --test with counters" for stage, _ in runner.commands))
 
     def test_equal_lines_have_distinct_mutant_keys(self):
         result, _ = self.scenario("js-registered")
         self.assertGreaterEqual(result["counts"]["killed"], 2)
         self.assertEqual(result["counts"]["runtime_error"], 0)
         adapter = cli.Stryker()
-        self.assertTrue(all(adapter.valid_key(f"src/a.ts::js#{'a' * 16}{n}-{'b' * 16}") for n in ("", "~1of2", "~12of30")))
+        self.assertTrue(all(adapter.valid_key(f"src/a.ts::js#{'a' * 16}{n}-{'b' * 16}") for n in ("", "~01234567", "~01234567~12of30")))
         self.assertFalse(adapter.valid_key(f"src/a.ts::js#{'a' * 16}~1-{'b' * 16}"))
 
     def test_adjacent_deletions_plan_once_and_list_both_statements(self):
@@ -397,67 +404,61 @@ class StrykerReviewTests(GateTestCase):
                 run = self.report("import test from 'node:test';\n" + body)
                 self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, "failed test"))
 
-    def covered(self, files):
-        """Run node --test with real V8 coverage, and return the parts of each file that ran."""
-        for name, content in files.items():
-            (self.folder / name).write_text(content, encoding="utf-8")
-        run = subprocess.run(["node", "--test", "--test-reporter=" + str(CI / "diff_mutation/stryker/reporter.mjs"), "suite.test.mjs"],
-                             capture_output=True, text=True, cwd=self.folder.resolve(),
-                             env={**os.environ, "NODE_V8_COVERAGE": str(self.folder / "coverage")})
-        verdict, _, payload = run.stdout.partition("\n")
-        self.assertEqual(verdict, "passed", run.stdout + run.stderr)
-        return json.loads(payload)
+    def test_a_time_limit_around_a_waiting_test_belongs_to_that_test(self):
+        never = "() => new Promise(done => setTimeout(done, 5000))"
+        for body, expected in ((f"describe('group', {{timeout: 200}}, () => {{ it('slow', {never}); }});", "failed test"),
+                               (f"describe('group', {{timeout: 200}}, () => {{ describe('inner', () => {{ it('slow', {never}); }}); }});",
+                                "failed test"),
+                               (f"test('parent', {{timeout: 200}}, async t => {{ await t.test('child', {never}); }});", "failed test"),
+                               ("describe('group', () => { before(() => { throw new Error('bad hook'); }); it('fine', () => {}); });", "error")):
+            with self.subTest(body=body):
+                run = self.report("import test, {before, describe, it} from 'node:test';\n" + body)
+                self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected), run.stdout)
 
-    def assert_ran(self, parts, source, word, expected):
-        place = source.index(word)
-        self.assertEqual(any(start <= place < end for start, end in parts), expected, word)
+    def test_the_counters_go_into_a_sandbox_folder_of_their_own(self):
+        _, commands = self.scenario("js-vip-covered")
+        with_counters, = [cmd for stage, cmd in commands if stage == "node --test with counters"]
+        place = with_counters.index("/ran")
+        self.assertEqual(with_counters[place - 2], "--bind")
+        for stage, cmd in commands:
+            self.assertEqual("/ran" in cmd, stage == "node --test with counters")
 
-    def test_coverage_sees_arms_branches_and_fields_that_did_not_run(self):
-        source = """export function price(order) {
-  if (order.vip)
-    return order.secret;
-  return order.member
-    ? order.low
-    : order.usual;
-}
-export class Account {
-  field = price;
-}
-"""
-        parts = self.covered({"price.mjs": source, "suite.test.mjs": "import test from 'node:test'; import {price} from './price.mjs';\n"
-                              "test('usual', () => { price({}); });"})["price.mjs"]
-        for word, expected in (("order.vip", True), ("order.secret", False), ("order.member", True), ("order.low", False),
-                               ("order.usual", True), ("field", False)):
-            self.assert_ran(parts, source, word, expected)
+    def test_tests_that_break_on_the_counters_do_not_pass(self):
+        self.repo = self.folder / "broken"
+        record = {**fixture.stryker_record("js-vip-covered"), "ran": [1, "failed test\n", ""]}
+        result = self.gate(fixture.make("js-vip-covered", self.repo), replay=lambda seconds: StrykerReplay(record))
+        self.assert_fails(result, "not when the gate adds counters")
 
-    def test_coverage_joins_every_copy_of_a_module(self):
-        source = "module.exports = n => {\n  if (n) return 'first';\n  return 'second';\n};\n"
-        suite = """import test from 'node:test'; import {createRequire} from 'node:module';
-const load = createRequire(import.meta.url);
-test('two copies', () => {
-  load('./copy.cjs')(true);
-  delete load.cache[load.resolve('./copy.cjs')];
-  load('./copy.cjs')(false);
-});
-"""
-        parts = self.covered({"copy.cjs": source, "suite.test.mjs": suite})["copy.cjs"]
-        for word in ("'first'", "'second'"):
-            self.assert_ran(parts, source, word, True)
+    def test_a_mutant_that_hangs_or_crashes_is_named(self):
+        self.repo = self.folder / "hang"
+        record = fixture.stryker_record("typescript")
+        record["tests"][1] = [None, ""]
+        result = self.gate(fixture.make("typescript", self.repo), replay=lambda seconds: StrykerReplay(record))
+        row, = result["undecided"]
+        self.assertEqual((row["path"], row["outcome"]), ("src/price.ts", "timeout"))
+        self.assertIn("in another way", (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
 
     def test_a_new_equal_line_cannot_use_an_accepted_entry(self):
         result, _ = self.scenario("js-equal")
         self.assertEqual(result["accepted"], [])
         survivor, = result["survivors"]
-        self.assertRegex(survivor["key"], "~1of2-")
+        self.assertRegex(survivor["key"], "~[0-9a-f]{8}-")
 
-    def test_an_entry_for_the_other_equal_line_stays_valid(self):
-        old, new = "a;\nif (x) {}\n", "if (x) {}\na;\nif (x) {}\n"
+    def test_the_name_of_an_equal_line_belongs_to_its_place(self):
+        # One equal line goes and another one comes: the number of them stays the same.
+        old, new = "if (x) {}\na;\nif (x) {}\nb;\n", "a;\nif (x) {}\nb;\nif (x) {}\n"
         adapter = cli.Stryker()
         found = adapter.inspect(cli.changes.Change("src/a.mjs", "T3", False, False, None, True, old.encode(), new.encode(),
-                                                   ((1, 1),), (), ("if (x) {}",), ((0, 0, 1, 1),)))
-        text = hashlib.sha256(b"if (x) {}").hexdigest()[:16]
-        for suffix, expected in (("", True), ("~1of2", True), ("~2of2", False)):
-            self.assertEqual(adapter.in_scope(f"src/a.mjs::js#{text}{suffix}-{'b' * 16}", [found], []), expected, suffix)
+                                                   ((4, 4),), ("if (x) {}",), ("if (x) {}",), ((1, 1, 0, 0), (4, 0, 4, 1))))
+        self.assertNotEqual(found.anchors[2], found.anchors[4])
+        self.assertTrue(all(anchor.startswith(found.anchors[2][:16] + "~") for anchor in (found.anchors[2], found.anchors[4])))
+        self.assertNotIn(found.anchors[4], found.old_anchors)
+        key = "src/a.mjs::js#{}-" + "b" * 16
+        for anchor in found.old_anchors - set(found.anchors.values()):
+            self.assertTrue(adapter.in_scope(key.format(anchor), [found], []), anchor)
+        self.assertTrue(adapter.in_scope(key.format(found.anchors[4]), [found], []))
+        found.quiet.add(found.anchors[4])  # what plan() does when only a comment changed on the line
+        self.assertFalse(adapter.in_scope(key.format(found.anchors[4]), [found], []))
 
     def test_a_change_without_mutants_prints_the_key_that_accepts_it(self):
         result, _ = self.scenario("js-none")

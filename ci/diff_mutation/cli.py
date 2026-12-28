@@ -309,6 +309,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
                   mutants_planned=len(planned), counts=rules.count(outcomes.values()), tier=max(tiers[m.path] for m in chosen))
     result["survivors"] = [{"key": m.key, "path": m.path, "line": m.line, "mutator": m.change, "tier": tiers[m.path],
                             "outcome": outcomes[m.key]} for m in chosen if outcomes[m.key] in ("survived", "no_coverage", "ignored")]
+    result["undecided"] = [{"key": m.key, "path": m.path, "line": m.line, "mutator": m.change, "tier": tiers[m.path],
+                            "outcome": outcomes[m.key]} for m in chosen if outcomes[m.key] in ("timeout", "compile_error", "runtime_error")]
     for path in sorted({mutant.path for mutant in chosen}):
         result["files"].append({"path": path, "tier": tiers[path],
                                 "counts": rules.count(outcomes[m.key] for m in chosen if m.path == path)})
@@ -329,7 +331,7 @@ def empty_result(options):
             "head_sha": options.head, "base_sha": options.base, "merge_base_sha": None, "effective_tier": None, "tier": None,
             "floor": None, "score": None, "strict_score": None, "counts": rules.count(()), "level": None, "mutants_run": 0,
             "mutants_planned": 0, "seed": options.seed, "selection": {}, "tool_versions": {}, "languages": [], "tiers": {},
-            "files": [], "survivors": [], "accepted": [], "later": [], "not_mutated": [], "skipped": [], "trust": TRUST}
+            "files": [], "survivors": [], "undecided": [], "accepted": [], "later": [], "not_mutated": [], "skipped": [], "trust": TRUST}
 
 
 def verdict_line(result):

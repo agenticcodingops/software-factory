@@ -64,5 +64,8 @@
   "js-element": {"before": ["js-element-base"], "layers": ["js-element"], "verdict": "fail", "reason": "T3: ", "exit": 1, "survivors": true, "adapter": "javascript", "gaps": ["old line 3: 'banned',"]},
   "js-callback": {"layers": ["js-callback"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "adapter": "javascript"},
   "js-equal": {"before": ["js-equal-base"], "layers": ["js-equal"], "verdict": "fail", "reason": "stale accepted survivor", "exit": 1, "survivors": true, "adapter": "javascript"},
-  "js-repair": {"before": ["js-repair-base"], "layers": ["js-repair"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "adapter": "javascript"}
+  "js-repair": {"before": ["js-repair-base"], "layers": ["js-repair"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "adapter": "javascript"},
+  "js-thrown": {"before": ["js-thrown-base"], "layers": ["js-thrown"], "verdict": "fail", "reason": "(not run)", "exit": 1, "adapter": "javascript", "gaps": ["return user.secret; (not run)"]},
+  "js-switched": {"before": ["js-switched-base"], "layers": ["js-switched"], "verdict": "pass", "reason": "code removed: old line 2: if (!user.admin) {", "exit": 0, "adapter": "javascript", "gaps": ["old line 3: throw new Error('admins only');"]},
+  "js-brackets": {"before": ["js-brackets-base"], "layers": ["js-brackets"], "verdict": "fail", "reason": "a bracket or semicolon moved", "exit": 1, "adapter": "javascript", "gaps": ["line 4: a bracket or semicolon moved"]}
 }

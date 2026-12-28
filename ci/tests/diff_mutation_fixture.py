@@ -113,6 +113,11 @@ def record(tool_env):
                     answers.setdefault("extra_plans", []).append(report)
                 else:
                     answers["plan"] = report
+            elif name == "add counters" and status == 0:
+                answers.setdefault("counters", []).append(json.loads(text))
+            elif name == "node --test with counters":
+                record = Path(command[command.index("/ran") - 1], "lines")
+                answers["ran"] = [status, text, record.read_text(encoding="utf-8") if record.exists() else ""]
             elif name == "node --test on original source":
                 answers["baseline"] = [status, text]
             elif name == "node --test":

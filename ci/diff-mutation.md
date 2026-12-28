@@ -137,15 +137,23 @@ Git and the parser agree on line numbers for LF and CRLF files.
 The pinned Babel parser compares both versions. Changes only to comments or layout have no mutants. When the old version cannot
 be parsed, for example because the change repairs it, all of its lines count as code. A new version that cannot be parsed fails.
 Imports and type-only declarations without mutants are listed. A change with only these parts is `not_applicable`.
-For other changed code, a line without its own mutant is listed at T2. At T3 the gate runs the original source once with
-`NODE_V8_COVERAGE`. The first word on the line must have run, in any test process and in any copy of the module. Otherwise the line fails.
-So an arm of `? :`, the line below an `if` without braces and a class field each count by themselves when they have their own line.
+For other changed code, a line without its own mutant is listed at T2. At T3 the gate puts counters into such lines and runs the tests
+once more. Each part that begins on the line and can be skipped must have run, in any test process and in any copy of the module.
+Otherwise the line fails. Such parts are a statement, an arm of `? :`, the right side of `||`, `&&`, `??` and of `??=`, a default value,
+a class field and the body of a function. So a line after a call that throws counts as not run, and so does the first line of a
+function that no test calls. `(ran)` still does not mean that a test checks the result of the line.
 A changed line where a multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
 A change of code with zero mutants fails in both tiers unless a reviewed entry covers it. The failure prints the key, such as
 `path::line#anchor`, for `accepted_unmutated` on the base branch.
 
 Where code went and no code came in its place, the gate lists each removed statement or line with `removed: true` and mutates
-the lines before and after it. This is also so when a comment now stands there. When such a neighbour has a mutant that no test
+the lines before and after it. This is also so when a comment now stands there, or when a new block comment goes around the code. Code
+that comes out of a block comment counts as changed code.
+
+A moved bracket or semicolon can change what the lines around it do, and no mutant shows that. When such a line changes the program by
+itself, it is listed at T2 and fails at T3. The brackets of a new `if` do not count, because they need that `if`. Write the change in
+another way, or add the key that the failure prints to `accepted_unmutated` first.
+ When such a neighbour has a mutant that no test
 detects, the change can fail for a test that was missing before. When the neighbours have no mutants, the removal is only listed.
 A test of the neighbours cannot show what the removed code did. Code that a change replaces with other code is not listed as removed,
 so also review removals in the diff.
@@ -170,23 +178,28 @@ The gate fixes one mutation switch in the source for that run. There is no activ
 mutant ID in the environment. The reporter reads events in the parent test runner.
 At least one registered test must pass on a control. A file that just loads, or only
 skipped or todo tests, cannot satisfy it. A registered test that fails counts as a kill when both controls pass: it throws, also in
-a callback, it leaves a rejected promise, or it passes its own time limit. Give a test that waits for a callback or an event a `timeout`:
-without one, a mutant that never calls back can hang the run and counts as a timeout of the gate.
+a callback, it leaves a rejected promise, or it passes its own time limit or that of the test or suite around it. Give a test that waits for a
+callback or an event a `timeout`: without one, a mutant that never calls back can hang the run and counts as a timeout of the gate.
+The summary names each mutant that timed out or broke the tests, and the log shows what the tests said.
 File load failures, failed hooks and crashes outside a test count as runtime errors. Node ignores a failing todo test.
 A failed control prints a bounded diagnostic with the file, test name and message in the job log. A suite that passes every mutant leaves every one survived.
 Without per-test coverage, an untested mutant is also reported as survived.
 
 A survivor key is `path::js#anchor-change`. The anchor hashes the first source line.
-For equal lines in a file the anchor also ends with the number of the line and how many there are, such as `~1of2`. So a new equal line
-ends every entry for that text, and the gate reports them as stale: it must not use an entry that was accepted for another line. In
-the same change, correct the numbers in the entries of the lines that did not change.
+For equal lines in a file the anchor also has a short digest of the two lines with text above and below, such as `~550c4ed0`. When these
+are equal too, it ends with the number of the line and how many there are, such as `~550c4ed0~1of2`. So a new line cannot use an entry
+that was accepted for an equal one. A change of the lines around an equal line ends its entry, and the gate reports it as stale. Remove
+the entry in the same change, and add the new key when the gate prints it for a later change of that line.
+A change of only the comment on a line also changes its key: put the new key in place of the old one in the same change.
 The second digest covers the mutator, replacement, columns and source lines.
 Moving a line that has no equal leaves the key unchanged. Changing it can make a reviewed entry stale.
 The gate checks keys anchored on added or removed lines and keys for deleted files.
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
-throw when it recognizes a mutant. Coverage looks at the first word of a line, not at every expression on it: `if (a) return b;` on one
-line counts as run when only the condition ran.
-The control runs consumer code. A test that deliberately interferes with V8 coverage or executes code just to record coverage
+throw when it recognizes a mutant. The counters use `process.getBuiltinModule('node:fs')`, so
+a test fails with them when it replaces `process` or `node:fs` for the whole file, or compares the source text of a function.
+StrykerJS reads each file as a module. A CommonJS file with a `return` outside of a function or an old octal number such as `0644` cannot
+be read: write that line in another way, or exclude the file.
+The control runs consumer code. A test that deliberately interferes with the counters or executes code just to count it
 can make that evidence misleading. Review the tests at T3.
 
 The upstream references describe [configuration and mutation ranges](https://stryker-mutator.io/docs/stryker-js/configuration/),
@@ -425,6 +438,7 @@ shop.price.x_refund__mutmut_1#c8467931
 | `level`, `mutants_run`, `mutants_planned`, `seed` | `exhaustive` or `sampled`, N, M and the seed |
 | `selection`, `tool_versions` | What the tool can select (`function-scoped` for mutmut, `line-scoped` for Stryker), and the versions |
 | `survivors[]` | `key`, `path`, `line`, `mutator`, `tier` and `outcome` |
+| `undecided[]` | The same for each mutant that timed out or broke the tests |
 | `accepted[]` | `key` and `reason` of each survivor that the base commit accepts |
 | `later[]` | `list`, `entry` and `reason` of each exception that this change adds. None of them counted |
 | `not_mutated[]` | `path`, `code`, `key` and `tier` of each changed part without mutants. `key` is the name for the list of accepted entries. `removed`: the code is gone. `accepted`: the reason in the base commit. `fails`: it failed the gate |

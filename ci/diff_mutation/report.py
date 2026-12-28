@@ -32,6 +32,11 @@ def markdown(result):
         lines += _table(["Place", "Mutation", "Outcome", "Key"], [
             [cell(f"{row['path']}:{row['line']}"), cell(row["mutator"]), row["outcome"], cell(row["key"])]
             for row in result["survivors"]])
+    if result["undecided"]:
+        lines += ["", "#### Mutants that stopped the tests in another way", "", "A timeout counts as detected, up to a limit. The other "
+                  "outcomes say nothing about the tests. A test that waits for something needs a time limit of its own."]
+        lines += _table(["Place", "Mutation", "Outcome"], [
+            [cell(f"{row['path']}:{row['line']}"), cell(row["mutator"]), row["outcome"]] for row in result["undecided"]])
     if result["accepted"]:
         lines += ["", "#### Accepted survivors"]
         lines += _table(["Key", "Reason"], [[cell(row["key"]), cell(row["reason"])] for row in result["accepted"]])

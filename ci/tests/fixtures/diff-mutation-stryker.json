@@ -433,34 +433,6 @@
    },
    "schemaVersion": "1.0"
   },
-  "js-guard": {
-   "files": {
-    "source.mjs": {
-     "language": "javascript",
-     "mutants": [
-      {
-       "id": "0",
-       "mutatorName": "ArithmeticOperator",
-       "replacement": "items.length + 1",
-       "status": "Survived",
-       "testsCompleted": 1,
-       "location": {
-        "end": {
-         "column": 34,
-         "line": 3
-        },
-        "start": {
-         "column": 18,
-         "line": 3
-        }
-       }
-      }
-     ],
-     "source": "export function remove(user, items) {\n  // requireAdmin(user);\n  items.length = items.length - 1;\n  return items;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n"
-    }
-   },
-   "schemaVersion": "1.0"
-  },
   "js-element": {
    "files": {
     "source.mjs": {
@@ -788,11 +760,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -802,7 +769,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -858,11 +833,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 36,
-      "3": 61
-     },
      "hunks": [
       [
        2,
@@ -874,7 +844,15 @@
      "oldKinds": {
       "2": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "javascript",
@@ -918,11 +896,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -932,7 +905,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -987,9 +968,6 @@
      "lines": {
       "1": "code"
      },
-     "words": {
-      "1": 7
-     },
      "hunks": [
       [
        0,
@@ -999,7 +977,13 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-none"
@@ -1013,11 +997,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1027,7 +1006,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1045,11 +1032,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1059,7 +1041,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1077,11 +1067,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1091,7 +1076,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1144,7 +1137,6 @@
      "same": true,
      "onlyTypes": false,
      "lines": {},
-     "words": {},
      "hunks": [
       [
        0,
@@ -1154,7 +1146,11 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [],
+     "brackets": []
     }
    ]
   },
@@ -1167,11 +1163,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1181,7 +1172,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1237,11 +1236,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1251,7 +1245,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1307,11 +1309,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1321,7 +1318,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1336,7 +1341,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:474) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:419) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -1348,7 +1353,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:516) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:461) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -1360,7 +1365,7 @@
     ],
     [
      1,
-     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:558) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:503) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
@@ -1377,11 +1382,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 36,
-      "3": 61
-     },
      "hunks": [
       [
        2,
@@ -1393,7 +1393,15 @@
      "oldKinds": {
       "2": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "javascript",
@@ -1444,20 +1452,6 @@
       "12": "code",
       "13": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 80,
-      "3": 101,
-      "4": 131,
-      "5": 158,
-      "6": 171,
-      "7": 175,
-      "8": 185,
-      "10": 195,
-      "12": 230,
-      "13": 265,
-      "14": 283
-     },
      "hunks": [
       [
        3,
@@ -1477,13 +1471,45 @@
       "4": "code",
       "10": "type"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      12,
+      13,
+      14
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-vip-uncovered",
    "baseline": [
     0,
-    "passed\n{\"tests/charge.test.mjs\":[[0,281]],\"src/access/charge.ts\":[[0,95],[125,230],[284,337]]}"
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    ""
    ]
   },
   "js-vip-covered": {
@@ -1502,20 +1528,6 @@
       "12": "code",
       "13": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 80,
-      "3": 101,
-      "4": 131,
-      "5": 158,
-      "6": 171,
-      "7": 175,
-      "8": 185,
-      "10": 195,
-      "12": 230,
-      "13": 265,
-      "14": 283
-     },
      "hunks": [
       [
        3,
@@ -1535,13 +1547,45 @@
       "4": "code",
       "10": "type"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      12,
+      13,
+      14
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-vip-uncovered",
    "baseline": [
     0,
-    "passed\n{\"tests/charge.test.mjs\":[[0,281]],\"src/access/charge.ts\":[[0,230],[284,337]],\"tests/vip.test.mjs\":[[0,202]]}"
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    "0:0\n"
    ],
    "tests": [
     [
@@ -1609,19 +1653,6 @@
       "8": "code",
       "10": "code"
      },
-     "words": {
-      "1": 0,
-      "2": 37,
-      "3": 93,
-      "4": 136,
-      "5": 163,
-      "6": 179,
-      "7": 183,
-      "8": 210,
-      "9": 226,
-      "10": 230,
-      "11": 243
-     },
      "hunks": [
       [
        0,
@@ -1631,7 +1662,23 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-registered",
@@ -1796,12 +1843,6 @@
       "2": "code",
       "3": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 33,
-      "3": 61,
-      "4": 76
-     },
      "hunks": [
       [
        2,
@@ -1829,7 +1870,16 @@
        4,
        4
       ]
-     ]
+     ],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-deletions",
@@ -1861,11 +1911,6 @@
       "2": "code",
       "4": "code"
      },
-     "words": {
-      "2": 30,
-      "4": 67,
-      "5": 84
-     },
      "hunks": [
       [
        1,
@@ -1883,7 +1928,15 @@
      "oldKinds": {
       "3": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      2,
+      4,
+      5
+     ],
+     "brackets": []
     }
    ]
   },
@@ -1896,11 +1949,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 52,
-      "3": 77
-     },
      "hunks": [
       [
        0,
@@ -1910,7 +1958,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "typescript",
@@ -1965,9 +2021,6 @@
      "lines": {
       "1": "import"
      },
-     "words": {
-      "1": 0
-     },
      "hunks": [
       [
        0,
@@ -1977,7 +2030,13 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1
+     ],
+     "brackets": []
     },
     {
      "same": false,
@@ -1985,11 +2044,6 @@
      "lines": {
       "1": "type",
       "2": "type"
-     },
-     "words": {
-      "1": 7,
-      "2": 27,
-      "3": 43
      },
      "hunks": [
       [
@@ -2000,7 +2054,15 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ]
   },
@@ -2021,21 +2083,6 @@
       "13": "code",
       "14": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 39,
-      "3": 62,
-      "4": 81,
-      "5": 87,
-      "7": 97,
-      "8": 121,
-      "9": 140,
-      "10": 163,
-      "11": 181,
-      "13": 191,
-      "14": 209,
-      "15": 226
-     },
      "hunks": [
       [
        3,
@@ -2061,7 +2108,25 @@
       "9": "code",
       "14": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-none",
@@ -2077,7 +2142,28 @@
    ],
    "baseline": [
     0,
-    "passed\n{\"tests/price.test.mjs\":[[0,266]],\"src/access/price.mjs\":[[0,60],[74,140],[160,209],[224,228]]}"
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  secret = ((globalThis.__sfRan??={})[\"0:2\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:2\\n\")??1,String);\n}\n",
+     "lines": {
+      "3": [
+       0
+      ],
+      "9": [
+       1
+      ],
+      "14": [
+       2
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    ""
    ]
   },
   "js-guard": {
@@ -2091,15 +2177,6 @@
       "4": "code",
       "7": "code",
       "8": "code"
-     },
-     "words": {
-      "1": 7,
-      "3": 65,
-      "4": 100,
-      "5": 114,
-      "7": 117,
-      "8": 149,
-      "9": 198
      },
      "hunks": [
       [
@@ -2117,10 +2194,53 @@
        2,
        2
       ]
-     ]
+     ],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9
+     ],
+     "brackets": []
     }
    ],
-   "plan": "js-guard",
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "items.length + 1",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 6,
+         "location": {
+          "end": {
+           "column": 34,
+           "line": 3
+          },
+          "start": {
+           "column": 18,
+           "line": 3
+          }
+         }
+        }
+       ],
+       "source": "export function remove(user, items) {\n  // requireAdmin(user);\n  items.length = items.length - 1;\n  return items;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ],
    "baseline": [
     0,
     "passed\n"
@@ -2152,15 +2272,6 @@
       "6": "code",
       "7": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 26,
-      "3": 37,
-      "4": 47,
-      "6": 58,
-      "7": 84,
-      "8": 102
-     },
      "hunks": [
       [
        3,
@@ -2179,7 +2290,19 @@
       "3": "code",
       "8": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7,
+      8
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-element",
@@ -2195,7 +2318,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 6,
+         "duration": 5,
          "location": {
           "end": {
            "column": 19,
@@ -2267,12 +2390,6 @@
       "3": "code",
       "4": "code"
      },
-     "words": {
-      "1": 0,
-      "3": 44,
-      "4": 74,
-      "5": 152
-     },
      "hunks": [
       [
        0,
@@ -2282,7 +2399,16 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      3,
+      4,
+      5
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-callback",
@@ -2368,20 +2494,6 @@
       "10": "code",
       "12": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 33,
-      "3": 51,
-      "4": 67,
-      "5": 71,
-      "6": 84,
-      "8": 94,
-      "9": 114,
-      "10": 132,
-      "11": 145,
-      "12": 149,
-      "13": 159
-     },
      "hunks": [
       [
        0,
@@ -2391,7 +2503,24 @@
       ]
      ],
      "oldKinds": {},
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-equal",
@@ -2507,11 +2636,6 @@
       "1": "code",
       "2": "code"
      },
-     "words": {
-      "1": 7,
-      "2": 29,
-      "3": 43
-     },
      "hunks": [
       [
        2,
@@ -2523,7 +2647,15 @@
      "oldKinds": {
       "2": "code"
      },
-     "removed": []
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3
+     ],
+     "brackets": []
     }
    ],
    "plan": "js-repair",
@@ -2544,6 +2676,318 @@
      0,
      "passed\n"
     ]
+   ]
+  },
+  "js-thrown": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "6": "code",
+      "7": "code"
+     },
+     "hunks": [
+      [
+       3,
+       1,
+       3,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7,
+      8
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "counters": [
+    {
+     "source": "export function open(user) {\n  requireAdmin(user);\n  ;(globalThis.__sfRan??={})[\"0:0\"]??=globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',\"0:0\\n\")??1;return user.secret;\n}\n\nfunction requireAdmin(user) {\n  if (!user.admin) throw new Error('admins only');\n}\n",
+     "lines": {
+      "3": [
+       0
+      ]
+     }
+    }
+   ],
+   "ran": [
+    0,
+    "passed\n",
+    ""
+   ]
+  },
+  "js-switched": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "7": "code",
+      "10": "code",
+      "11": "code"
+     },
+     "hunks": [
+      [
+       1,
+       0,
+       2,
+       1
+      ],
+      [
+       4,
+       0,
+       6,
+       1
+      ],
+      [
+       9,
+       1,
+       11,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "9": "code"
+     },
+     "removed": [],
+     "hidden": [
+      [
+       2,
+       3,
+       "code"
+      ],
+      [
+       3,
+       4,
+       "code"
+      ],
+      [
+       4,
+       5,
+       null
+      ]
+     ],
+     "revealed": [],
+     "marks": [
+      1,
+      7,
+      8,
+      10,
+      11,
+      12
+     ],
+     "brackets": []
+    }
+   ],
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "count - 2",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 10,
+         "location": {
+          "end": {
+           "column": 19,
+           "line": 11
+          },
+          "start": {
+           "column": 10,
+           "line": 11
+          }
+         }
+        }
+       ],
+       "source": "export function clean(user, log) {\n  /*\n  if (!user.admin) {\n    throw new Error('admins only');\n  }\n  */\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
+   ],
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/clean.test.mjs\",\"the limit\",\"Expected values to be strictly equal:\\n\\n-1 !== 3\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-brackets": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "5": "code",
+      "6": "code",
+      "7": "code",
+      "8": "code",
+      "11": "code",
+      "12": "code"
+     },
+     "hunks": [
+      [
+       3,
+       0,
+       4,
+       1
+      ],
+      [
+       7,
+       1,
+       7,
+       0
+      ],
+      [
+       12,
+       1,
+       12,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "12": "code"
+     },
+     "removed": [],
+     "hidden": [],
+     "revealed": [],
+     "marks": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      11,
+      12,
+      13
+     ],
+     "brackets": [
+      [
+       3,
+       0,
+       4,
+       1
+      ],
+      [
+       7,
+       1,
+       7,
+       0
+      ]
+     ]
+    }
+   ],
+   "plan": "js-none",
+   "extra_plans": [
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "1",
+         "mutatorName": "StringLiteral",
+         "replacement": "\"\"",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 6,
+         "location": {
+          "end": {
+           "column": 21,
+           "line": 7
+          },
+          "start": {
+           "column": 14,
+           "line": 7
+          }
+         }
+        }
+       ],
+       "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {
+      "source.mjs": {
+       "language": "javascript",
+       "mutants": [
+        {
+         "id": "0",
+         "mutatorName": "ArithmeticOperator",
+         "replacement": "count - 2",
+         "status": "Survived",
+         "testsCompleted": 1,
+         "duration": 9,
+         "location": {
+          "end": {
+           "column": 19,
+           "line": 12
+          },
+          "start": {
+           "column": 10,
+           "line": 12
+          }
+         }
+        }
+       ],
+       "source": "export function close(user, log) {\n  if (user.admin) {\n    log.push('audit');\n  }\n    log.push('remove');\n    log.push('clear');\n    log.push('close');\n  return log;\n}\n\nexport function limit(count) {\n  return count + 2;\n}\n"
+      }
+     },
+     "schemaVersion": "1.0"
+    }
    ]
   }
  }

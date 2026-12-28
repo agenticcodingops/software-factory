@@ -1,4 +1,4 @@
-// Run in the pinned planner installation. Both inputs are committed text, never loaded as modules.
+// Run in the pinned planner installation. All inputs are committed text, never loaded as modules.
 const { parse } = require('@babel/parser');
 const fs = require('node:fs');
 const { stripTypeScriptTypes } = require('node:module');
@@ -6,83 +6,206 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const ts = /\.[cm]?ts$/.test(input.path);
 const declarationFile = /\.d\.[cm]?ts$/.test(input.path);
 const metadata = new Set(['start', 'end', 'loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments']);
+// An empty statement in a list, such as the semicolon after a function, does nothing.
 function shape(node) {
-  return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined : value);
+  return JSON.stringify(node, (key, value) => metadata.has(key) ? undefined
+    : Array.isArray(value) ? value.filter(item => item?.type !== 'EmptyStatement') : value);
 }
 
-function syntaxTree(text, tokens = false) {
-  return parse(text, { sourceType: 'unambiguous', tokens, attachComment: false,
-    createParenthesizedExpressions: true, plugins: ts ? [['typescript', { dts: declarationFile }]] : [] });
+function syntaxTree(text, options = {}) {
+  return parse(text, { sourceType: 'unambiguous', attachComment: false, createParenthesizedExpressions: true,
+    plugins: ts ? [['typescript', { dts: declarationFile }]] : [], ...options });
 }
 
-// The place on each line that decides if the line ran: its first word or literal. An operator, a bracket or `else`
-// can stand outside the branch that it opens. Node removes a byte order mark before V8 counts.
-function firstWords(text, tokens) {
-  const mark = text.startsWith('\uFEFF') ? 1 : 0;
-  const words = {};
-  const others = {}; // for a line with only operators, and for the later lines of a template
-  for (const token of tokens) {
-    if (!token.type.label || token.type.label === 'eof') continue;
-    for (let line = token.loc.start.line; line <= token.loc.end.line; line++) others[line] ??= token.start - mark;
-    const word = text.slice(token.start, token.end);
-    if (!/[\p{L}\p{N}_$"'`]/u.test(word) || ['else', 'export', 'default', 'async'].includes(word)) continue;
-    words[token.loc.start.line] ??= token.start - mark;
-  }
-  return { ...others, ...words };
+function children(node) {
+  return Object.entries(node).filter(([key]) => !metadata.has(key) && key !== 'tokens')
+    .flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map(child => [key, child]))
+    .filter(([, child]) => typeof child?.type === 'string');
+}
+
+function specialKind(node) {
+  if (node.type === 'ImportDeclaration' || node.type === 'TSImportEqualsDeclaration') return 'import';
+  return declarationFile || node.declare || node.exportKind === 'type' ||
+    ['TSInterfaceDeclaration', 'TSTypeAliasDeclaration', 'TSTypeAnnotation', 'TSDeclareFunction',
+      'TSTypeParameterDeclaration', 'TSTypeParameterInstantiation'].includes(node.type) ||
+    (node.type === 'ExportNamedDeclaration' && ['TSInterfaceDeclaration', 'TSTypeAliasDeclaration'].includes(node.declaration?.type))
+    ? 'type' : null;
 }
 
 function inspect(text) {
-  const tree = syntaxTree(text, true);
+  const tree = syntaxTree(text, { tokens: true });
   const special = [];
   const statements = [];
-  function walk(node) {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'ImportDeclaration' || node.type === 'TSImportEqualsDeclaration') {
-      special.push([node.start, node.end, 'import']);
-      return;
-    }
-    if (declarationFile || node.declare || node.exportKind === 'type' ||
-        ['TSInterfaceDeclaration', 'TSTypeAliasDeclaration', 'TSTypeAnnotation', 'TSDeclareFunction',
-          'TSTypeParameterDeclaration', 'TSTypeParameterInstantiation'].includes(node.type) ||
-        (node.type === 'ExportNamedDeclaration' && ['TSInterfaceDeclaration', 'TSTypeAliasDeclaration'].includes(node.declaration?.type))) {
-      special.push([node.start, node.end, 'type']);
+  const empty = []; // `[]` and `{}` as values have only brackets, and still are code
+  (function walk(node) {
+    const kind = specialKind(node);
+    if (kind) {
+      special.push([node.start, node.end, kind]);
       return;
     }
     if (/Statement$|Declaration$/.test(node.type) && node.type !== 'BlockStatement') {
       statements.push([node.loc.start.line, node.loc.end.line, node.type]);
     }
-    for (const [key, value] of Object.entries(node)) {
-      if (metadata.has(key)) continue;
-      if (Array.isArray(value)) value.forEach(walk);
-      else walk(value);
-    }
-  }
-  walk(tree.program);
+    if (node.elements?.length === 0 || (node.type === 'ObjectExpression' && !node.properties.length)) empty.push(node.loc.start.line);
+    children(node).forEach(([, child]) => walk(child));
+  })(tree.program);
   const lines = {};
+  const marks = new Set(); // every line with a token, also one with only brackets
   for (const token of tree.tokens) {
-    if (!token.type.label || ['eof', '{', '}', '(', ')', '[', ']', ',', ';'].includes(token.type.label)) continue;
+    if (!token.type.label || token.type.label === 'eof') continue;
+    const bracket = ['{', '}', '(', ')', '[', ']', ',', ';'].includes(token.type.label);
     const kind = special.find(([start, end]) => start <= token.start && token.end <= end)?.[2] ?? 'code';
     for (let line = token.loc.start.line; line <= token.loc.end.line; line++) {
-      if (lines[line] !== 'code') lines[line] = kind;
+      marks.add(line);
+      if (!bracket && lines[line] !== 'code') lines[line] = kind;
     }
   }
-  return { shape: shape(tree.program), lines, statements, words: firstWords(text, tree.tokens) };
+  for (const line of empty) lines[line] = 'code';
+  return { shape: shape(tree.program), lines, statements, marks };
 }
+
+function refuse(message) {
+  console.error(`${input.path}: ${message}`);
+  process.exit(1);
+}
+
+// Stryker reads each file as a module. Node also takes some CommonJS that no module can have.
+function strykerReads(failure) {
+  try {
+    syntaxTree(input.head, { sourceType: 'module' });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const reason = error.message.split('\n')[0];
+    try {
+      syntaxTree(input.head, { sourceType: 'script', allowReturnOutsideFunction: true });
+    } catch {
+      refuse(reason);
+    }
+    refuse(`StrykerJS cannot read this CommonJS syntax: ${reason}. Write it in another way, or exclude the path with a reason`);
+  }
+  if (failure) throw failure;
+}
+
+// The counters. A unit is a part of the code that can be skipped although the code around it runs. Each unit gets a counter
+// where it begins. The counter writes at once, so it also counts in a process that a signal ends later.
+function probe(text, wanted) {
+  const tree = syntaxTree(text, { tokens: true });
+  const firstWord = {}; // after the operators of the line
+  for (const token of tree.tokens) {
+    if (token.type.label && token.type.label !== 'eof' && /[\p{L}\p{N}_$"'`[{]/u.test(text.slice(token.start, token.end))) {
+      firstWord[token.loc.start.line] ??= token.start;
+    }
+  }
+  for (const token of tree.tokens) { // a line with only operators, and the later lines of a template
+    if (token.type.label === 'eof') continue;
+    for (let line = token.loc.start.line; line <= token.loc.end.line; line++) firstWord[line] ??= token.start;
+  }
+  const units = [];
+  const unit = (node, kind, at = node.start, end = node.end, line = node.loc.start.line) => units.push({ line, kind, at, end, from: node.start, to: node.end });
+  const plain = node => node.type === 'ParenthesizedExpression' ? plain(node.expression) : node;
+  // A function or class without a name takes the name of its variable, and a counter around it would change that name.
+  const wrap = node => {
+    if (!/^(Function|ArrowFunction|Class)Expression$/.test(plain(node).type)) unit(node, 'expression');
+  };
+  const entry = (block, owner = block) => {
+    const last = block.directives?.at(-1);
+    unit(owner, 'statement', last ? last.end : block.start + 1);
+  };
+  const lists = { Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' };
+  const values = { CallExpression: 'arguments', OptionalCallExpression: 'arguments', NewExpression: 'arguments', ArrayExpression: 'elements',
+    AssignmentExpression: 'right', VariableDeclarator: 'init', ReturnStatement: 'argument', BinaryExpression: 'right',
+    TemplateLiteral: 'expressions', SpreadElement: 'argument', ThrowStatement: 'argument', AwaitExpression: 'argument' };
+  (function walk(node, parent) {
+    if (specialKind(node)) return;
+    const isFunction = /Function|ObjectMethod|Class(Private)?Method/.test(node.type) && node.body;
+    if (isFunction) {
+      if (node.body.type === 'BlockStatement') entry(node.body, node);
+      else unit(node.body, 'expression', node.body.start, node.body.end, node.loc.start.line);
+      if (node.body.loc.start.line !== node.loc.start.line) {
+        if (node.body.type === 'BlockStatement') entry(node.body);
+        else unit(node.body, 'expression');
+      }
+    } else if (node.type === 'BlockStatement' && !/Function|Method/.test(parent.type)) {
+      entry(node);
+    }
+    if (node.type === 'CatchClause') entry(node.body, node);
+    if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
+    for (const [key, child] of children(node)) {
+      const inner = child.type.startsWith('Export') ? child.declaration ?? child : child;
+      if (lists[node.type] === key) {
+        // A function declaration works wherever it stands, also after a return.
+        if (!/^(FunctionDeclaration|EmptyStatement)$/.test(inner.type)) unit(child, 'statement');
+      } else if (/Statement$/.test(node.type) && ['consequent', 'alternate', 'body'].includes(key) && node.type !== 'LabeledStatement') {
+        if (!/^(BlockStatement|FunctionDeclaration)$/.test(child.type)) unit(child, 'branch');
+      } else if ((node.type === 'ConditionalExpression' && key !== 'test') || (node.type === 'LogicalExpression' && key === 'right') ||
+          (node.type === 'AssignmentExpression' && key === 'right' && /^(\|\||&&|\?\?)=$/.test(node.operator)) ||
+          (node.type === 'AssignmentPattern' && key === 'right') || (/^Class(Private|Accessor)?Property$/.test(node.type) && key === 'value')) {
+        wrap(child);
+      } else if ((values[node.type] === key && child.type !== 'SpreadElement' && firstWord[child.loc.start.line] === child.start) ||
+          (node.type === 'ObjectProperty' && key === 'value' && !node.shorthand && parent.type === 'ObjectExpression' &&
+            firstWord[node.loc.start.line] === node.start && child.loc.start.line === node.loc.start.line)) {
+        wrap(child);
+      }
+      walk(child, node);
+    }
+  })(tree.program, tree);
+  const chosen = new Map();
+  const lines = {};
+  for (const line of wanted) {
+    // Every part that begins on the line must run. Without one, the innermost part around its first word decides.
+    let own = units.filter(row => row.line === line);
+    if (!own.length) {
+      const place = firstWord[line];
+      own = units.filter(row => row.from <= place && place < row.to).sort((a, b) => (a.to - a.from) - (b.to - b.from)).slice(0, 1);
+    }
+    lines[line] = own.map(row => {
+      const name = `${row.kind} ${row.at}`;
+      if (!chosen.has(name)) chosen.set(name, { ...row, id: chosen.size });
+      return chosen.get(name).id;
+    });
+  }
+  const edits = [];
+  for (const { id, kind, at, end } of chosen.values()) {
+    const mark = JSON.stringify(`${input.number}:${id}\n`);
+    const count = `(globalThis.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=` +
+      `globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',${mark})??1`;
+    if (kind === 'statement') edits.push([at, 1, 0, `;${count};`]);
+    else if (kind === 'branch') edits.push([at, 1, -end, `{${count};`], [end, 0, -at, '}']);
+    else edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
+  }
+  // At one place, close the inner parts first, and open the outer ones first.
+  edits.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+  let source = '';
+  let from = 0;
+  for (const [at, , , addition] of edits) {
+    source += text.slice(from, at) + addition;
+    from = at;
+  }
+  source += text.slice(from);
+  syntaxTree(source);
+  return { source, lines };
+}
+
+if (input.probe) {
+  process.stdout.write(JSON.stringify(probe(input.head, input.probe)));
+  process.exit(0);
+}
+
 let old, head;
 try {
   head = inspect(input.head);
 } catch (error) {
   if (!(error instanceof SyntaxError)) throw error;
-  console.error(`${input.path}: ${error.message.split('\n')[0]}`);
-  process.exit(1);
+  strykerReads(error);
 }
+strykerReads();
 try {
   old = inspect(input.base);
 } catch (error) {
   // This change can be the repair. Nothing of the old file can be compared, so all of it counts as code.
   if (!(error instanceof SyntaxError)) throw error;
   const lines = Object.fromEntries(input.base.split('\n').flatMap((text, index) => text.trim() ? [[index + 1, 'code']] : []));
-  old = { shape: null, lines, statements: [] };
+  old = { shape: null, lines, statements: [], marks: new Set(Object.keys(lines).map(Number)) };
 }
 function runtimeShape(text) {
   if (!ts || declarationFile) return null;
@@ -95,34 +218,59 @@ function runtimeShape(text) {
 }
 const runtime = old.shape === head.shape || old.shape === null ? null : runtimeShape(input.head);
 const onlyTypes = declarationFile || (runtime !== null && runtime === runtimeShape(input.base));
-// In a mixed diff, a layout hunk beside a real change also has to disappear from the plan.
-// Reverse that hunk in memory. Only skip it if the resulting program has the identical tree.
 const oldLines = input.base.split('\n');
-const newLines = input.head.split('\n');
-const hunks = input.hunks.filter(([base, oldCount, start, count]) => {
-  if (input.hunks.length === 1 || head.shape === old.shape || old.shape === null) return true;
-  const from = oldCount ? base - 1 : base;
-  const at = count ? start - 1 : start;
-  const restored = [...newLines.slice(0, at), ...oldLines.slice(from, from + oldCount), ...newLines.slice(at + count)].join('\n');
+// The new text with some hunks taken back. From the last one to the first, so that the line numbers stay right.
+function without(hunks) {
+  const lines = input.head.split('\n');
+  for (const [base, oldCount, start, count] of [...hunks].sort((a, b) => b[2] - a[2])) {
+    const from = oldCount ? base - 1 : base;
+    lines.splice(count ? start - 1 : start, count, ...oldLines.slice(from, from + oldCount));
+  }
+  return lines.join('\n');
+}
+function shapeWithout(hunks) {
   try {
-    if (shape(syntaxTree(restored).program) === head.shape) return false;
-    if (runtime !== null && runtime === runtimeShape(restored)) {
-      for (let line = start; line < start + count; line++) {
-        if (head.lines[line] === 'code') head.lines[line] = 'type';
-      }
-    }
-    return true;
+    return shape(syntaxTree(without(hunks)).program);
   } catch (error) {
-    if (error instanceof SyntaxError) return true; // Related hunks may only parse together.
+    if (error instanceof SyntaxError) return null; // Related hunks may only parse together.
     throw error;
   }
-});
+}
+const span = (first, size) => Array.from({ length: size }, (_, index) => first + index);
+
+// In a mixed diff, a layout hunk beside a real change also has to disappear from the plan. Take such hunks back one after
+// another. Two of them can hide each other, so each is judged on the text without the ones before it.
+const layout = [];
+if (input.hunks.length > 1 && head.shape !== old.shape && old.shape !== null) {
+  for (const hunk of [...input.hunks].reverse()) {
+    if (shapeWithout([...layout, hunk]) === head.shape) layout.push(hunk);
+    else if (runtime !== null) {
+      let same = false;
+      try { same = runtime === runtimeShape(without([hunk])); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      for (const line of same ? span(hunk[2], hunk[3]) : []) if (head.lines[line] === 'code') head.lines[line] = 'type';
+    }
+  }
+}
+const hunks = input.hunks.filter(hunk => !layout.includes(hunk));
+
+// A block comment can switch lines off or on that the diff does not name.
+const hidden = [];
+const revealed = [];
+let before = 1;
+let after = 1;
+for (const [base, oldCount, start, count] of [...input.hunks, [oldLines.length + 1, 1, input.head.split('\n').length + 1, 1]]) {
+  for (const end = oldCount ? base : base + 1; before < end; before++, after++) {
+    if (old.marks.has(before) && !head.marks.has(after)) hidden.push([before, after]);
+    if (!old.marks.has(before) && head.marks.has(after)) revealed.push(after);
+  }
+  before += oldCount;
+  after = count ? start + count : start + 1;
+}
+
 const removed = [];
 const oldKinds = {};
 for (const [base, oldCount, start, count] of hunks) {
-  for (let line = base; line < base + oldCount; line++) {
-    if (old.lines[line]) oldKinds[line] = old.lines[line];
-  }
+  for (const line of span(base, oldCount)) if (old.lines[line]) oldKinds[line] = old.lines[line];
   const replacements = head.statements.filter(([s, e]) => start <= s && e < start + count);
   for (const [first, last, type] of old.statements) {
     if (first < base || last >= base + oldCount) continue;
@@ -131,4 +279,31 @@ for (const [base, oldCount, start, count] of hunks) {
     else replacements.splice(match, 1);
   }
 }
-process.stdout.write(JSON.stringify({ same: old.shape === head.shape, onlyTypes, lines: head.lines, words: head.words, hunks, oldKinds, removed }));
+
+// A hunk with only brackets or semicolons shows no code, but a moved bracket changes what the code around it does.
+// The bracket of a new `if` does not parse without that `if`. One that parses without its hunk is a change of its own.
+const silent = hunks.filter(([base, oldCount, start, count]) =>
+  !span(start, count).some(line => head.lines[line]) && !span(base, oldCount).some(line => old.lines[line]));
+const alone = row => { const found = shapeWithout(row); return old.shape === null || (found !== null && found !== head.shape); };
+const moved = new Set();
+if (silent.length && !onlyTypes) {
+  const pairs = silent.length > 12 ? [] : silent.flatMap((one, index) => silent.slice(index + 1).map(two => [one, two]));
+  for (const group of [...silent.map(one => [one]), ...pairs, silent]) {
+    if (group.some(hunk => moved.has(hunk)) || !alone(group)) continue;
+    for (const hunk of group) moved.add(hunk);
+  }
+}
+// Beside other code in one hunk, compare the lines with only brackets in their order.
+const bare = (first, size, side) => span(first, size).filter(line => side.marks.has(line) && !side.lines[line]);
+for (const [base, oldCount, start, count] of silent.length === hunks.length || onlyTypes || old.shape === null ? [] : hunks) {
+  if (silent.some(hunk => hunk[2] === start && hunk[0] === base)) continue;
+  const was = bare(base, oldCount, old);
+  bare(start, count, head).forEach((line, index) => {
+    const row = [was[index], 1, line, 1];
+    if (was[index] && oldLines[was[index] - 1].trim() !== input.head.split('\n')[line - 1].trim() && alone([row])) moved.add(row);
+  });
+}
+const brackets = [...moved].filter(([base, oldCount, start, count]) => span(start, count).some(line => head.marks.has(line)) ||
+  span(base, oldCount).some(line => old.marks.has(line)) || !(hidden.length || revealed.length));
+process.stdout.write(JSON.stringify({ same: old.shape === head.shape, onlyTypes, lines: head.lines, hunks, oldKinds, removed,
+  hidden: hidden.map(([line, place]) => [line, place, old.lines[line] ?? null]), revealed, marks: [...head.marks], brackets }));
