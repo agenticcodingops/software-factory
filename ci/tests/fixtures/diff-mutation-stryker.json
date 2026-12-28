@@ -2203,7 +2203,11 @@
       "102": "code",
       "106": "code",
       "107": "code",
-      "108": "code"
+      "108": "code",
+      "111": "code",
+      "112": "code",
+      "113": "code",
+      "114": "code"
      },
      "hunks": [
       [
@@ -2301,6 +2305,12 @@
        1,
        108,
        1
+      ],
+      [
+       113,
+       1,
+       113,
+       1
       ]
      ],
      "oldKinds": {
@@ -2320,7 +2330,8 @@
       "94": "code",
       "99": "code",
       "102": "code",
-      "108": "code"
+      "108": "code",
+      "113": "code"
      },
      "removed": [],
      "hidden": [],
@@ -2419,13 +2430,22 @@
       106,
       107,
       108,
-      109
+      109,
+      111,
+      112,
+      113,
+      114,
+      115
      ],
      "brackets": []
     }
    ],
    "plan": "js-none",
    "extra_plans": [
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
     {
      "files": {},
      "schemaVersion": "1.0"
@@ -2493,7 +2513,7 @@
    ],
    "counters": [
     {
-     "source": "export function price(order, rate) {\n  return order.vip\n    ? (((0,eval)(\"globalThis\").__sfRan??={})[\"0:0\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {((0,eval)(\"globalThis\").__sfRan??={})[\"0:1\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  #__sfField2=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:2\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);code =\n    String;\n  #__sfField3=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:3\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,void 0);token;\n  #__sfField4=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:4\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,void 0);secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:5\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:5\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:6\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:6\\n\")??1,\"secret\")];\n}\n\nexport function level(value, order) {\n  let seen = 0;\n  switch (value) {\n    case 0:\n      seen += 1;\n    case (((0,eval)(\"globalThis\").__sfRan??={})[\"0:8\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:8\\n\")??1,order.secret):\n      ;((0,eval)(\"globalThis\").__sfRan??={})[\"0:7\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:7\\n\")??1;seen += 1;\n  }\n  return seen;\n}\n\nexport function numbers(orders) {\n  const found = [];\n  for (const {\n    number,\n    secret,\n  } of orders) {((0,eval)(\"globalThis\").__sfRan??={})[\"0:9\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:9\\n\")??1;found.push(number);}\n  return found;\n}\n\nfunction need(order) {\n  if (!order) throw new Error('no order');\n  return order;\n}\n\nexport function open(order) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:10\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:10\\n\")??1,\"pin\")];\n}\n\nexport function pick(order, keys) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:11\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:11\\n\")??1,keys.secret)];\n}\n\nexport function parts(order) {\n  const {\n    number,\n    limit: other,\n  } = need(order);;((0,eval)(\"globalThis\").__sfRan??={})[\"0:12\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:12\\n\")??1;\n  return [number, other];\n}\n\nexport function entry(order, keys) {\n  return {\n    number: need(order).number,\n    ...(((0,eval)(\"globalThis\").__sfRan??={})[\"0:13\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:13\\n\")??1,null),[\n      keys.secret\n    ]: () => 1n,\n  };\n}\n\nconst shared = {};\nclass Same {\n  constructor() {\n    return shared;\n  }\n}\n\nexport function method(globalThis, keys) {\n  return {\n    [\n      (((0,eval)(\"globalThis\").__sfRan??={})[\"0:14\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:14\\n\")??1,keys.secret)\n    ]() {},\n  };\n}\n\nexport class Shared extends Same {\n  secret=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:15\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:15\\n\")??1,void 0);;\n}\n\nexport class Hidden {\n  #pin = 1;\n  #__sfField16=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:16\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:16\\n\")??1,void 0);#secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:17\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:17\\n\")??1,2);\n  read(order) {\n    return need(order)\n      .#secret;\n  }\n}\n\nexport function label(order) {\n  return `${(value=>(((0,eval)(\"globalThis\").__sfRan??={})[\"0:19\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:19\\n\")??1,value))((need(order).number))}\n    of the secret`;\n}\n",
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? (((0,eval)(\"globalThis\").__sfRan??={})[\"0:0\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {((0,eval)(\"globalThis\").__sfRan??={})[\"0:1\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  #__sfField2=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:2\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);code =\n    String;\n  #__sfField3=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:3\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,void 0);token;\n  #__sfField4=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:4\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,void 0);secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:5\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:5\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:6\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:6\\n\")??1,\"secret\")];\n}\n\nexport function level(value, order) {\n  let seen = 0;\n  switch (value) {\n    case 0:\n      seen += 1;\n    case (((0,eval)(\"globalThis\").__sfRan??={})[\"0:8\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:8\\n\")??1,order.secret):\n      ;((0,eval)(\"globalThis\").__sfRan??={})[\"0:7\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:7\\n\")??1;seen += 1;\n  }\n  return seen;\n}\n\nexport function numbers(orders) {\n  const found = [];\n  for (const {\n    number,\n    secret,\n  } of orders) {((0,eval)(\"globalThis\").__sfRan??={})[\"0:9\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:9\\n\")??1;found.push(number);}\n  return found;\n}\n\nfunction need(order) {\n  if (!order) throw new Error('no order');\n  return order;\n}\n\nexport function open(order) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:10\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:10\\n\")??1,\"pin\")];\n}\n\nexport function pick(order, keys) {\n  return need(order)\n    [(((0,eval)(\"globalThis\").__sfRan??={})[\"0:11\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:11\\n\")??1,keys.secret)];\n}\n\nexport function parts(order) {\n  const {\n    number,\n    limit: other,\n  } = need(order);;((0,eval)(\"globalThis\").__sfRan??={})[\"0:12\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:12\\n\")??1;\n  return [number, other];\n}\n\nexport function entry(order, keys) {\n  return {\n    number: need(order).number,\n    ...(((0,eval)(\"globalThis\").__sfRan??={})[\"0:13\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:13\\n\")??1,null),[\n      keys.secret\n    ]: () => 1n,\n  };\n}\n\nconst shared = {};\nclass Same {\n  constructor() {\n    return shared;\n  }\n}\n\nexport function method(globalThis, keys) {\n  return {\n    [\n      (((0,eval)(\"globalThis\").__sfRan??={})[\"0:14\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:14\\n\")??1,keys.secret)\n    ]() {},\n  };\n}\n\nexport class Shared extends Same {\n  secret=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:15\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:15\\n\")??1,void 0);;\n}\n\nexport class Hidden {\n  #pin = 1;\n  #__sfField16=(((0,eval)(\"globalThis\").__sfRan??={})[\"0:16\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:16\\n\")??1,void 0);#secret = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:17\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:17\\n\")??1,2);\n  read(order) {\n    return need(order)\n      .#secret;\n  }\n}\n\nexport function label(order) {\n  return `${(value=>(((0,eval)(\"globalThis\").__sfRan??={})[\"0:19\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:19\\n\")??1,value))((need(order).number))}\n    of the secret`;\n}\n\nexport function kind(order, bases) {\n  const first = need(order),\n    Kind = (((0,eval)(\"globalThis\").__sfRan??={})[\"0:20\"]??=((0,eval)(\"globalThis\").__sfCount??(line=>{const p=(0,eval)(\"globalThis\").process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:20\\n\")??1,{[\"Kind\"]:class extends bases.secret {}}[\"Kind\"]);\n  return [first, Kind];\n}\n",
      "lines": {
       "3": [
        0
@@ -2548,6 +2568,9 @@
       ],
       "108": [
        19
+      ],
+      "113": [
+       20
       ]
      }
     }
@@ -2614,7 +2637,7 @@
          "replacement": "items.length + 1",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 18,
+         "duration": 32,
          "location": {
           "end": {
            "column": 34,
@@ -2710,7 +2733,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 5,
+         "duration": 15,
          "location": {
           "end": {
            "column": 19,
@@ -3210,7 +3233,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 7,
+         "duration": 61,
          "location": {
           "end": {
            "column": 19,
@@ -3337,7 +3360,7 @@
          "replacement": "\"\"",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 14,
+         "duration": 26,
          "location": {
           "end": {
            "column": 23,
@@ -3366,7 +3389,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 9,
+         "duration": 32,
          "location": {
           "end": {
            "column": 19,

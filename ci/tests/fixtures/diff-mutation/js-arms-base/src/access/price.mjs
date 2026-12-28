@@ -107,3 +107,9 @@ export function label(order) {
   return `${need(order).number}
     of the name`;
 }
+
+export function kind(order, bases) {
+  const first = need(order),
+    Kind = class extends bases.name {};
+  return [first, Kind];
+}

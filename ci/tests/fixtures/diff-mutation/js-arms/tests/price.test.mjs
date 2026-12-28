@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { entry, fee, Hidden, label, level, method, numbers, open, owner, parts, pick, price, Shared } from '../src/access/price.mjs';
+import { entry, fee, Hidden, kind, label, level, method, numbers, open, owner, parts, pick, price, Shared } from '../src/access/price.mjs';
 
 test('others pay the usual price', () => {
   assert.equal(price({ vip: false }, 7), 7);
@@ -14,6 +14,7 @@ test('others pay the usual price', () => {
   assert.throws(() => entry(null, {}), /no order/);
   assert.throws(() => new Hidden().read(null), /no order/);
   assert.throws(() => label(null), /no order/);
+  assert.throws(() => kind(null, {}), /no order/);
 });
 
 test('these lines run', () => {

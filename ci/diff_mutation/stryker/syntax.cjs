@@ -227,7 +227,11 @@ function probe(text, wanted) {
         // The names in `const { a, b } = value()` have a value only after the whole statement.
         const patterns = declared.type === 'VariableDeclaration' ? declared.declarations.map(row => row.id)
           : declared.type === 'ExpressionStatement' && plain(declared.expression).type === 'AssignmentExpression' ? [plain(declared.expression).left] : [];
-        for (const row of patterns) if (/Pattern$/.test(row.type)) units.push({ line: 0, kind: 'statement', at: child.end, from: row.start, to: row.end });
+        // The entries of `module.exports = {...}` stay as they are, so they count there too.
+        if (declared.type === 'ExpressionStatement') {
+          for (let row = plain(declared.expression); row.type === 'AssignmentExpression'; row = plain(row.right)) if (named(row)) patterns.push(plain(row.right));
+        }
+        for (const row of patterns) if (/Pattern$|ObjectExpression$/.test(row.type)) units.push({ line: 0, kind: 'statement', at: child.end, from: row.start, to: row.end });
       } else if (/Statement$/.test(node.type) && ['consequent', 'alternate', 'body'].includes(key) && node.type !== 'LabeledStatement') {
         if (!/^(BlockStatement|FunctionDeclaration)$/.test(child.type)) unit(child, 'branch');
       } else if ((node.type === 'ConditionalExpression' && key !== 'test') || (node.type === 'LogicalExpression' && key === 'right') ||
@@ -238,10 +242,10 @@ function probe(text, wanted) {
         wrap(child, node);
       } else if ((values[node.type] === key || (key === 'value' && node.computed && parent.type === 'ObjectExpression')) && child.type !== 'SpreadElement' && child.start <= firstWord[child.loc.start.line] && firstWord[child.loc.start.line] < child.end) {
         wrap(child, node);
-      } else if (node.type === 'VariableDeclarator' && key === 'init' && firstWord[node.loc.start.line] === node.start &&
-          !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) {
+      } else if (node.type === 'VariableDeclarator' && key === 'init' && firstWord[node.loc.start.line] === node.start) {
         // The name begins the line, and an earlier variable can throw.
-        unit(child, 'expression', child.start, child.end, node.loc.start.line);
+        if (!/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) unit(child, 'expression', child.start, child.end, node.loc.start.line);
+        else if (node !== parent.declarations[0]) units.push({ line: node.loc.start.line, kind: 'named', at: child.start, end: child.end, from: node.start, to: node.end, name: node.id.name });
       } else if (node.type === 'ObjectExpression' && child.type === 'ObjectProperty' && lists.exported !== node) {
         // An earlier entry can throw. A spread of null adds nothing to the object.
         unit(child, 'entry', child.start, child.end, firstWord[child.loc.start.line] === child.start ? child.loc.start.line : 0);
