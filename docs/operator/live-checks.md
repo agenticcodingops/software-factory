@@ -1,121 +1,133 @@
-# Live checks for the first install and its first upgrades
+# Prove that it works
 
-These checks prove, on real Azure and Tailscale, behaviour that the repository's tests can only
-fake. Do them during and after the [first install](first-install.md). Each check ends with a
-**Report back** box: send what it asks for, [without your names and IDs](README.md#how-to-report).
+With these checks you prove, on your own server, what the tests of this project can only imitate. Do them after you
+[created the server](first-deploy.md) and before you put real data on it.
 
-Before you put real data on the server, do [P1](#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and
-the [restore drill](#restore-drill-can-you-open-a-real-backup). Do the [self-tests](#run-the-self-tests) too: they are complete about 5 days after the install.
+**Nobody has run these checks on a real server yet.** They come from the code and its offline tests. If a step behaves
+differently, stop and report what you saw.
 
-When the host runs normally, do the [alert drills](alert-drills.md) too. They prove that the
-dead-man, token-expiry and cancelled-run alerts really fire.
+![Seven checks before you use real data. 1: check the network rules in both logs. 2: finish the install. 3: prove that only approved workflows get access. 4: open a real backup. 5: prove that the alerts work. 6: prepare for a lost login. Do 5 and 6 while you wait. 7: run the self-tests, about 5 days after the last deployment. When all have passed, use data that you can lose.](../images/before-real-data.svg)
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use). Two
-more:
+Before you begin:
 
-- `<vm-id>`: the VM's resource ID. Get it with
-  `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
-- `<host-dns-name>`: the host's MagicDNS name, for example `<target>.<tailnet>.ts.net`. It is in the
-  commands that the first run of the install printed
-  ([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)), and on the Machines page of the
-  Tailscale admin console (the machine tagged `tag:pcpilot`).
-
-Until [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) is done, the ops workflows do
-not run for the target, so the results of `ph-host-monitor` are incomplete. Do not read them as a
-check of the host before then.
+- The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use), and for `<vm-id>` and
+  `<host-dns-name>` see [Words that all pages use](README.md#words-that-all-pages-use).
+- "Merge" on this page means [review and merge](first-install.md#review-and-merge).
+- Q-D, C1 and P1 are only names. The other pages and the messages of the workflows use them.
+- Each check ends with a **Report back** box: send what it asks for, [without your names and IDs](README.md#how-to-report).
+- If your earlier `ph-deploy` runs needed `-f override_cost=true`, add it to **every** `ph-deploy` command on this page too, until
+  Azure has a forecast. Without it a run stops with `cost-authz` ([B4](first-deploy.md#b4-when-the-run-stops)).
+- Each `ph-deploy` run that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
+  that date. This is the [server's expiry date](renewals.md#renew-the-servers-expiry-date).
+- Until [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) is done, the ops workflows do
+  not run for the target, so the results of `ph-host-monitor` are incomplete. Do not read them as a
+  check of the host before then.
 
 ## Q-D: tailnet policy read-back
 
-**What it proves.** Before the host joins, `ph-deploy` runs a second tailnet plan that it never
-applies, and compares the policy Tailscale returns with the policy it linted. In the default mode
-(`bytes`) the SHA-256 of the live policy text must equal the SHA-256 of
-`config/tailnet/policy.hujson` on `main`. If Tailscale provider 0.30.0 rewrites the HuJSON (for
-example drops comments or reformats it), the hashes differ and the run stops. That is what this
-check finds out.
+This check needs no new run. You read the logs of the two install runs. It proves that Tailscale keeps your policy as you merged it.
 
-**Where it appears.** In run 1 of the first install ([B3](first-deploy.md#b3-read-the-log)), in the `deploy` job, step
-`sf-workflow.py deploy`, and in the job summary:
+`ph-deploy` reads the policy back from Tailscale before the host joins, and makes a second plan that it never applies. The SHA-256 of
+the live policy text must equal the SHA-256 of `config/tailnet/policy.hujson` on `main`. If Tailscale provider 0.30.0 rewrites the HuJSON (for
+example drops comments or reformats it), the two differ and the run stops.
 
-1. Right after `tailnet applied`.
-2. Again right before `join-tailnet policy receipt written`.
+1. Open the log of run 1 ([B3](first-deploy.md#b3-read-the-log)): the `deploy` job, step `sf-workflow.py deploy`. The job summary has the
+   same lines.
+2. Note the line `first install: <path>; VM <absent|present>`, printed before `tailnet applied`.
+3. Search for `tailnet policy`. Expected: two lines, each exactly `tailnet policy verified (bytes)`. The first comes right after
+   `tailnet applied`, and the second right before `join-tailnet policy receipt written`.
+4. Open the log of run 2. It does not join again, so it prints only the first line.
 
-Run 1 ends with the planned stop `operator-secrets-required`
-([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)). That refusal is not a fail of this
-check. Run 2 does not join again, so it prints only the first line.
+Run 1 ends with the planned stop `operator-secrets-required` ([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)). That
+refusal is not a fail of this check.
 
-Steps:
+A run that resumes an install whose `joined` phase is already recorded also prints only the first line. That is a pass only if an
+earlier run of the same install printed the second line, before its `join-tailnet policy receipt written`: report both runs.
 
-1. Open the first-install run log and search for `tailnet policy`, and also note the
-   `first install: <path>; VM <absent|present>` line printed before `tailnet applied`.
-2. Expected (pass): two lines (a run that resumes after the join prints one, see below), each exactly `tailnet policy verified (<mode>)`, where `<mode>`
-   is the release's `ACL_READBACK` value in `hosting/paperclip-hermes/tools/sfwf/deploy.py`:
-   - `tailnet policy verified (bytes)` (this release and any release that keeps the default):
-     the second plan made no change, and the SHA-256 of the policy text Tailscale returned
-     equals that of the linted policy on `main`.
-   - `tailnet policy verified (noop-and-committed-hash)` (a release that sets that mode, the fix
-     for a provider that rewrites the HuJSON): the second plan made no change, and the committed
-     policy hashes to the linted value. It does not compare the bytes Tailscale returned.
+The word in brackets is the release's `ACL_READBACK` value in `hosting/paperclip-hermes/tools/sfwf/deploy.py`. A later release can
+print `tailnet policy verified (noop-and-committed-hash)`. Then the second plan made no change, and the committed
+policy hashes to the linted value. It does not compare the bytes that Tailscale returned. If the line names another mode than your
+release's value, report it.
 
-   A run that resumes an install whose `joined` phase is already recorded prints only the first
-   line, because it does not join again. That is a pass only if an earlier run of the same install
-   printed the second line, before its `join-tailnet policy receipt written`: report both runs.
+### If the policy does not match
 
-   A line naming a mode other than your release's `ACL_READBACK` is unexpected: report it.
-3. Fail: a line
+The check fails with this line and an open issue `deploy-failed: <target>`:
 
-   ```text
-   refused: refused: tailnet-policy-unverified: the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)
-   ```
+```text
+refused: refused: tailnet-policy-unverified: the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)
+```
 
-   and an open issue `deploy-failed: <target>`.
-4. On a fail, find the cause. `verify_applied_policy` in `deploy.py` gives this same refusal for
-   every failure inside the read-back: a byte mismatch, a diff in the second plan (for example
-   after someone edits the policy in the admin console), and a failed Terraform plan or provider
-   call (Terraform's output is captured, not logged). **Nothing in the log tells them apart.** So:
-   1. Check that nobody changed the policy file in the Tailscale admin console since the
-      hardening PR merged. If someone did, put the policy back to the file on `main` (or merge
-      the change through a reviewed PR first), then continue with the next item.
-   2. Dispatch the same `ph-deploy` run again, **once**, at the same release, and have it
-      approved. The install is resumable at the same SHA. If the read-back now passes, the
-      failure was transient: report the date and time of both runs, and go on.
-   3. If the retry fails the same way, treat it as a persistent mismatch: **stop** and report.
-      Do not dispatch again. The likely cause is the provider rewriting the HuJSON, whose fix is
-      a reviewed PR to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"`
-      and a new release; the maintainers decide that, because a persistent plan failure would
-      not be fixed by it.
-5. Before installing any later release on this target, classify the state from the **first**
-   failed run's `first install:` line and the lines before the refusal (`first_install` and
-   `select_path` in `deploy.py`), not only from whether the refusing run printed
-   `step-3 receipt recorded`:
-   - **`first install: fresh; VM absent`, and the refusal came right after `tailnet applied`**
-     (no `step-3 receipt recorded` line in any run so far): no VM, disk or install record
-     exists. A run at another release finds nothing and starts a fresh install of the same
-     target.
-   - **Anything else**: `first install: resume; VM present` in any run, or a refusal after
-     `recipient pin:`. A resumed run checks the policy right after `tailnet applied` too, so a
-     refusal there does not mean the target is clean. The VM exists, and its install records
-     carry the original release SHA once any phase was recorded. A run at another SHA then
-     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA; ...`
-     (`phases_done`), so **no other release resumes this install**. **Stop** before installing
-     another release. Do not assume the host is empty: an earlier run may have joined it,
-     initialized it or backed it up before a later run was refused here. From all runs of this
-     install, find the last of these lines that was printed: `recipient pin:`,
-     `join-tailnet policy receipt written`, `tailnet node:`, `operator-secrets-required`,
-     `health: healthy`, `installation complete`. Report it. To install a fixed release, the host must be removed
-     first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
-     does that without a backup while no application was ever started on the host. After that it refuses
-     and deletes nothing until the host has a backup. Once it has one, the destroy
-     takes a final backup and then deletes the VM **and its data disk**, and this release cannot
-     restore that backup yet, so report before you dispatch it.
+`verify_applied_policy` in `deploy.py` gives this same refusal for every failure inside the read-back: a byte mismatch, a change in the
+second plan (for example after someone edits the policy in the admin console), and a failed Terraform plan or provider
+call (Terraform's output is captured, not logged). **Nothing in the log tells them apart.** So:
+
+1. Check that nobody changed the policy file in the Tailscale admin console since the hardening PR merged. If someone did, put the
+   policy back to the file on `main` (or merge the change through a reviewed PR first), then continue with the next item.
+2. Start the same `ph-deploy` run again, **once**, at the same release, and have it approved. The install is resumable at the same SHA.
+   If the read-back now passes, the failure was transient: report the date and time of both runs, and go on.
+3. If the retry fails the same way, **stop** and report. Do not start it again. The likely cause is the provider rewriting the HuJSON. Its
+   fix is a reviewed PR to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"` and a new release. The maintainers
+   decide that, because this change does not fix a plan that always fails.
+
+### Before you install a later release after this failure
+
+Before you install any later release on this target, find out what the failed run left behind. Look at the **first**
+failed run's `first install:` line and at the lines before the refusal (`first_install` and
+`select_path` in `deploy.py`). It is not enough to look for `step-3 receipt recorded` in the run that refused:
+
+- **`first install: fresh; VM absent`, and the refusal came right after `tailnet applied`**
+  (no `step-3 receipt recorded` line in any run so far): no VM, disk or install record
+  exists. A run at another release finds nothing and starts a fresh install of the same
+  target.
+- **Anything else**: `first install: resume; VM present` in any run, or a refusal after
+  `recipient pin:`. A resumed run checks the policy right after `tailnet applied` too, so a
+  refusal there does not mean the target is clean. The VM exists, and its install records
+  carry the original release SHA once any phase was recorded. A run at another SHA then
+  refuses `install-sha-changed: re-run the approved deployment at the recorded SHA; ...`
+  (`phases_done`), so **no other release resumes this install**. **Stop** before installing
+  another release. Do not assume the host is empty: an earlier run may have joined it,
+  initialized it or backed it up before a later run was refused here. From all runs of this
+  install, find the last of these lines that was printed: `recipient pin:`,
+  `join-tailnet policy receipt written`, `tailnet node:`, `operator-secrets-required`,
+  `health: healthy`, `installation complete`. Report it. To install a fixed release, the host must be removed
+  first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
+  does that without a backup while no application was ever started on the host. After that it refuses
+  and deletes nothing until the host has a backup. Once it has one, the destroy
+  takes a final backup and then deletes the VM **and its data disk**, and this release cannot
+  restore that backup yet, so report before you dispatch it.
 
 > **Report back (Q-D)** ([without private names](README.md#how-to-report)): pass or fail; the date and time of every run; both `tailnet policy` lines or
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
 > came after `tailnet applied` or after `recipient pin:`; and the result of the one retry.
 
+## C1. Finalize the first install
+
+This run marks the install as finished and closes its last issue. Do it after
+[B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step).
+
+1. Start the run:
+
+   ```sh
+   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f finalize_handoff=true
+   ```
+
+2. Approve the `production` review.
+3. Expected log, after the guard lines: `mode: finalize`,
+   `finalize_handoff: callers and host verified`, `finalize_handoff: complete`. There is no
+   `tags:` line and no `journal:` line, because a first install has no recovery tags and no
+   upgrade journal. The `owner-trust-step: <target>` issue is closed.
+4. Start the same command again. Expected: the same three lines (a clean no-op).
+
+| Refusal | Meaning |
+| --- | --- |
+| `handoff-unresolved` | the four ops callers on `main` are not all at `sf-approved-sha`: finish B6 |
+| `finalize-unverified` | the host is unhealthy, its status is unreadable, or the agent's current kit is not `sf-approved-sha` |
+
+> **Report back (C1)** ([without private names](README.md#how-to-report)): the date and time of both runs, and their `mode:` and `finalize_handoff:` lines.
+
 ## P1: a workflow that is not approved gets no Azure access
 
-**When.** After [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and **before you put real data on
-the server**. Nobody has run it yet.
+**When.** After [C1](#c1-finalize-the-first-install), and **before you put real data on the server**.
 
 **What it proves.** The identity `id-sf-ops` can run commands on your server without an approval. So Azure must give it
 only to the four ops workflows at the exact release that you approved. Each allowed workflow is one entry in Azure, and
@@ -135,9 +147,9 @@ The workflow changes nothing on Azure and prints no token.
 
    Expected: the run is green. While Azure has no cost forecast, the run is red, and that is fine for this check **if** the
    part `writer=ph-ops.yml` of the `Status` issue starts with `mode: normal`, and its only problem is
-   `Azure has no cost forecast for this subscription.` ([Cost](cost.md#the-issue-cost-forecast-target)). With any other
+   `Azure has no cost forecast for this subscription.` ([what this means](cost.md#the-issue-cost-forecast-target)). With any other
    red run, stop: a refusal in step 5 would then prove nothing. GitHub hides the name `writer=ph-ops.yml` on the web page:
-   print the issue with item 1 of [Before you start](alert-drills.md#before-you-start) in the alert drills.
+   print the issue with the command in [Print the Status issue](troubleshooting.md#print-the-status-issue).
 2. In `<instance-dir>`, start a branch:
 
    ```sh
@@ -274,10 +286,213 @@ test data. It is your choice.
 > **Report back (restore drill)** ([without private names](README.md#how-to-report)): the `name` of the backup, the lines from step 2 or the step and message that failed, that
 > all three workflows are `active` again, and how long it took.
 
+## Change the size and go back
+
+**When.** After [C1](#c1-finalize-the-first-install), and best **before you put real data on the server**. This check is optional. Do it before the self-tests, because each `ph-deploy` run starts their 5 days again.
+
+**What it proves.** That one approved run makes a real server bigger and smaller again, that Azure really gives it the new size, and how long the
+apps are away. Tests in the repository can only imitate Azure.
+
+This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While the bigger size runs, the VM costs twice as much
+([the price](cost.md#budget-for-a-bigger-server)).
+
+1. Do steps 1 and 2 of [Change the server size](change-size.md): the quota, and the list `allowed_vm_sizes` with both sizes.
+2. Start the server with [`ph-power`](start-and-stop.md#start-it) if it is off. Then look at it:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> nproc
+   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
+   ```
+
+   Expected: `4`, and `Standard_B4as_v2`. If Azure shows another size, stop here: this check would not bring that size back.
+3. Open a second terminal on your computer. This writes every 10 seconds if the page answers. Let it run until the end of step 7. If you have only
+   Hermes, write `https://<host-dns-name>:9443/`:
+
+   ```sh
+   while sleep 10; do
+     echo "$(date -u +%H:%M:%S) $(curl -s -o /dev/null --max-time 5 -w '%{http_code}' https://<host-dns-name>/)"
+   done | tee size-change.txt
+   ```
+
+   The first number is what the page answers normally. `000`, or a number that starts with `5`, means that the apps are away.
+4. Do [step 3](change-size.md#3-change-it) of the same page with `vm_size=Standard_B8as_v2`. Before you approve, write down the cost lines from the summary.
+
+   Expected: the run is green, with these lines:
+
+   ```text
+   VM size: changing Standard_B4as_v2 to Standard_B8as_v2; the host is off for some minutes
+   VM size: Standard_B8as_v2; the host is healthy
+   host applied
+   health: healthy
+   ```
+
+5. Look at the server and at Azure:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> nproc
+   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
+   ```
+
+   Expected: `8`, and `Standard_B8as_v2`. Compare both: after a change that failed, Azure
+   [can show a size that the server does not have](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm).
+   Open the apps and sign in.
+6. Go back: do step 3 of that page again with `vm_size=Standard_B4as_v2`.
+
+   Expected: the same lines with the two sizes changed round, and the run is green.
+7. Do the commands of step 5 again. Expected: `4`, and `Standard_B4as_v2`. Then stop the second terminal with Ctrl+C.
+8. In `size-change.txt`, find the times when the apps were away. Each run can have two: a short one for the backup, and one for the size.
+
+If a run stops with `resize-failed`, do [what the text says](change-size.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
+
+> **Report back (size)** ([without private names](README.md#how-to-report)): the date and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
+> cost lines, and for how long the apps were away in each run.
+
+## Prepare for problems while you wait
+
+The self-tests are complete about 5 days after the last `ph-deploy` run. Do these two things in the meantime:
+
+- [Prove that the alerts work](alert-drills.md). Three drills make real alerts open.
+- [Prepare for a lost login](break-glass.md#prepare-now-before-you-need-this-page).
+
+## Run the self-tests
+
+**When.** After [C1](#c1-finalize-the-first-install), best 5 days or more after the last `ph-deploy` run, and **before you put real data on the
+server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` did not have to renew the backup credential yet, and the
+other tests count. The line says after which `ph-ops` run you can run it again. Repeat it when you want, and after an upgrade.
+
+**What it proves.** The workflow `ph-selftest` checks some things that the repository can only imitate
+([ADR 0001](../adr/0001-azure-deployment.md#risks-and-open-questions), risks 3, 4 and 5). A run checks one server: start one for each server that you have.
+
+| Test | What it does | What it proves, and what not |
+| --- | --- | --- |
+| 1 | sends a random value to a small script on the server, in the way in which the workflows send secrets, and looks for it in the answers of Azure, in the Activity Log and in `/var/lib/waagent` | Azure does not show such a value there as plain text. Real secrets are also encrypted |
+| 2 | writes a file of 11 bytes to `selftest/` in your backup storage | the kind of credential that the server uses can upload a backup |
+| 3 | reads the settings of the backup storage | the storage is set to keep each backup for 30 days. Step 5 looks at a real backup |
+| 4 | makes a Terraform plan of a Tailscale join key, and no key | the plan is right. Your first install has already made a real key |
+| 5, 6 | read the policy and the settings of your tailnet, and plan both | Tailscale lets the `plan` identity read what `ph-plan` needs. A setting that Tailscale leaves out without a refusal shows only if your value for it is not off, 0 or empty |
+| 7 | makes a Terraform plan of a budget, and no budget | only that the plan is right. **It does not ask Azure** if your subscription can have such a budget |
+| 8 | makes a credential for 5 minutes, and reads the record of the last one from `ph-ops` | `ph-ops` gave this server a new credential in the last 7 days, and a test upload with it worked |
+| 9 | scans the public address of the server from GitHub | no public port answers |
+
+**What it changes.** Only the small file of test 2, one for each run. It stays: the storage protects each file for 30 days, no workflow may delete
+files there, and the rule that removes old backups does not cover it. It costs practically nothing, and you do not have to do anything.
+The script of test 1 only reads. No setting, no data and no application changes. If the server is on, it stays on. If it is off, the run starts it, takes a backup and turns it off again.
+
+**What it costs.** Some GitHub Actions minutes, and the time that a server runs which was off. Test 1 can wait 20 minutes for the Activity Log of Azure.
+
+**Beside other runs.** The tests of the server wait until other runs of the same server end, and later runs wait for them. Do not start it during an
+upgrade that is not finalized, a restore, a move or a teardown.
+
+1. **Once for each release**, let Azure and Tailscale trust the workflow. The install does not do this. First go to the public checkout
+   of the release that you have now, and set `SF_INSTANCE_DIR` and `B` again ([A2](first-install.md#a2-create-the-instance-directory)). Then do
+   [step 2 of the upgrade page](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) with these differences:
+   - the branch is `chore/refs-selftest`, and the release is the one that you have now;
+   - in its item 2, add only this entry to `workflow_refs`, under `plan`, `deploy` **and** `mint`. Use the same ending as your other
+     entries of this release, for example `R1`:
+
+     ```json
+     "phSelftestR1": "<source-repo>/.github/workflows/ph-selftest.yml@<release-sha>"
+     ```
+
+   - in its item 5, expect `sf-plan-phSelftestR1` and `sf-production-phSelftestR1` in `config/tailnet/federation.json`.
+
+   You can leave the entries there. [Step 8](upgrade.md#8-remove-the-old-release) of the next upgrade removes them.
+2. Start the run:
+
+   ```sh
+   gh workflow run ph-selftest.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   gh run list --repo <org>/<instance-repo> --workflow ph-selftest.yml --limit 1
+   ```
+
+3. Open the run in the browser and approve `production` ([who](first-install.md#who-approves-a-review)). Two jobs need it, `run / production` and
+   `run / host`, so GitHub can ask you two times. Approve at once: a run that waits longer than `approval_hold_minutes` can be cancelled.
+4. When the run ends, read the summary on its page. It has one part for each of three jobs, and each part starts with the name of the job and the number of
+   the run. The [Status issue](troubleshooting.md#print-the-status-issue) has the same three parts. There, look at the numbers: a job that stopped early leaves the
+   part of an older run. All servers share this issue. While a workflow of any server still runs v0.11.0 or older, it removes the parts of
+   `production` and `plan` from the issue each time it writes there. Then only the summary of the run has all three parts.
+
+   Expected: the run is green, and the three parts together have these lines. Other lines, such as
+   `maintenance cleared (60-second lapse)`, are normal:
+
+   ```text
+   test 1: pass: no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent
+   test 2: pass: put block and put block list returned 201
+   test 3: pass: container inherits 30-day version-level immutability
+   test 4: pass: speculative plan of the tag:pcpilot key (not a live mint)
+   test 5: pass: tailscale_acl planned under the plan identity
+   test 6: pass: tailscale_tailnet_settings planned under the plan identity
+   test 7: pass: speculative plan of the BillingMonth budget (Azure was not asked)
+   test 8: pass: mint works; latest ph-ops SAS receipt binds a canary upload
+   test 9: pass: port scan: no open port
+   ```
+
+   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 to 5 days after a deployment. The Status issue
+   has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
+   Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](change-size.md#2-allow-the-sizes-once).
+5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
+
+   ```sh
+   az storage blob show --auth-mode login --subscription <vault-subscription-id> \
+     --account-name <prefix>backups --container-name backups --name "$BLOB" \
+     --query "{made:properties.creationTime, protection:immutabilityPolicy}" -o json
+   ```
+
+   Expected: `expiryTime` is about 30 days after `made`. `policyMode` is `unlocked` until `pilot_end_date` in `config/instance.tfvars.json`, and
+   `locked` for a backup made after the pilot was closed.
+6. No self-test checks if the workflows may read the cost. The daily `ph-cost-guard` run does. In the
+   [Status issue](troubleshooting.md#print-the-status-issue), find the part `writer=ph-cost-guard.yml` of this server.
+
+   Expected: a line that starts with `cost thresholds:`. It is there also while Azure has no forecast yet. If there is an issue
+   `cost-authz: <target>` instead, do [what the cost page says](cost.md#the-issue-cost-authz-target).
+
+| If you see | Do this |
+| --- | --- |
+| The run stops at a `login` step | Step 1 is not complete, or not merged |
+| `test 3: fail: ...`, or no `expiryTime` in step 5 | Put no real data on the server, and report it. Do not set `container_retention_fallback` before you have an answer |
+| `test 1: unavailable: ...` | Azure was late with its Activity Log. The other two places are good. Run it again another day |
+| `test 1: fail: ...` with `shows a protected parameter` | Report it. The value was a random one, and your real secrets are encrypted, so you do not have to change them |
+| `test 5` or `test 6: fail: Tailscale left out, or has another value than your configuration: ...` | Compare the named settings with the Tailscale admin console. If one is different there, somebody changed it, or a merged change is not deployed yet. If they are the same, the `plan` identity cannot read them: do [A10](first-install.md#a10-federate-tailscale-tailscale) again |
+| `test 8: unavailable: ...` | Normal in the first 4 to 5 days after a deployment. Run it again after the `ph-ops` run that the line describes. The server must be on during that run |
+| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had time to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
+| `test 9: fail: port-scan-open` | Run `ph-power` with `action=stop`, and report it |
+| `test 9: fail: port-scan-incomplete` | Run it again once |
+| `error or malformed response` in any test | The test could not finish, and the log does not say why. In test 4, 5 or 6, first check the two names of step 1 in `federation.json` on `main`. Run it again once. If it comes back, report it |
+| Any other `fail` | Report the line |
+| `refused: ...` and no line of test 8 and 9 | The run stopped before the tests of the server. Report the line |
+
+Each test that fails opens an issue `selftest-failed: <target>`, or `port-scan-open: <target>` for an open port. No workflow closes it: close it yourself after a good run.
+
+**After a good result, there is no setting to change.** Leave `billing_month_verified` in `config/host-<target>.tfvars.json` at `false`, also
+when test 7 passes. With `true`, the next `ph-deploy` run makes the budget of the subscription follow your billing month, and
+[Azure stops the server](cost.md#what-stops-the-vm) at 85 % and 100 % of `monthly_credit`, without a backup. To do that, Terraform deletes the old budget and
+then makes a new one. Microsoft says that
+[only "WD customers"](https://learn.microsoft.com/en-us/rest/api/consumption/budgets/create-or-update) can have such a budget. If Azure
+refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses your billing month in both cases.
+
+> **Report back (self-tests)** ([without private names](README.md#how-to-report)): the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
+> step 5, and whether the `cost thresholds:` line was there.
+
+## All passed? Now use data that you can lose
+
+Go on only when Q-D, C1, P1, the restore drill, the alert drills and the self-tests have all passed, and you have prepared for a lost
+login. This is a pilot: put only data on the server that you can lose.
+
+## More checks for later
+
+You do not need these for the start. Do them when their time comes.
+
+| Check | When |
+| --- | --- |
+| [Upgrade and rollback](#live-test-c-install-finalize-upgrade-rollback) | When a later release exists |
+| [Q-C](#q-c-only-the-recovery-tags-are-removed) | During the rollback and the finalize of that test |
+| [Free space](#data-disk-free-space) | After the first install and after every upgrade |
+| [A missed backup](#miss-one-nightly-backup-on-purpose) | Only with `always_on` |
+| [Roles and tags](#look-for-roles-and-tags-that-stayed-behind) | After an upgrade, or after a bootstrap command that was cut off |
+
 ## Live test (c): install, finalize, upgrade, rollback
 
-**What it proves.** The whole release cycle on one real host: the first install through the
-join, the finalize of an install, an upgrade, a rollback inside the 24-hour recovery window, a
+**What it proves.** The whole release cycle on one real host. You did the install and its finalize ([C1](#c1-finalize-the-first-install)) already. Here
+you do an upgrade, a rollback inside the 24-hour recovery window, a
 rollback attempt after it, and the finalize of an upgrade (recovery-tag removal and journal
 completion).
 
@@ -285,12 +500,11 @@ completion).
 
 **What you need.** Two published releases of `<source-repo>`: `R1` (the one you installed) and a
 later one `R2`, each with its tag and full commit SHA (`git rev-parse '<tag>^{commit}'`). If no
-later release exists yet, do C1 only and report.
+later release exists yet, you cannot do this test.
 
 **How you choose the release a run uses.** A `ph-deploy` run executes the code at the SHA the
 instance's `.github/workflows/ph-deploy.yml` caller pins on `main`. To run at another release,
-change that caller's one `uses:` line through a PR, keeping its exact form. Every "merge" on this
-page means [review and merge](first-install.md#review-and-merge):
+change that caller's one `uses:` line through a PR, keeping its exact form:
 
 ```text
     uses: <source-repo>/.github/workflows/ph-deploy.yml@<sha> # <tag>
@@ -314,36 +528,6 @@ possible, so the rollbacks come before the last finalize. It follows `decide`, `
   it only removes authority.
 - `trust` treats a SHA as approved only while it is `sf-approved-sha` or an unexpired
   `sf-recovery-sha` on the VM. That is why C5 removes the R1 ops refs after the window.
-
-If your earlier `ph-deploy` runs needed `-f override_cost=true`, add it to **every** `ph-deploy` command on this page too, until
-Azure has a forecast. Without it a run stops with `cost-authz` ([B4](first-deploy.md#b4-when-the-run-stops)).
-
-Each run below that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
-that date. This is the [server's expiry date](renewals.md#renew-the-servers-expiry-date).
-
-### C1. Finalize the first install
-
-Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step).
-
-1. Dispatch:
-
-   ```sh
-   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f finalize_handoff=true
-   ```
-
-2. Approve the `production` review.
-3. Expected log, after the guard lines: `mode: finalize`,
-   `finalize_handoff: callers and host verified`, `finalize_handoff: complete`. There is no
-   `tags:` line and no `journal:` line, because a first install has no recovery tags and no
-   upgrade journal. The `owner-trust-step: <target>` issue is closed.
-4. Dispatch the same command again. Expected: the same three lines (a clean no-op).
-
-| Refusal | Meaning |
-| --- | --- |
-| `handoff-unresolved` | the four ops callers on `main` are not all at `sf-approved-sha`: finish B6 |
-| `finalize-unverified` | the host is unhealthy, its status is unreadable, or the agent's current kit is not `sf-approved-sha` |
-
-> **Report back (C1)** ([without private names](README.md#how-to-report)): the date and time of both runs, and their `mode:` and `finalize_handoff:` lines.
 
 ### C2. Upgrade to R2
 
@@ -573,71 +757,10 @@ that, list it with `sudo ls -la /data/rollback` and remove what you no longer ne
 > **Report back (disk)** ([without private names](README.md#how-to-report)): the `df` line, the two `du` lines, the database size and `required`,
 > after the first install and after each upgrade, and whether a threshold was crossed.
 
-## Change the size and go back
-
-**When.** After [C1](#c1-finalize-the-first-install), and best **before you put real data on the server**. Nobody has run it yet.
-
-**What it proves.** That one approved run makes a real server bigger and smaller again, that Azure really gives it the new size, and how long the
-apps are away. Tests in the repository can only imitate Azure.
-
-This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While the bigger size runs, the VM costs twice as much
-([the price](cost.md#budget-for-a-bigger-server)).
-
-1. Do steps 1 and 2 of [Change the size](change-size.md): the quota, and the list `allowed_vm_sizes` with both sizes.
-2. Start the server with [`ph-power`](start-and-stop.md#start-it) if it is off. Then look at it:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> nproc
-   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
-   ```
-
-   Expected: `4`, and `Standard_B4as_v2`. If Azure shows another size, stop here: this check would not bring that size back.
-3. Open a second terminal on your computer. This writes every 10 seconds if the page answers. Let it run until the end of step 7. If you have only
-   Hermes, write `https://<host-dns-name>:9443/`:
-
-   ```sh
-   while sleep 10; do
-     echo "$(date -u +%H:%M:%S) $(curl -s -o /dev/null --max-time 5 -w '%{http_code}' https://<host-dns-name>/)"
-   done | tee size-change.txt
-   ```
-
-   The first number is what the page answers normally. `000`, or a number that starts with `5`, means that the apps are away.
-4. Do [step 3](change-size.md#3-change-it) of the same page with `vm_size=Standard_B8as_v2`. Before you approve, write down the cost lines from the summary.
-
-   Expected: the run is green, with these lines:
-
-   ```text
-   VM size: changing Standard_B4as_v2 to Standard_B8as_v2; the host is off for some minutes
-   VM size: Standard_B8as_v2; the host is healthy
-   host applied
-   health: healthy
-   ```
-
-5. Look at the server and at Azure:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> nproc
-   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
-   ```
-
-   Expected: `8`, and `Standard_B8as_v2`. Compare both: after a change that failed, Azure
-   [can show a size that the server does not have](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm).
-   Open the apps and sign in.
-6. Go back: do step 3 of that page again with `vm_size=Standard_B4as_v2`.
-
-   Expected: the same lines with the two sizes changed round, and the run is green.
-7. Do the commands of step 5 again. Expected: `4`, and `Standard_B4as_v2`. Then stop the second terminal with Ctrl+C.
-8. In `size-change.txt`, find the times when the apps were away. Each run can have two: a short one for the backup, and one for the size.
-
-If a run stops with `resize-failed`, do [what the text says](change-size.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
-
-> **Report back (size)** ([without private names](README.md#how-to-report)): the date and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
-> cost lines, and for how long the apps were away in each run.
-
 ## Miss one nightly backup on purpose
 
 **When.** Only for a server with [`always_on`](always-on.md), after it has made its nightly backup by
-itself for some nights. Nobody has run this check yet.
+itself for some nights.
 
 **What it proves.** When the nightly backup does not run, `ph-ops` sees it and takes the backup itself. There is no alert if the first
 `ph-ops` run after the 26 hours in the table below starts between 07:00 and 23:00 in the server's `timezone`. You stop the timer of the
@@ -667,7 +790,7 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
    Expected: both flags are `true`, `reason` is `nightly`, and `completed_at` (UTC) is a few minutes after the start of the last nightly
    backup. The timer shows tonight's backup under `NEXT`. Write down `completed_at`. If something is different, do not go on.
 2. Check that no issue `dead-man: <target>` or `backup-failed: <target>` is open, and that the `ph-ops` section of the
-   [Status issue](alert-drills.md#before-you-start) starts with `mode: normal`.
+   [Status issue](troubleshooting.md#print-the-status-issue) starts with `mode: normal`.
 3. Before the nightly backup starts, stop its timer:
 
    ```sh
@@ -711,7 +834,7 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
 | If you see | Do this |
 | --- | --- |
 | No new backup in the afternoon of the next day | Read the lines in the `ph-ops` section of the Status issue. `catch-up backup: skipped: an operation on the host is not finished`, or `catch-up backup: deferred: per-run budget`: the next run tries again. With any other text, do step 6 and report it |
-| The issue `backup-failed: <target>` | The backup by `ph-ops` failed. Do step 6, then what [Alert issues](alerts.md#do-something-soon) says |
+| The issue `backup-failed: <target>` | The backup by `ph-ops` failed. Do step 6, then what [Understand an alert](alerts.md#do-something-soon) says |
 | The issue `dead-man: <target>` is still open in the afternoon of the next day | Do step 6. The next `ph-ops` run closes the issue when the backup is good. If not, report it |
 | No new backup some minutes after step 6, and the server did not restart | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](start-and-stop.md#start-it) with `action=start`, which takes a backup and starts the apps, and report it |
 
@@ -725,128 +848,10 @@ correct for this night and does not mean that the backup of step 5 is bad.
 > **Report back (missed backup)** ([without private names](README.md#how-to-report)): `shutdown_time` and `timezone`, the three values of `completed_at` (before, by `ph-ops`, after step 6), the date and time of
 > the `ph-ops` run that took the backup, each issue that opened and if it closed by itself, and how long the apps were away if you measured it.
 
-## Run the self-tests
-
-**When.** After [C1](#c1-finalize-the-first-install), best 5 days or more after the last `ph-deploy` run, and **before you put real data on the
-server**. You can run it earlier. Then only test 8 answers `unavailable`, because `ph-ops` did not have to renew the backup credential yet, and the
-other tests count. The line says after which `ph-ops` run you can run it again. Repeat it when you want, and after an upgrade. Nobody has run it on a real installation yet.
-
-**What it proves.** The workflow `ph-selftest` checks some things that the repository can only imitate
-([ADR 0001](../adr/0001-azure-deployment.md#risks-and-open-questions), risks 3, 4 and 5). A run checks one server: start one for each server that you have.
-
-| Test | What it does | What it proves, and what not |
-| --- | --- | --- |
-| 1 | sends a random value to a small script on the server, in the way in which the workflows send secrets, and looks for it in the answers of Azure, in the Activity Log and in `/var/lib/waagent` | Azure does not show such a value there as plain text. Real secrets are also encrypted |
-| 2 | writes a file of 11 bytes to `selftest/` in your backup storage | the kind of credential that the server uses can upload a backup |
-| 3 | reads the settings of the backup storage | the storage is set to keep each backup for 30 days. Step 5 looks at a real backup |
-| 4 | makes a Terraform plan of a Tailscale join key, and no key | the plan is right. Your first install has already made a real key |
-| 5, 6 | read the policy and the settings of your tailnet, and plan both | Tailscale lets the `plan` identity read what `ph-plan` needs. A setting that Tailscale leaves out without a refusal shows only if your value for it is not off, 0 or empty |
-| 7 | makes a Terraform plan of a budget, and no budget | only that the plan is right. **It does not ask Azure** if your subscription can have such a budget |
-| 8 | makes a credential for 5 minutes, and reads the record of the last one from `ph-ops` | `ph-ops` gave this server a new credential in the last 7 days, and a test upload with it worked |
-| 9 | scans the public address of the server from GitHub | no public port answers |
-
-**What it changes.** Only the small file of test 2, one for each run. It stays: the storage protects each file for 30 days, no workflow may delete
-files there, and the rule that removes old backups does not cover it. It costs practically nothing, and you do not have to do anything.
-The script of test 1 only reads. No setting, no data and no application changes. If the server is on, it stays on. If it is off, the run starts it, takes a backup and turns it off again.
-
-**What it costs.** Some GitHub Actions minutes, and the time that a server runs which was off. Test 1 can wait 20 minutes for the Activity Log of Azure.
-
-**Beside other runs.** The tests of the server wait until other runs of the same server end, and later runs wait for them. Do not start it during an
-upgrade that is not finalized, a restore, a move or a teardown.
-
-1. **Once for each release**, let Azure and Tailscale trust the workflow. The install does not do this. First go to the public checkout
-   of the release that you have now, and set `SF_INSTANCE_DIR` and `B` again ([A2](first-install.md#a2-create-the-instance-directory)). Then do
-   [step 2 of the upgrade page](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) with these differences:
-   - the branch is `chore/refs-selftest`, and the release is the one that you have now;
-   - in its item 2, add only this entry to `workflow_refs`, under `plan`, `deploy` **and** `mint`. Use the same ending as your other
-     entries of this release, for example `R1`:
-
-     ```json
-     "phSelftestR1": "<source-repo>/.github/workflows/ph-selftest.yml@<release-sha>"
-     ```
-
-   - in its item 5, expect `sf-plan-phSelftestR1` and `sf-production-phSelftestR1` in `config/tailnet/federation.json`.
-
-   You can leave the entries there. [Step 8](upgrade.md#8-remove-the-old-release) of the next upgrade removes them.
-2. Start the run:
-
-   ```sh
-   gh workflow run ph-selftest.yml --repo <org>/<instance-repo> --ref main -f target=<target>
-   gh run list --repo <org>/<instance-repo> --workflow ph-selftest.yml --limit 1
-   ```
-
-3. Open the run in the browser and approve `production` ([who](first-install.md#who-approves-a-review)). Two jobs need it, `run / production` and
-   `run / host`, so GitHub can ask you two times. Approve at once: a run that waits longer than `approval_hold_minutes` can be cancelled.
-4. When the run ends, read the summary on its page. It has one part for each of three jobs, and each part starts with the name of the job and the number of
-   the run. The [Status issue](alert-drills.md#before-you-start) has the same three parts. There, look at the numbers: a job that stopped early leaves the
-   part of an older run. All servers share this issue. While a workflow of any server still runs v0.11.0 or older, it removes the parts of
-   `production` and `plan` from the issue each time it writes there. Then only the summary of the run has all three parts.
-
-   Expected: the run is green, and the three parts together have these lines. Other lines, such as
-   `maintenance cleared (60-second lapse)`, are normal:
-
-   ```text
-   test 1: pass: no echo of a protected parameter in the answer of Azure, the Activity Log or /var/lib/waagent
-   test 2: pass: put block and put block list returned 201
-   test 3: pass: container inherits 30-day version-level immutability
-   test 4: pass: speculative plan of the tag:pcpilot key (not a live mint)
-   test 5: pass: tailscale_acl planned under the plan identity
-   test 6: pass: tailscale_tailnet_settings planned under the plan identity
-   test 7: pass: speculative plan of the BillingMonth budget (Azure was not asked)
-   test 8: pass: mint works; latest ph-ops SAS receipt binds a canary upload
-   test 9: pass: port scan: no open port
-   ```
-
-   **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 to 5 days after a deployment. The Status issue
-   has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
-   Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](change-size.md#2-allow-the-sizes-once).
-5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
-
-   ```sh
-   az storage blob show --auth-mode login --subscription <vault-subscription-id> \
-     --account-name <prefix>backups --container-name backups --name "$BLOB" \
-     --query "{made:properties.creationTime, protection:immutabilityPolicy}" -o json
-   ```
-
-   Expected: `expiryTime` is about 30 days after `made`. `policyMode` is `unlocked` until `pilot_end_date` in `config/instance.tfvars.json`, and
-   `locked` for a backup made after the pilot was closed.
-6. No self-test checks if the workflows may read the cost. The daily `ph-cost-guard` run does. In the
-   [Status issue](alert-drills.md#before-you-start), find the part `writer=ph-cost-guard.yml` of this server.
-
-   Expected: a line that starts with `cost thresholds:`. It is there also while Azure has no forecast yet. If there is an issue
-   `cost-authz: <target>` instead, do [what the cost page says](cost.md#the-issue-cost-authz-target).
-
-| If you see | Do this |
-| --- | --- |
-| The run stops at a `login` step | Step 1 is not complete, or not merged |
-| `test 3: fail: ...`, or no `expiryTime` in step 5 | Put no real data on the server, and report it. Do not set `container_retention_fallback` before you have an answer |
-| `test 1: unavailable: ...` | Azure was late with its Activity Log. The other two places are good. Run it again another day |
-| `test 1: fail: ...` with `shows a protected parameter` | Report it. The value was a random one, and your real secrets are encrypted, so you do not have to change them |
-| `test 5` or `test 6: fail: Tailscale left out, or has another value than your configuration: ...` | Compare the named settings with the Tailscale admin console. If one is different there, somebody changed it, or a merged change is not deployed yet. If they are the same, the `plan` identity cannot read them: do [A10](first-install.md#a10-federate-tailscale-tailscale) again |
-| `test 8: unavailable: ...` | Normal in the first 4 to 5 days after a deployment. Run it again after the `ph-ops` run that the line describes. The server must be on during that run |
-| `test 8: fail: no ph-ops SAS receipt`, or `... within 7 days` | `ph-ops` had time to renew the credential and did not. Normal when the server was off for days, and shortly after a new server replaced an old one. Leave the server on until a `ph-ops` run has ended. Then run it again. If it comes back, report it |
-| `test 9: fail: port-scan-open` | Run `ph-power` with `action=stop`, and report it |
-| `test 9: fail: port-scan-incomplete` | Run it again once |
-| `error or malformed response` in any test | The test could not finish, and the log does not say why. In test 4, 5 or 6, first check the two names of step 1 in `federation.json` on `main`. Run it again once. If it comes back, report it |
-| Any other `fail` | Report the line |
-| `refused: ...` and no line of test 8 and 9 | The run stopped before the tests of the server. Report the line |
-
-Each test that fails opens an issue `selftest-failed: <target>`, or `port-scan-open: <target>` for an open port. No workflow closes it: close it yourself after a good run.
-
-**After a good result, there is no setting to change.** Leave `billing_month_verified` in `config/host-<target>.tfvars.json` at `false`, also
-when test 7 passes. With `true`, the next `ph-deploy` run makes the budget of the subscription follow your billing month, and
-[Azure stops the server](cost.md#what-stops-the-vm) at 85 % and 100 % of `monthly_credit`, without a backup. To do that, Terraform deletes the old budget and
-then makes a new one. Microsoft says that
-[only "WD customers"](https://learn.microsoft.com/en-us/rest/api/consumption/budgets/create-or-update) can have such a budget. If Azure
-refuses yours, the run fails and the old budget is gone. `ph-cost-guard` uses your billing month in both cases.
-
-> **Report back (self-tests)** ([without private names](README.md#how-to-report)): the release, the lines of the nine tests, whether the server was on or off before, how long the run took, the output of
-> step 5, and whether the `cost thresholds:` line was there.
-
 ## Look for roles and tags that stayed behind
 
 **What it proves.** The bootstrap removes its temporary Azure roles, and each upgrade ends its recovery window. `audit` asks Azure if
-that is true. It changes nothing: it only reads, and it has no `--apply`. **Nobody has run it on a real installation yet.**
+that is true. It changes nothing: it only reads, and it has no `--apply`.
 
 **When.** After [C5](#c5-finalize-the-upgrade), and later when a bootstrap command or an upgrade was cut off. Releases up to v0.11.0 do
 not have this command. It compares Azure with the list of roles that `trust --apply` writes, so run `trust --apply` once with a release
@@ -882,7 +887,7 @@ the whole subscription, and roles from a management group. It does not say who c
 ## Live checks that can wait
 
 The [tools README](../../hosting/paperclip-hermes/tools/README.md) and ADR 0001 name more live checks. This is why they
-are not steps of this page, and when they are due. Nobody has run them.
+are not steps of this page, and when they are due.
 
 | Check | What it is | Why it can wait, and until when |
 | --- | --- | --- |
@@ -894,4 +899,4 @@ are not steps of this page, and when they are due. Nobody has run them.
 | P13 | A vault move between two real subscriptions | Only before you move the vault. This guide has no such step |
 | P23 | The merge gate resists the machine user | Only if you gave `--machine-user` in [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets). Then do the test in the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md) before that account opens pull requests |
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** [Prove that the alerts work](alert-drills.md)

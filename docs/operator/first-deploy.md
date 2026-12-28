@@ -1,41 +1,51 @@
-# First deploy: the first install
+# Create the server
 
-This page continues the [bootstrap](first-install.md). Placeholders are the ones in
-[Values you will use](first-install.md#values-you-will-use).
+You come from [Prepare a first install](first-install.md) with steps A1 to A13 done. At the end of this page the server runs, you are
+signed in, and it stops by itself every day.
 
-A first install takes **two runs of the same workflow, each with its own approval**:
+**Nobody has done these steps on a real server yet.** They come from the code and its tests. When a step behaves differently, stop and
+report it.
 
-1. Run 1 creates the host, writes its settings and joins it to your tailnet. Then it stops on purpose,
-   because the host needs two secrets that only you may enter. **This run ends red. That is expected.**
-2. You enter the secrets on the host, over Tailscale SSH.
-3. Run 2 starts the apps, takes the first backup and ends green.
+![Seven steps from top to bottom. 1, on your computer: prepare with steps A1 to A13. 2, on GitHub: approve run 1. It ends red, and this is expected. 3, on the server: enter two secrets. 4, on GitHub: approve run 2. It ends green. 5, in your browser: sign in. 6, on GitHub: allow the ops workflows within 24 hours after run 2. 7: do the live checks, and only then use real data.](../images/first-install.svg)
+
+The install takes **two runs of the same workflow, each with its own approval**:
+
+1. Run 1 creates the server, writes its settings and joins it to your tailnet. Then it stops on purpose,
+   because the server needs two secrets that only you may enter. **This run ends red. That is expected.**
+2. You enter the secrets on the server, over Tailscale SSH.
+3. Run 2 starts the applications, takes the first backup and ends green.
 
 Begin early in the day. **Approve** each run more than 150 minutes before `shutdown_time`: the run looks at the clock
-after your approval, not when you start it. Nobody has
-measured a real install yet: allow up to two hours for run 1 and one hour for run 2.
+after your approval, not when you start it. Nobody has measured the times: allow up to two hours for run 1 and one hour for run 2.
+
+The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use). "Host" and "server" are the
+same: see [Words that all pages use](README.md#words-that-all-pages-use). If a run stops with another reason than this page expects, go to
+[When the run stops](#b4-when-the-run-stops).
 
 ## B1. Before you dispatch
 
-1. Confirm no VM exists in `<target-rg>`:
+"Dispatch" means: start a workflow by hand, with a `gh workflow run` command.
+
+1. Check that no VM exists in `<target-rg>`:
    `az vm list --resource-group <target-rg> --subscription <target-subscription-id> -o table`
    prints nothing.
-2. Confirm the subscription can create the VM. `<vm-size>` is `vm_size` in
+2. Check that the subscription can create the VM. `<vm-size>` is `vm_size` in
    `config/host-<target>.tfvars.json`; without it, `Standard_B4as_v2` (4 vCPUs) when `apps` has both
-   apps and `Standard_B2as_v2` (2 vCPUs) with one. In the `vCPU headroom:` line that `trust` printed
-   ([A8](first-install.md#a8-create-the-vault-and-identities-trust)), both `cores` (the regional
-   total) and the family of the VM size must have at least as many vCPUs available as the size
-   needs. Other deployments may have used some since, so read the numbers again now and subtract
-   `CurrentValue` from `Limit`:
-   `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
-   Check that the size is offered to you in the region:
-   `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
-   must list it with `None` under **Restrictions**. A restriction with `type: Zone` is fine too, because the server uses no
-   availability zone. If Azure refuses the VM anyway, see
-   "Only a disk exists" [below](#b4-when-the-run-stops). `vm_size` accepts only some families, and you can
+   apps and `Standard_B2as_v2` (2 vCPUs) with one.
+   - Enough vCPUs: `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
+     Subtract `CurrentValue` from `Limit`. Both `cores` (the regional total) and the family of the VM size must have at least as many
+     vCPUs available as the size needs. `trust` printed the same numbers in its `vCPU headroom:` line
+     ([A8](first-install.md#a8-create-the-vault-and-identities-trust)), but other deployments may have used some since.
+   - The size is offered to you in the region:
+     `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
+     must list it with `None` under **Restrictions**. A restriction with `type: Zone` is fine too, because the server uses no
+     availability zone.
+
+   If Azure refuses the VM anyway, see "Only a disk exists" [below](#b4-when-the-run-stops). `vm_size` accepts only some families, and you can
    [change the size](change-size.md) after the install.
-3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
+3. Check that it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
-4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the API key for Hermes if you install it, from
+4. Check that you have the GitHub token of `<machine-user>`, not one of your own account, and the API key for Hermes if you install it, from
    [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
    `hermes_model` are in `config/instance.tfvars.json` on `main`. If an organization must approve the
    GitHub token, wait for the approval. Once run 1 has created the host, only the same release can finish the
@@ -45,7 +55,7 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
 
 ## B2. Dispatch and approve
 
-1. Dispatch:
+1. Start run 1:
 
    ```sh
    gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
@@ -72,7 +82,7 @@ this order:
 | `<target>: override_cost=true ...` | only with `override_cost=true`. `skipped the refusal cost-authz: ...`: there was no usable forecast, or the setting `headroom` is missing or wrong. `skipped the refusal headroom: ...`: there is a forecast, and without the input the run would have stopped, because the credit is too low. Read the two numbers and check your costs now. `was not needed: ...`: leave the input out next time. Releases up to v0.11.0 do not print this line. It has offline tests only |
 | `first install: fresh; VM absent` | the first-install path was chosen |
 | `tailnet applied` | the hardened tailnet policy was applied |
-| `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
+| `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Prove that it works](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
 | `step-3 receipt recorded` | the VM exists and its creation record is stored |
 | `recipient pin: <outcome>` | the host's delivery key is pinned. The run can wait most of an hour before this line, while the new host checks its data disk |
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
@@ -123,7 +133,7 @@ stop opens no alert issue. If the run stopped with another reason, go to
 
 2. Wait until both commands have ended. An open `Secret:` prompt blocks the host, and run 2 then stops
    with `install-settings-refused`.
-3. Dispatch the same workflow again and approve it as in [B2](#b2-dispatch-and-approve). It must again
+3. Start run 2: dispatch the same workflow again and approve it as in [B2](#b2-dispatch-and-approve). It must again
    be more than 150 minutes before `shutdown_time`:
 
    ```sh
@@ -152,6 +162,188 @@ open, and the VM has the tag `sf-approved-sha` equal to `<release-sha>`:
 ```sh
 az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].tags" -o json
 ```
+
+[B4](#b4-when-the-run-stops) is only for a run that stopped. It is after B7.
+
+> **Report back after run 2** ([without private names](README.md#how-to-report)): the date, the result and the duration of both runs, every `refused:`
+> line, every `tailnet policy verified` line, the `tailnet node:` line, the `recipient pin:` lines, and
+> whether the commands in B3a worked as written.
+
+## B5. Live check Q-D
+
+Do [Q-D](live-checks.md#q-d-tailnet-policy-read-back) now, from the logs of both runs.
+
+## First sign-in
+
+Do this right after run 2 succeeds. Use a browser on your computer in the tailnet. `<host-dns-name>` is
+the name in the commands of [B3a](#b3a-set-the-two-secrets-and-start-run-2). Skip the app that you did
+not install.
+
+### Paperclip
+
+1. Open `https://<host-dns-name>/`. The first page can take a minute, while Tailscale gets the
+   certificate.
+2. Select **Sign in / Create account** and create your account in this Paperclip. It is a new account:
+   it is not your GitHub or Tailscale login.
+3. On the page **Finish setting up this Paperclip**, select **Claim this instance**. Expected:
+   **You're the instance admin**. The first account that claims becomes the administrator, so do not
+   leave this step for later.
+
+   You need no claim link. `sfctl claim-url` reports `No claim URL available` on a new install, because
+   Paperclip writes such a link only for an instance that ran without sign-in before.
+
+### Hermes
+
+1. Read the generated password and store it in your password manager. The command prints it in your
+   terminal, so clear the screen afterwards:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo cat /opt/software-factory/current/.secrets/hermes-dashboard-basic-auth-password
+   ```
+
+2. Open `https://<host-dns-name>:9443/` and sign in as user `operator` with that password.
+
+### Next steps
+
+You are now signed in. To connect the coding agent, Hermes and GitHub inside Paperclip, follow
+[Private HTTPS and operator sign-in](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)
+in the kit README, from its step 2. A command there that does not start with `tailscale ssh` runs on the host: open a
+shell with `tailscale ssh admin@<host-dns-name>`, go to `/opt/software-factory/current`, and write `sudo` before it.
+
+Note the day on which the GitHub token expires, and [renew it](renewals.md#renew-the-github-token) before that day.
+
+### If no page opens
+
+Check `tailscale status` on your computer, then check that the VM is on.
+On Windows, Tailscale must run on Windows itself, not only in WSL.
+Azure turns it off every day at `shutdown_time`, unless you use [`always_on`](always-on.md). `ph-power`, which starts and stops it, works only
+after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
+do this: [use `ph-power`](start-and-stop.md#start-it).
+
+```sh
+az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
+```
+
+> **Report back** ([without private names](README.md#how-to-report)): whether each page opened, what Paperclip showed after you created the account, and
+> whether the Hermes sign-in worked. Never the password.
+
+## B6. Hand off the ops callers (owner trust step)
+
+The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Check that
+GitHub also sent you this issue by mail. All later alerts come the same way, so if no mail came, correct
+your GitHub notification settings now. Within 24 hours:
+
+1. In `<instance-dir>`, start from the current `main` on a new branch (A13 left you on another one):
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/ops-callers
+   ```
+
+   Then add the four refs to `workflow_refs` in `config/instance.tfvars.json`, under a new `"ops"`
+   key:
+
+   ```json
+   "ops": {
+     "phOpsR1": "<source-repo>/.github/workflows/ph-ops.yml@<release-sha>",
+     "phPowerR1": "<source-repo>/.github/workflows/ph-power.yml@<release-sha>",
+     "phCostGuardR1": "<source-repo>/.github/workflows/ph-cost-guard.yml@<release-sha>",
+     "phBackupVerifyR1": "<source-repo>/.github/workflows/ph-backup-verify.yml@<release-sha>"
+   }
+   ```
+
+2. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe) (probe, merge, approve, collect). Stay on the
+   branch from step 1, and do not run `git pull` after the merge in A6.
+3. Rerun the [A8](first-install.md#a8-create-the-vault-and-identities-trust) `trust` command with `--apply`.
+
+   Expected: besides the usual output,
+   `Static caller changes staged in the private instance directory; submit them for CODEOWNER review.`
+   It writes `.github/workflows/ph-ops.yml`, `ph-power.yml`, `ph-cost-guard.yml` and
+   `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
+
+4. Commit the configuration and the four callers on the branch from step 1, in one PR:
+
+   ```sh
+   cd <instance-dir>
+   git add -A
+   git status
+   git commit -m "chore: ops callers"
+   git push origin chore/ops-callers
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/ops-callers --fill
+   ```
+
+   Before committing, check that `git status` lists no ledger file from
+   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
+   [review and merge](first-install.md#review-and-merge) the PR. Merge it only when no `ph-deploy` run waits for approval
+   or works: such a run still uses the configuration from before the merge, and a changed caller can stop it with
+   `handoff-unresolved` or `tags-changed`. If that happens, dispatch `ph-deploy` again.
+
+   Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
+   summary says `head configuration refused: untrusted-context: credential configuration changed:
+   config/instance.tfvars.json`. `ph-plan` never plans a pull request that changes `workflow_refs`, because
+   they decide which workflows Azure trusts. This is also true for later pull requests that change them,
+   for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
+   the summary gives another reason, stop and report it.
+
+   Merge on the same day. `ph-plan` also runs every day at 06:00 UTC. If the pull request is still open then, it opens an
+   issue `Trust drift`. That is no fault: merge the pull request, and the issue closes after the next daily run.
+
+   Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
+   [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
+
+5. Confirm the handoff tool agrees, from the public checkout:
+
+   ```sh
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --run-id <deploy-run-id>
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo <org>/<instance-repo> --target <target>
+   ```
+
+   Expected: `CHECK ... ok` lines, then `already handed off: <target> callers are at <release-tag>`
+   and `ph-host-monitor already at <release-tag>`. If either proposes a change, rerun it with
+   `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
+   "Deploy handoff", step 3).
+
+6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
+   instance repository.
+
+   Expected: a line `write mode: active`. Until now it was
+   `write mode: report-only; main has no ops callers yet`. From now on a red
+   `ph-host-monitor` run is a real problem: read its log. With a fork as `<source-repo>` this does not
+   work: the monitor stays `report-only` and its runs are red from now on
+   ([Forks](../../templates/instance/README.md#forks)).
+
+From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day (not with
+[`always_on`](always-on.md)).
+[Understand an alert](alerts.md) says what each issue means that they can open.
+
+**The host stops by itself every day,** and it can stop while you are still on B7. Read
+[Start and stop the server](start-and-stop.md) now. In short:
+
+- **Start it** with the workflow `ph-power`, and wait until the run is green:
+
+  ```sh
+  gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+  ```
+
+- **Stop it** with `action=stop`, before `shutdown_time`. At that time Azure turns the host off without a backup.
+- From now on, do not use `az vm start`: it does not start the apps.
+
+## B7. Finalize
+
+The server runs now, but the install is not finished. Go to [Prove that it works](live-checks.md) and do its checks in their order. The
+finalize of this install is one of the first: [C1](live-checks.md#c1-finalize-the-first-install). After it, that page takes you through:
+
+1. [P1](live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and the
+   [restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup).
+2. The [alert drills](alert-drills.md), and [what to prepare for a lost login](break-glass.md#prepare-now-before-you-need-this-page).
+3. The [self-tests](live-checks.md#run-the-self-tests), about 5 days after the last `ph-deploy` run.
+
+**Put no real data on the server before all of them have passed.** Then put only data on it that you can lose.
+
+If a run stopped, read [When the run stops](#b4-when-the-run-stops) below. The page for each later task is in
+[See all the steps](README.md#later).
+
+**Next:** [Prove that it works](live-checks.md)
 
 ## B4. When the run stops
 
@@ -260,7 +452,7 @@ six hours, write a larger number. The usual reasons:
 
 | The message is about | What to do |
 | --- | --- |
-| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request). On a server that is already installed, see [Change the size](change-size.md) |
+| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request). On a server that is already installed, see [Change the server size](change-size.md) |
 | capacity, for example `AllocationFailed` or `SkuNotAvailable` | dispatch again later, or choose another VM size |
 | a policy, for example `RequestDisallowedByPolicy` | ask the person who manages your Azure policies |
 | anything else | [report](README.md#how-to-report) the code. Remove your IDs from the message first |
@@ -293,7 +485,7 @@ six hours, write a larger number. The usual reasons:
 | `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder, or `budget_webhook` is `false`. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
 | `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](always-on.md#switch-it-on). Nothing in Azure changed |
 | `resize-failed` | the size change did not work. Read the text: the server runs on the old size, or it is **off**. See [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed) |
-| `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](change-size.md)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
+| `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the server size](change-size.md)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
 | `invalid-input` with `vm_size` | the input `vm_size` is not possible. The text says why: the size is not in `allowed_vm_sizes` on `main`, it is not a size that the server can use, the run has `finalize_handoff` or no `host` in `stacks`, or the install, an upgrade or a rollback is not finished. Correct it, or finish that first. The size did not change |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form. If the text names a file, look in that file: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces, `hermes_provider` `openai`, `azure-openai` or `anthropic`. `hermes_azure_resource` is only for `azure-openai`, which needs it: the name before `.openai.azure.com`, not an address ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
@@ -310,228 +502,56 @@ six hours, write a larger number. The usual reasons:
 | `deploy-failed` | read the reason after it (for example `join key: ...`); report it |
 | any other reason | look in [Other reasons](troubleshooting.md#other-reasons), and follow the text at the end of the `refused:` line, if there is one. If that does not help, [report](README.md#how-to-report) the date and time of the run, and the whole line without your names and IDs |
 
-> **Report back after run 2** ([without private names](README.md#how-to-report)): the date, the result and the duration of both runs, every `refused:`
-> line, every `tailnet policy verified` line, the `tailnet node:` line, the `recipient pin:` lines, and
-> whether the commands in B3a worked as written.
-
-## B5. Live check Q-D
-
-Do [Q-D](live-checks.md#q-d-tailnet-policy-read-back) now, from the logs of both runs.
-
-## First sign-in
-
-Do this right after run 2 succeeds. Use a browser on your computer in the tailnet. `<host-dns-name>` is
-the name in the commands of [B3a](#b3a-set-the-two-secrets-and-start-run-2). Skip the app that you did
-not install.
-
-### Paperclip
-
-1. Open `https://<host-dns-name>/`. The first page can take a minute, while Tailscale gets the
-   certificate.
-2. Select **Sign in / Create account** and create your account in this Paperclip. It is a new account:
-   it is not your GitHub or Tailscale login.
-3. On the page **Finish setting up this Paperclip**, select **Claim this instance**. Expected:
-   **You're the instance admin**. The first account that claims becomes the administrator, so do not
-   leave this step for later.
-
-   You need no claim link. `sfctl claim-url` reports `No claim URL available` on a new install, because
-   Paperclip writes such a link only for an instance that ran without sign-in before.
-
-### Hermes
-
-1. Read the generated password and store it in your password manager. The command prints it in your
-   terminal, so clear the screen afterwards:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> -t sudo cat /opt/software-factory/current/.secrets/hermes-dashboard-basic-auth-password
-   ```
-
-2. Open `https://<host-dns-name>:9443/` and sign in as user `operator` with that password.
-
-### Next steps
-
-You are now signed in. To connect the coding agent, Hermes and GitHub inside Paperclip, follow
-[Private HTTPS and operator sign-in](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)
-in the kit README, from its step 2. A command there that does not start with `tailscale ssh` runs on the host: open a
-shell with `tailscale ssh admin@<host-dns-name>`, go to `/opt/software-factory/current`, and write `sudo` before it.
-
-Note the day on which the GitHub token expires, and [renew it](renewals.md#renew-the-github-token) before that day.
-
-**If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
-On Windows, Tailscale must run on Windows itself, not only in WSL.
-Azure turns it off every day at `shutdown_time`, unless you use [`always_on`](always-on.md). `ph-power`, which starts and stops it, works only
-after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
-do this: [use `ph-power`](start-and-stop.md#start-it).
-
-```sh
-az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
-```
-
-> **Report back** ([without private names](README.md#how-to-report)): whether each page opened, what Paperclip showed after you created the account, and
-> whether the Hermes sign-in worked. Never the password.
-
-## B6. Hand off the ops callers (owner trust step)
-
-The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Check that
-GitHub also sent you this issue by mail. All later alerts come the same way, so if no mail came, correct
-your GitHub notification settings now. Within 24 hours:
-
-1. In `<instance-dir>`, start from the current `main` on a new branch (A13 left you on another one):
-
-   ```sh
-   git switch main && git pull
-   git switch -c chore/ops-callers
-   ```
-
-   Then add the four refs to `workflow_refs` in `config/instance.tfvars.json`, under a new `"ops"`
-   key:
-
-   ```json
-   "ops": {
-     "phOpsR1": "<source-repo>/.github/workflows/ph-ops.yml@<release-sha>",
-     "phPowerR1": "<source-repo>/.github/workflows/ph-power.yml@<release-sha>",
-     "phCostGuardR1": "<source-repo>/.github/workflows/ph-cost-guard.yml@<release-sha>",
-     "phBackupVerifyR1": "<source-repo>/.github/workflows/ph-backup-verify.yml@<release-sha>"
-   }
-   ```
-
-2. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe) (probe, merge, approve, collect). Stay on the
-   branch from step 1, and do not run `git pull` after the merge in A6.
-3. Rerun the [A8](first-install.md#a8-create-the-vault-and-identities-trust) `trust` command with `--apply`.
-
-   Expected: besides the usual output,
-   `Static caller changes staged in the private instance directory; submit them for CODEOWNER review.`
-   It writes `.github/workflows/ph-ops.yml`, `ph-power.yml`, `ph-cost-guard.yml` and
-   `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
-
-4. Commit the configuration and the four callers on the branch from step 1, in one PR:
-
-   ```sh
-   cd <instance-dir>
-   git add -A
-   git status
-   git commit -m "chore: ops callers"
-   git push origin chore/ops-callers
-   gh pr create --repo <org>/<instance-repo> --base main --head chore/ops-callers --fill
-   ```
-
-   Before committing, check that `git status` lists no ledger file from
-   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
-   [review and merge](first-install.md#review-and-merge) the PR. Merge it only when no `ph-deploy` run waits for approval
-   or works: such a run still uses the configuration from before the merge, and a changed caller can stop it with
-   `handoff-unresolved` or `tags-changed`. If that happens, dispatch `ph-deploy` again.
-
-   Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
-   summary says `head configuration refused: untrusted-context: credential configuration changed:
-   config/instance.tfvars.json`. `ph-plan` never plans a pull request that changes `workflow_refs`, because
-   they decide which workflows Azure trusts. This is also true for later pull requests that change them,
-   for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
-   the summary gives another reason, stop and report it.
-
-   Merge on the same day. `ph-plan` also runs every day at 06:00 UTC. If the pull request is still open then, it opens an
-   issue `Trust drift`. That is no fault: merge the pull request, and the issue closes after the next daily run.
-
-   Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
-   [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
-
-5. Confirm the handoff tool agrees, from the public checkout:
-
-   ```sh
-   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --run-id <deploy-run-id>
-   python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo <org>/<instance-repo> --target <target>
-   ```
-
-   Expected: `CHECK ... ok` lines, then `already handed off: <target> callers are at <release-tag>`
-   and `ph-host-monitor already at <release-tag>`. If either proposes a change, rerun it with
-   `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
-   "Deploy handoff", step 3).
-
-6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
-   instance repository.
-
-   Expected: a line `write mode: active`. Until now it was
-   `write mode: report-only; main has no ops callers yet`. From now on a red
-   `ph-host-monitor` run is a real problem: read its log. With a fork as `<source-repo>` this does not
-   work: the monitor stays `report-only` and its runs are red from now on
-   ([Forks](../../templates/instance/README.md#forks)).
-
-From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day (not with
-[`always_on`](always-on.md)).
-[Alert issues](alerts.md) says what each issue means that they can open.
-
-**The host stops by itself every day,** and it can stop while you are still on B7. Read
-[Start and stop the server](start-and-stop.md) now. In short:
-
-- **Start it** with the workflow `ph-power`, and wait until the run is green:
-
-  ```sh
-  gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
-  ```
-
-- **Stop it** with `action=stop`, before `shutdown_time`. At that time Azure turns the host off without a backup.
-- From now on, do not use `az vm start`: it does not start the apps.
-
-## B7. Finalize
-
-Read [Cost](cost.md) now: it says what the host costs while it is off, and what each cost alert means.
-
-Continue with [live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback): its
-first step is the finalize of this install.
-
-Before you put real data on the server, do
-[P1](live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and the
-[restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup). About 4 days after the install, run the
-[self-tests](live-checks.md#run-the-self-tests). If you ever need them:
-[Restore](restore.md) and [Break glass](break-glass.md).
-
-The page for each later task is in the [operator pages](README.md#later).
+## Moved to other pages
 
 <!-- Messages of the workflows, and links in older releases, name the headings below. Keep them. -->
 
+Older releases and the messages of the workflows name the headings below. Each one says where the text is now.
+
 ## Change a host setting later
 
-This is now on its own page: [Change a setting of the server](change-settings.md#change-a-host-setting-later).
+Now here: [Change a setting](change-settings.md#change-a-host-setting-later).
 
 ### Change the provider of Hermes
 
-This is now on its own page: [Change the provider of Hermes](change-settings.md#change-the-provider-of-hermes).
+Now here: [Change the provider of Hermes](change-settings.md#change-the-provider-of-hermes).
 
 ## Change the size
 
-This is now on its own page: [Change the size of the server](change-size.md).
+Now here: [Change the server size](change-size.md).
 
 ### If the run stops with `resize-failed`
 
-This is now on its own page: [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed).
+Now here: [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed).
 
 ### Add the input to an existing installation
 
-This is now on its own page: [Add the input to an existing installation](change-size.md#add-the-input-to-an-existing-installation).
+Now here: [Add the input to an existing installation](change-size.md#add-the-input-to-an-existing-installation).
 
 ## Run the server 24 hours a day
 
-This is now on its own page: [Run the server 24 hours a day](always-on.md).
+Now here: [Run it 24 hours a day](always-on.md).
 
 ### Switch it on
 
-This is now on its own page: [Switch it on](always-on.md#switch-it-on).
+Now here: [Switch it on](always-on.md#switch-it-on).
 
 ## The server can reboot at night
 
-This is now on its own page: [The server can reboot at night](automatic-updates.md#the-server-can-reboot-at-night).
+Now here: [The server can reboot at night](automatic-updates.md#the-server-can-reboot-at-night).
 
 ## Docker and Tailscale update by themselves
 
-This is now on its own page: [Docker and Tailscale update by themselves](automatic-updates.md#docker-and-tailscale-update-by-themselves).
+Now here: [Docker and Tailscale update by themselves](automatic-updates.md#docker-and-tailscale-update-by-themselves).
 
 ### If an update of Docker or Tailscale fails
 
-This is now on its own page: [If an update of Docker or Tailscale fails](automatic-updates.md#if-an-update-of-docker-or-tailscale-fails).
+Now here: [If an update of Docker or Tailscale fails](automatic-updates.md#if-an-update-of-docker-or-tailscale-fails).
 
 ## Renew the GitHub token
 
-This is now on its own page: [Renew the GitHub token](renewals.md#renew-the-github-token).
+Now here: [Renew the GitHub token](renewals.md#renew-the-github-token).
 
 ## Renew the server's expiry date
 
-This is now on its own page: [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).
+Now here: [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).
