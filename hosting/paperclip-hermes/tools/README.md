@@ -1109,6 +1109,10 @@ and an exact first-line marker. Human issues and embedded copied markers are
 never rewritten. Alert text/reasons escape HTML comment starts. Status text
 rejects both opening and closing section delimiters before making API calls.
 
+A check of `ph-ops`, `ph-power`, `ph-cost-guard` or `ph-backup-verify` that fails writes `<check>: failed: <cause>`. The cause
+is the outcome and the reason of a `WorkflowError`, each one only when it has nothing but words, or the status of an HTTP error,
+or else the type of the exception. It never holds the text of an exception, host stderr or guidance.
+
 Residual risk: Status updates are read-modify-write without an atomic Issues API
 compare-and-swap. Each update reads the issue again and merges its section once
 more when it is missing or different, at most 3 writes in all. A concurrent

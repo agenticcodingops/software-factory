@@ -1044,7 +1044,8 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     try:
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
-        raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
+        raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written. Nothing was deleted, but the "
+                             "VM, if there still is one, is off; dispatch again") from None
     progress = {"applied": False, "destroying": False, "destroyed": False, "device_name": device,
                 "device": " (it never joined the tailnet, so it has no device there)" if device is None else
                 " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
