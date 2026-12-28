@@ -13,7 +13,7 @@ Branch rulesets need a public repository or GitHub Pro, Team or Enterprise. An a
    Choose the JSON file for your application type. For example, run `cp "$template/risk-maps/api.json" risk-map.json` for an API.
    Match the paths to your layout. Keep the T3 rules for trust, deployment and policy. Add the matching names and capital letters used by your project.
    Add a rule for each uncovered file. A path with no rule is T3 and cannot use an exclusion.
-   A T2 or T3 file that is not Python or shell also needs an entry in `exclusions`, or each change to it is red. The map has entries
+   For JS or TS tested with `node:test` on Node 24, narrow the default exclusion to keep only red-green for those paths. Jest and Vitest still need both exclusions. The map has entries
    for the usual languages, settings and images. For these files only the test count and the review protect a change.
    If Bats or pytest tests cover a program in one of these languages, move its paths to the entry that excludes only `diff-mutation`.
 3. For a repository with tests, run `mkdir -p ci` and create `ci/test.sh` now. Have it install test dependencies, run the suite and write a fresh JUnit or TAP report.

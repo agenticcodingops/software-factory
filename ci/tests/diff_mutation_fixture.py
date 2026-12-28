@@ -59,6 +59,9 @@ def check(name, result, status):
         problems.append(f"the result lists {len(result['survivors'])} survivors")
     if len(result["accepted"]) != wanted.get("accepted", 0):
         problems.append(f"the result lists {len(result['accepted'])} accepted survivors")
+    for expected in wanted.get("gaps", []):
+        if not any(expected in row["code"] for row in result["not_mutated"]):
+            problems.append(f"missing gap: {expected}")
     return problems
 
 
@@ -66,6 +69,9 @@ def write_stryker_recording(recording):
     """Share identical plans across scenarios. Durations have no bearing on the plan."""
     plans, runs = {}, {}
     for name, row in recording.items():
+        if "plan" not in row:
+            runs[name] = row
+            continue
         plan = row["plan"]
         for file in plan["files"].values():
             for mutant in file["mutants"]:
@@ -81,7 +87,7 @@ def stryker_record(name):
     if name not in records["runs"]:
         return {}
     run = records["runs"][name]
-    return {**run, "plan": records["plans"][run["plan"]]}
+    return {**run, "plan": records["plans"][run["plan"]]} if "plan" in run else run
 
 
 def record(tool_env):
@@ -98,9 +104,15 @@ def record(tool_env):
                 stats = json.loads(Path(cwd, "mutants/mutmut-stats.json").read_text(encoding="utf-8"))
                 answers[name] = {key: stats[key] for key in ("duration_by_test", "tests_by_mangled_function_name")}
                 answers[name]["duration_by_test"] = dict.fromkeys(stats["duration_by_test"], 0)
+            elif name == "parse JavaScript" and status == 0:
+                answers.setdefault("syntax", []).append(json.loads(text))
             elif name == "Stryker mutation plan" and status == 0:
                 plan = json.loads(Path(cwd, "plan.json").read_text(encoding="utf-8"))
-                answers["plan"] = {key: plan[key] for key in ("files", "schemaVersion")}
+                report = {key: plan[key] for key in ("files", "schemaVersion")}
+                if "plan" in answers:
+                    answers.setdefault("extra_plans", []).append(report)
+                else:
+                    answers["plan"] = report
             elif name == "node --test on original source":
                 answers["baseline"] = [status, text]
             elif name == "node --test":

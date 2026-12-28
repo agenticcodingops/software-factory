@@ -62,6 +62,7 @@ class Context:
     execute: object  # the Runner of cli.py: execute(command, cwd, name), or execute.attempt() to get the exit status
     options: object  # the command line
     versions: dict = field(default_factory=dict)
+    unchanged: dict = field(default_factory=dict)  # non-mutable changes identified by the installed parser
 
 
 class Adapter:

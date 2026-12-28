@@ -120,8 +120,9 @@ If every path is "not mutated", the verdict is `not_applicable`, and the result 
 
 Use registered `node:test` tests that Node discovers with `node --test`. The gate supports
 `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` and `.cts` files that Node can run directly.
-JSX, builds, Jest and Vitest need other adapters. Jest and Vitest have their own configuration,
-test selection and result formats. This adapter has no control-run evidence for them.
+Node 24 strips TypeScript annotations. It cannot run enums that need emitted JavaScript or resolve `tsconfig` paths.
+ES module imports of local files need a file extension. Projects that need a build, JSX, Yarn Plug'n'Play, Jest and Vitest
+need other adapters. Exclude their paths with a reason in the base map or gate config and run their native suite.
 Split changes that need both Python and Node mutation runs. Python setup still runs with the rights of the job.
 
 For each changed range, the gate copies the committed source to an empty folder and passes
@@ -129,20 +130,33 @@ For each changed range, the gate copies the committed source to an empty folder 
 The JSON reporter gives the mutation locations and IDs. The built-in command runner
 runs `true` only to produce this plan. It cannot count tests or measure coverage.
 The gate reads the plan before it runs consumer setup or tests. It rejects unexpected files,
-source, locations and statuses. An empty range of mutants needs a reviewed
-`accepted_unmutated` entry. Copy the key from the result. A mutant elsewhere in the same
-range does not prove that each line was tested.
+source, locations and statuses. It merges touching ranges and rejects lone CR, U+2028 and U+2029 in either version.
+Git and the parser agree on line numbers for LF and CRLF files.
+
+The pinned Babel parser compares both versions. Changes only to comments or layout have no mutants.
+Imports and type-only declarations without mutants are listed. A change with only these parts is `not_applicable`.
+For other changed code, a line without its own mutant is listed at T2. At T3 the gate runs an original-source control with
+`NODE_V8_COVERAGE` and Node's test coverage reporter. It fails a line with no recorded execution. A changed line where a
+multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
+A mutable change with zero mutants fails unless a reviewed entry covers it. For an uncovered line, copy the
+`path::line#anchor` key from the failure into `accepted_unmutated` on the base branch.
+
+The result lists deleted statements from the old hunk with `removed: true`. The gate can mutate surviving neighbours.
+A test of those neighbours cannot establish what the deleted code used to do. A replacement of the same statement kind
+can look like an edit, so review removals in the diff too.
 
 The gate installs the tool outside the project with `npm ci --ignore-scripts`.
 It gives Stryker its own config, no plugins, no ignorers and only the JSON reporter.
 It keeps static mutants and leaves type checks alone. Neither a consumer Stryker config,
 `.npmrc`, Babel config nor `package.json` controls the plan. A file containing
-`Stryker disable` is refused. Plain whole-line comment changes can skip the tool.
-Ambiguous text, such as a line inside a template string, still goes through planning.
+`Stryker disable` is refused. The parser preserves the contents of strings and templates when comparing code.
+A JavaScript comment-only change needs the pinned parser. A change with no JavaScript or TypeScript in scope needs no npm install.
 
-The job needs Linux with working user namespaces. The workflow installs Bubblewrap if it is missing. Consumer setup runs
-in a separate copy with network access. Only its local `node_modules` directory is kept.
-Tests get a fresh project copy, private processes, an empty home and no network.
+The job needs Linux with working user namespaces. On Ubuntu the workflow installs Bubblewrap, allows user namespaces for
+`/usr/bin/bwrap` if AppArmor blocks it, and probes it. Consumer setup runs in a separate copy with network access.
+The gate copies local `node_modules` directories back to the same committed workspace directories. Relative links within
+the installed tree still work. Dependencies linked to an external store and packages created only during setup are unsupported.
+Tests get a fresh project copy, private processes, an empty home, a local account and localhost. They have no external network.
 They cannot write to the gate checkout or its result directory. A report planted in
 the project is never used. A failed or empty original test run stops the gate.
 
@@ -150,16 +164,20 @@ Each sampled mutant runs between two controls on the same instrumented source.
 The gate fixes one mutation switch in the source for that run. There is no active
 mutant ID in the environment. The reporter reads events in the parent test runner.
 At least one registered test must pass on a control. A file that just loads, or only
-skipped tests, cannot satisfy it. A failing assertion counts as a kill. Other errors
-count as runtime errors. A suite that passes every mutant leaves every one survived.
+skipped or todo tests, cannot satisfy it. A registered test that throws counts as a kill when both controls pass.
+File load failures, failed hooks and crashes count as runtime errors. Node ignores a failing todo test.
+A failed control prints a bounded diagnostic with the file, test name and message in the job log. A suite that passes every mutant leaves every one survived.
 Without per-test coverage, an untested mutant is also reported as survived.
 
 A survivor key is `path::js#anchor-change`. The anchor hashes the first source line.
+For repeated lines the anchor ends with `~1`, `~2` and so on, in file order. Inserting an identical line can change these keys.
 The second digest covers the mutator, replacement, columns and source lines.
 Moving the lines leaves the key unchanged. Changing them can make a reviewed entry stale.
 The gate checks keys anchored on added or removed lines and keys for deleted files.
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
-raise an assertion when it recognizes a mutant. The gate cannot establish the intent of an assertion.
+throw when it recognizes a mutant. Coverage comes from Node's control run and measures lines, not every expression on a line.
+The control runs consumer code. A test that deliberately interferes with V8 coverage or executes code just to record coverage
+can make that evidence misleading. Review the tests at T3.
 
 The upstream references describe [configuration and mutation ranges](https://stryker-mutator.io/docs/stryker-js/configuration/),
 the [JSON schema](https://github.com/stryker-mutator/mutation-testing-elements/blob/master/packages/report-schema/src/mutation-testing-report-schema.json),
@@ -171,19 +189,27 @@ CI runs these scenarios in parallel. Package downloads and runner load affect th
 
 | Scenario | Seconds |
 | --- | ---: |
-| `typescript` | 26.1 |
-| `javascript` | 26.7 |
-| `js-weak` | 25.3 |
-| `js-none` | 22.3 |
-| `js-disable` | 0.4 |
-| `js-red` | 23.0 |
-| `js-empty` | 19.3 |
-| `js-forged` | 24.0 |
-| `js-comment` | 0.3 |
-| `js-accepted` | 54.0 |
-| `js-stale` | 31.9 |
-| `js-setup` | 54.4 |
-| `javascript-weak` | 43.1 |
+| `typescript` | 48.9 |
+| `javascript` | 40.0 |
+| `js-weak` | 49.1 |
+| `js-none` | 28.1 |
+| `js-disable` | 0.8 |
+| `js-red` | 30.7 |
+| `js-empty` | 29.0 |
+| `js-forged` | 42.1 |
+| `js-comment` | 23.7 |
+| `js-accepted` | 43.4 |
+| `js-stale` | 40.9 |
+| `js-setup` | 47.5 |
+| `javascript-weak` | 37.7 |
+| `js-vip-uncovered` | 29.9 |
+| `js-vip-covered` | 40.4 |
+| `js-registered` | 74.4 |
+| `js-deletions` | 28.1 |
+| `js-layout` | 19.6 |
+| `js-separator` | 0.9 |
+| `js-workspace` | 41.9 |
+| `js-types-only` | 17.4 |
 
 ### Parts without mutants
 
@@ -325,7 +351,7 @@ The gate fails when one of these is true. T2 and T3 files are judged apart, each
 - A [control run](#how-a-mutant-is-tested) failed.
 - The gate, git, the risk-map checker, pip, mutmut or the unchanged tests failed, or the time limit passed.
 
-**A high score is not proof of good tests.** Always read it with its level: `exhaustive` means every mutant of the changed functions
+**A high score is not proof of good tests.** Always read it with its level: `exhaustive` means every planned mutant of the selected Python functions or JavaScript and TypeScript ranges
 ran, `sampled` means N of M ran. The sample depends only on the seed and the mutants, so the same head commit gives the same sample. It
 holds at least one mutant of each file.
 

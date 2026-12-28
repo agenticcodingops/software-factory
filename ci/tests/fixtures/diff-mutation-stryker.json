@@ -110,360 +110,1435 @@
   "js-none": {
    "files": {},
    "schemaVersion": "1.0"
+  },
+  "js-vip-uncovered": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "EqualityOperator",
+       "replacement": "order.base >= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "EqualityOperator",
+       "replacement": "order.base <= 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 29,
+         "line": 4
+        },
+        "start": {
+         "column": 14,
+         "line": 4
+        }
+       }
+      }
+     ],
+     "source": "export function charge(order: {vip: boolean, base: number, secret: number}) {\n  if (order.vip) {\n    return order.secret;\n  } else if (order.base > 10) {\n    return 10;\n  }\n  return 0;\n}\n\nexport type Rate = number | null;\n\nexport function memo(value: number) {\n    return value * 2;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-registered": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 11
+        },
+        "start": {
+         "column": 47,
+         "line": 3
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "3",
+       "mutatorName": "EqualityOperator",
+       "replacement": "member !== null",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 4
+        },
+        "start": {
+         "column": 7,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "4",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 4,
+         "line": 6
+        },
+        "start": {
+         "column": 24,
+         "line": 4
+        }
+       }
+      },
+      {
+       "id": "5",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 5
+        },
+        "start": {
+         "column": 12,
+         "line": 5
+        }
+       }
+      },
+      {
+       "id": "6",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "member.enabled",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "7",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "8",
+       "mutatorName": "ConditionalExpression",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 22,
+         "line": 7
+        },
+        "start": {
+         "column": 7,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "9",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 4,
+         "line": 9
+        },
+        "start": {
+         "column": 24,
+         "line": 7
+        }
+       }
+      },
+      {
+       "id": "10",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "true",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 17,
+         "line": 8
+        },
+        "start": {
+         "column": 12,
+         "line": 8
+        }
+       }
+      },
+      {
+       "id": "11",
+       "mutatorName": "BooleanLiteral",
+       "replacement": "false",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 14,
+         "line": 10
+        },
+        "start": {
+         "column": 10,
+         "line": 10
+        }
+       }
+      }
+     ],
+     "source": "import type { URL } from 'node:url';\ninterface Member { enabled: boolean, page: URL }\nexport function active(member: Member | null) {\n  if (member === null) {\n    return false;\n  }\n  if (!member.enabled) {\n    return false;\n  }\n  return true;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-deletions": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 2",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 27,
+         "line": 2
+        },
+        "start": {
+         "column": 18,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function quote(total) {\n  const result = total * 2;\n  return result;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
   }
  },
  "runs": {
   "typescript": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "javascript": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": []
+    }
+   ],
    "plan": "javascript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "js-weak": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "js-none": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "js-none"
   },
   "js-red": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     1,
-    "assertion"
+    "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n90 !== -1\\n\"]\n"
    ]
   },
   "js-empty": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "no tests"
+    "no tests\n"
    ]
   },
   "js-forged": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
+  "js-comment": {
+   "syntax": [
+    {
+     "same": true,
+     "onlyTypes": false,
+     "lines": {},
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ]
+  },
   "js-accepted": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"The expression evaluated to a falsy value:\\n\\n  assert.ok(discount(100) < 100)\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"The expression evaluated to a falsy value:\\n\\n  assert.ok(discount(100) < 100)\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "js-stale": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "js-setup": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
    "plan": "typescript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n(node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n(node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      1,
-     "assertion"
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n(node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///project/src/price.ts is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /project/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
    ]
   },
   "javascript-weak": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       2,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "2": "code"
+     },
+     "removed": []
+    }
+   ],
    "plan": "javascript",
    "baseline": [
     0,
-    "passed"
+    "passed\n"
    ],
    "tests": [
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ],
     [
      0,
-     "passed"
+     "passed\n"
     ]
+   ]
+  },
+  "js-vip-uncovered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "10": "type",
+      "12": "code",
+      "13": "code"
+     },
+     "hunks": [
+      [
+       3,
+       2,
+       3,
+       2
+      ],
+      [
+       10,
+       1,
+       10,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "4": "code",
+      "10": "type"
+     },
+     "removed": []
+    }
+   ],
+   "plan": "js-vip-uncovered",
+   "baseline": [
+    0,
+    "passed\n{\"src/access/charge.ts\":[1,2,4,5,6,7,8,9,10,11,12]}"
+   ]
+  },
+  "js-vip-covered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "10": "type",
+      "12": "code",
+      "13": "code"
+     },
+     "hunks": [
+      [
+       3,
+       2,
+       3,
+       2
+      ],
+      [
+       10,
+       1,
+       10,
+       1
+      ]
+     ],
+     "oldKinds": {
+      "3": "code",
+      "4": "code",
+      "10": "type"
+     },
+     "removed": []
+    }
+   ],
+   "plan": "js-vip-uncovered",
+   "baseline": [
+    0,
+    "passed\n{\"src/access/charge.ts\":[1,2,3,4,5,6,7,8,9,10,11,12]}"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n0 !== 10\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/charge.test.mjs\",\"regular prices\",\"Expected values to be strictly equal:\\n\\n10 !== 0\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-registered": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "import",
+      "2": "type",
+      "3": "code",
+      "4": "code",
+      "5": "code",
+      "7": "code",
+      "8": "code",
+      "10": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       11
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
+   "plan": "js-registered",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ undefined\\n- false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Cannot read properties of null (reading 'enabled')\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\ntrue !== false\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/member.test.mjs\",\"account state\",\"Expected values to be strictly equal:\\n\\nfalse !== true\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-deletions": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code",
+      "3": "code"
+     },
+     "hunks": [
+      [
+       2,
+       1,
+       1,
+       0
+      ],
+      [
+       4,
+       1,
+       2,
+       0
+      ]
+     ],
+     "oldKinds": {
+      "2": "code",
+      "4": "code"
+     },
+     "removed": [
+      [
+       2,
+       2
+      ],
+      [
+       4,
+       4
+      ]
+     ]
+    }
+   ],
+   "plan": "js-deletions",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/quote.test.mjs\",\"quote\",\"Expected values to be strictly equal:\\n\\n2 !== 8\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-layout": {
+   "syntax": [
+    {
+     "same": true,
+     "onlyTypes": false,
+     "lines": {
+      "2": "code",
+      "4": "code"
+     },
+     "hunks": [
+      [
+       1,
+       1,
+       1,
+       1
+      ],
+      [
+       3,
+       1,
+       3,
+       2
+      ]
+     ],
+     "oldKinds": {
+      "3": "code"
+     },
+     "removed": []
+    }
+   ]
+  },
+  "js-workspace": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "code",
+      "2": "code"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
+   ],
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed\n"
+   ],
+   "tests": [
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\nundefined !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n\\n9000 !== 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ],
+    [
+     1,
+     "failed test\n[\"/project/tests/price.test.mjs\",\"discount\",\"Expected values to be strictly equal:\\n+ actual - expected\\n\\n+ 1.1111111111111112\\n- 90\\n\"]\n"
+    ],
+    [
+     0,
+     "passed\n"
+    ]
+   ]
+  },
+  "js-types-only": {
+   "syntax": [
+    {
+     "same": false,
+     "onlyTypes": false,
+     "lines": {
+      "1": "import"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       1
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    },
+    {
+     "same": false,
+     "onlyTypes": true,
+     "lines": {
+      "1": "type",
+      "2": "type"
+     },
+     "hunks": [
+      [
+       0,
+       0,
+       1,
+       3
+      ]
+     ],
+     "oldKinds": {},
+     "removed": []
+    }
    ]
   }
  }

@@ -147,6 +147,24 @@ jobs:
             sudo apt-get update
             sudo apt-get install --no-install-recommends -y bubblewrap
           fi
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]] &&
+              ! /usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true; then
+            if ! sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            then
+              echo 'Could not load the AppArmor user namespace profile for /usr/bin/bwrap.' >&2
+              exit 1
+            fi
+          fi
+          if ! /usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true; then
+            echo 'The JavaScript gate needs working Bubblewrap user namespaces on this runner.' >&2
+            exit 1
+          fi
       # Not on PATH: the gate itself keeps the Python of the runner, where nothing of the change gets installed.
       - id: python
         if: ${{ steps.scope.outputs.python == 'true' }}

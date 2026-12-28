@@ -42,7 +42,7 @@ registry deprecation messages that include upstream maintainers' personal e-mail
 Package versions, integrity hashes and dependency resolution are preserved.
 
 The `vulnerabilities` CI job audits `ci/requirements.txt` with pip-audit and runs
-`npm audit --omit=dev`. Trivy 0.76.2 scans every image digest in the kit's Compose
+`npm audit --omit=dev` on the root and StrykerJS lock files. Trivy 0.76.2 scans every image digest in the kit's Compose
 file and every Compose build target in `Dockerfile.hermes`, including `runtime`
 and `sandbox`. Only `linux/amd64` is scanned: the kit's Azure host and CI runner
 use that architecture, and other architectures can contain different packages.
@@ -53,7 +53,7 @@ that the individual advisory is unfixable.
 The required `checks` status includes the vulnerability result on main pushes,
 merge groups, manual dispatches, and pull requests changing a scanned input:
 Compose, `Dockerfile.hermes`, files it copies (including directories and globs),
-Docker ignore files, Python requirement files, root npm manifests/lockfiles, or
+Docker ignore files, Python requirement files, root or StrykerJS npm manifests and lock files, or
 scanner/policy code and their tests and ignores under `ci/`. The stdlib policy
 script uses the PR merge tree's diff against the merge commit's first parent (the base tip it
 was merged onto; the event's `base.sha` goes stale when main moves) with a two-commit checkout;
@@ -65,7 +65,7 @@ checks and the policy job must always pass.
 Exceptions live in [ci/vulnerability-ignores.json](../ci/vulnerability-ignores.json).
 Each entry requires `id`, `scope`, `reason`, `expires` (ISO date) and an HTTPS
 `upstream` link. The scope's `target` is the exact image reference, or
-`Dockerfile.hermes:<target>`, `ci/requirements.txt`, or `package-lock.json`.
+`Dockerfile.hermes:<target>`, `ci/requirements.txt`, or the path of an npm lock file (`package-lock.json` or `ci/diff_mutation/stryker/package-lock.json`).
 Its `package` is the exact summary package cell, including installed version
 and, for language packages, the report's package-file target. This prevents an
 exception from covering another image, version or embedded binary. Ignored
@@ -118,7 +118,7 @@ and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated
 A score counts killed mutants against all generated mutants, including equivalent survivors.
 See the [guard mutation notes](../ci/guard-mutation.md) for the equivalent mutants and for what is not covered.
 
-The reusable workflow **sf-diff-mutation** mutates only the Python code that a pull request changes in risk tiers T2 and T3, and
+The reusable workflow **sf-diff-mutation** uses mutmut or StrykerJS with `node:test` on Node 24. It mutates Python, JavaScript and TypeScript code that a pull request changes in risk tiers T2 and T3, and
 fails below the floor of the tier or when changed code cannot be checked. This repository does not run it on its own changes yet; its self-test runs when the gate changes. See the
 [diff mutation gate](../ci/diff-mutation.md).
 

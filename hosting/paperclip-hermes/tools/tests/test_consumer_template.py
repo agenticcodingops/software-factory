@@ -37,6 +37,12 @@ def load(text):
 
 
 class ConsumerTests(unittest.TestCase):
+    def test_template_explains_its_node_exclusions(self):
+        for path in (TEMPLATE / "risk-maps").glob("*.json"):
+            reasons = [entry["reason"] for entry in json.loads(path.read_text())["exclusions"]]
+            self.assertTrue(any("node:test on Node 24" in reason and "Jest and Vitest" in reason for reason in reasons), path)
+        self.assertIn("keep only red-green", (TEMPLATE / "README.md").read_text())
+
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(TOOLS))

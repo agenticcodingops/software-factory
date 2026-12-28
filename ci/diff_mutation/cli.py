@@ -128,15 +128,16 @@ def judge_gaps(result, gaps, targets, planned, config):
     # A pass needs at least one mutant, and one in each tier with a changed function, unless the base accepts all of it.
     functions = {change.path for change, _, found in targets if found.changed}
     mutated = {own[mutant.path].tier for mutant in planned}
+    unchanged = {row["path"] for row in result["skipped"] if row["case"] == "no code changed"}
     unchecked = [row for row in result["not_mutated"] if not row["removed"] and row["accepted"] is None
-                 and row["tier"] not in mutated and (not planned or row["path"] in functions)]
+                 and row["path"] not in unchanged and row["tier"] not in mutated and (not planned or row["path"] in functions)]
     if unchecked:
         return ["the changed code gave no mutants: "
                 + "; ".join(f"{risk_map.shown(row['path'])} ({row['tier']}): {row['code']}" for row in unchecked)]
     if not planned:
         result["skipped"] += [{"path": row["path"], "tier": row["tier"], "case": "accepted without mutants",
                                "reason": f"{row['code']}: {row['accepted']}"}
-                              for row in result["not_mutated"] if not row["removed"]]
+                              for row in result["not_mutated"] if not row["removed"] and row["path"] not in unchanged]
     return []
 
 
@@ -271,6 +272,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
         adapter.prepare(context)
         mutants, more = adapter.plan(context, wanted)
         result["selection"][adapter.language] = adapter.level
+        result["skipped"] += [{"path": path, "tier": tiers[path], "case": "no code changed", "reason": reason}
+                              for path, reason in context.unchanged.items()]
         planned += mutants
         strict = [gap for gap in more if gap.lines and tiers[gap.path] == "T3"]
         gaps += [gap for gap in more if gap not in strict]
@@ -355,6 +358,8 @@ def conclude(result, problems):
         result["verdict"] = "not_applicable"
         cases = sorted({f"code removed ({risk_map.shown(row['path'])}: {risk_map.shown(row['reason'])})"
                         if row["case"] == "code removed" else row["case"] for row in result["skipped"]})
+        if any(row["removed"] for row in result["not_mutated"]) and not any(case.startswith("code removed") for case in cases):
+            cases = sorted(set(cases) | {"code removed"})
         result["reason"] = (f"no changed T2 or T3 path has code to mutate: {', '.join(cases)}" if cases
                             else "no T2 or T3 path changed")
 

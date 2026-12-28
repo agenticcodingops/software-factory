@@ -50,5 +50,13 @@
   "js-accepted": {"before": ["js-reviewed"], "layers": ["typescript", "js-partial"], "verdict": "pass", "reason": "1 of 3 mutants accepted", "exit": 0, "accepted": 1, "adapter": "javascript"},
   "js-stale": {"before": ["js-reviewed"], "layers": ["typescript", "js-strong"], "verdict": "fail", "reason": "stale accepted survivor", "exit": 1, "adapter": "javascript"},
   "js-setup": {"before": ["js-setup"], "layers": ["typescript", "js-dependency"], "adapter": "javascript", "setup": "npm ci --ignore-scripts", "verdict": "pass", "reason": "score 100.00%", "exit": 0},
-  "javascript-weak": {"before": ["js-range"], "layers": ["javascript", "js-weak-mjs"], "verdict": "fail", "reason": "is below the floor", "exit": 1, "survivors": true, "adapter": "javascript"}
+  "javascript-weak": {"before": ["js-range"], "layers": ["javascript", "js-weak-mjs"], "verdict": "fail", "reason": "is below the floor", "exit": 1, "survivors": true, "adapter": "javascript"},
+  "js-vip-uncovered": {"before":["js-vip-base"],"layers":["js-vip"],"verdict":"fail","reason":"(not run)","exit":1,"gaps":["return order.secret; (not run)"],"adapter":"javascript"},
+  "js-vip-covered": {"before":["js-vip-base"],"layers":["js-vip","js-vip-tested"],"verdict":"pass","reason":"score 100.00%","exit":0,"gaps":["return order.secret; (ran)"],"adapter":"javascript"},
+  "js-registered": {"layers":["js-registered"],"verdict":"pass","reason":"score 100.00%","exit":0,"gaps":["line 1: import","line 2: type"],"adapter":"javascript"},
+  "js-deletions": {"before":["js-deletions-base"],"layers":["js-deletions"],"verdict":"pass","reason":"code removed","exit":0,"gaps":["const previous = total","const next = result"],"adapter":"javascript"},
+  "js-layout": {"before":["js-layout-base"],"layers":["js-layout"],"verdict":"not_applicable","reason":"no code changed","exit":0,"adapter":"javascript"},
+  "js-separator": {"before":["js-separator-base"],"layers":["js-separator"],"verdict":"fail","reason":"use LF or CRLF","exit":1,"adapter":"javascript"},
+  "js-workspace": {"before":["js-workspace-base"],"layers":["typescript","js-workspace"],"verdict":"pass","reason":"score 100.00%","exit":0,"setup":"npm ci --ignore-scripts --prefix packages/shop","adapter":"javascript"},
+  "js-types-only": {"layers": ["js-types-only"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0, "adapter": "javascript", "gaps": ["line 1: import", "line 1: type"]}
 }
