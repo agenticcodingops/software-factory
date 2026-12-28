@@ -362,7 +362,8 @@ which.
 
 2. Write down the 40-character SHA that the last command prints. It is `<release-sha>`.
 
-   Expected: `git status` shows `HEAD detached at <release-tag>`. Every later `sf-bootstrap.sh`
+   Expected: `git status` shows `HEAD detached at <release-tag>`, or `Not currently on any branch.` when you cloned with
+   the command of the README. Both are right. Every later `sf-bootstrap.sh`
    command must be this checkout's script: `init` copies the callers from the checkout that holds
    the script (`bootstrap.py` finds it from its own path, not from your current directory).
 
