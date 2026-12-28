@@ -233,7 +233,7 @@ A `create` or a replacement of a blob service or container may not turn off vers
 feed or container immutability. The AVM storage module writes to a blob service that exists already, so a new address can
 weaken it. If another address in the same plan manages or gives up that blob service, the new address may not give a
 retention setting another value. An `azapi_update_resource` may leave a setting out, because the provider then keeps the
-value in Azure. Use a `moved` block for a new address of the same resource.
+value in Azure; the guard does not compare with such a gap. Use a `moved` block for a new address of the same resource.
 The guard cannot compare with a blob service that an earlier apply removed from the state. If the plan knows neither
 the ID of the new resource nor its parent and name, the guard compares only with the addresses that the plan gives up.
 `--override-replace` authorizes delete-only VM changes, which have no successor to preserve.

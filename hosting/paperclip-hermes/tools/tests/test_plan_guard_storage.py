@@ -207,6 +207,13 @@ class PlanGuardStorageTests(unittest.TestCase):
         # The static website submodule of AVM patches the same blob service, and its body has no retention setting.
         website = {**arm(BLOB_SERVICE, {"staticWebsite": {"enabled": True}}), "resource_id": SERVICE_ID}
         self.assertEqual(plan.guard({"resource_changes": [change("website", None, website, "create"), unchanged]}), [])
+        # That patch does not know the retention either, so it is no reason to refuse a move of the settings.
+        beside = change("website", website, website, "no-op")
+        moving = [change("old", old, None, "delete"), change("new", None, old, "create"), beside]
+        self.assertEqual(plan.guard({"resource_changes": moving}), [])
+        # But azapi_resource sends its whole body, so what it leaves out is not set.
+        beside["type"] = "azapi_resource"
+        self.assertIn("new: storage retention differs from website: deleteRetentionPolicy", plan.guard({"resource_changes": moving}))
         # The blob service of a new account has no ID yet. The services that stay at their address do not matter for it.
         self.assertEqual(plan.guard({"resource_changes": [change("new", None, new, "create", unknown={"resource_id": True}), unchanged]}), [])
         # A replacement can also point an existing address at another service.
@@ -232,6 +239,10 @@ class PlanGuardStorageTests(unittest.TestCase):
             with self.subTest(actions=actions):
                 self.assertEqual(plan.guard({"resource_changes": [change("new", file_service, arm(BLOB_SERVICE, {}), *actions, unknown={"body": True})]}),
                                  ["new: storage retention is unknown"])
+        # The guard does not compare a replaced resource with itself: the first message already names the difference.
+        week, day = ({**arm(BLOB_SERVICE, days), "resource_id": SERVICE_ID} for days in (WEEK, DAY))
+        self.assertEqual(plan.guard({"resource_changes": [change("new", week, day, "delete", "create")]}),
+                         ["new: storage retention changed/unknown: deleteRetentionPolicy"])
         # An update stays at the same service, and a resource that stops managing the blob service writes nothing to it.
         self.assertEqual(plan.guard({"resource_changes": [change("new", staging, staging, "update")]}), [])
         self.assertEqual(plan.guard({"resource_changes": [change("new", arm(BLOB_SERVICE, {}), file_service, "delete", "create")]}), [])

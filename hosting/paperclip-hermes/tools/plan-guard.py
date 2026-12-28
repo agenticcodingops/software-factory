@@ -62,8 +62,14 @@ def turned_off(setting):
     return setting is False or isinstance(setting, dict) and setting.get("enabled") is False
 
 
+def left_out(resource, properties, setting):
+    # azapi_update_resource merges its body into the service: a setting that the body leaves out stays as it is, but a
+    # null removes it. azapi_resource sends only its own body.
+    return resource["type"] == "azapi_update_resource" and setting not in properties
+
+
 def other_managers(changes, resource, kind, after):
-    """Yield the address and the present settings of each other resource in the plan that manages the service of `after`."""
+    """Yield each other resource in the plan that manages the service of `after`, and its present settings."""
     def arm_id(values):
         known = values.get("resource_id") or values.get("id")
         if not known and values.get("parent_id") and values.get("name"):
@@ -76,7 +82,7 @@ def other_managers(changes, resource, kind, after):
         if other is not resource and azapi_kind(other, before, {}) == kind:
             # Without a known ID, the new resource can manage any service that another address gives up in this plan.
             if arm_id(before) == target or not target and "delete" in other["change"]["actions"]:
-                yield other["address"], before
+                yield other, arm_properties(before)
 
 
 def unknown_disk_deletion(value):
@@ -216,13 +222,10 @@ def guard(plan, override_replace=False):
                     issues.append(f"{addr}: storage retention turned off: {key}")
             # The blob service exists with its account. A "create" of azapi_update_resource writes to it, so the old
             # settings are not in this change, but in the change of the address that managed the service until now.
-            for other, managed in other_managers(plan["resource_changes"], resource, new_kind, after):
+            for other, old in other_managers(plan["resource_changes"], resource, new_kind, after):
                 for key in new_keys:
-                    # azapi_update_resource merges its body into the service: a setting that the body leaves out stays
-                    # as it is, but a null removes it. azapi_resource sends only its own body.
-                    kept = typ == "azapi_update_resource" and key not in new
-                    if not kept and arm_properties(managed).get(key) != new.get(key):
-                        issues.append(f"{addr}: storage retention differs from {other}: {key}")
+                    if not left_out(resource, new, key) and not left_out(other, old, key) and old.get(key) != new.get(key):
+                        issues.append(f"{addr}: storage retention differs from {other['address']}: {key}")
         if not before and kind == "microsoft.storage/storageaccounts":
             policy = after.get("body", {}).get("properties", {}).get("immutableStorageWithVersioning") or {}
             if policy.get("immutabilityPolicy", {}).get("state") == "Locked":
