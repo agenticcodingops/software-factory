@@ -1054,11 +1054,12 @@ ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
 `port-scan-open` and `selftest-failed`, and the ph-restore and ph-teardown kinds
 are `restore-failed`, `restore-pending`, `teardown-failed` and
 `disk-unprotected`; each uses that same marker format and deduplication, reopening and resolution rules.
-`kit-soak-failed` is for this repository, not for an instance: [kit-soak.yml](../../../.github/workflows/kit-soak.yml) raises it. All matching issues
+`kit-soak-failed` is for this repository, not for an instance: [kit-soak.yml](../../../.github/workflows/kit-soak.yml) raises it.
+`repository-rules` too: [rules-watch.yml](../../../.github/workflows/rules-watch.yml) raises it. All matching issues
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 44 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 46 protocol
 notification kinds, including display-only merge-gate-missing.
 
 The text of `backup-failed` holds the time of the failure (`Failed at ...`). `ph-ops` closes the issue when the receipts have a

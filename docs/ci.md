@@ -340,9 +340,10 @@ file was released.
 
 One gap remains: someone who can push tags could move the tag in the moment between the last check
 and publishing. The workflow then fails, but the release is already public, so do not use it until
-you have checked the tag. Only a tag ruleset on `v*` prevents this. The repository has a
-[template for it](../hosting/paperclip-hermes/rulesets/README.md), `public-release-tags.json`. The
-release workflow does not create or check that ruleset; an administrator applies it.
+you have checked the tag. Only a tag ruleset on `v*` prevents this:
+[Block moving and deleting release tags](#block-moving-and-deleting-release-tags) has the command. The
+release workflow does not create or check that ruleset; an administrator applies it, and
+[a weekly job](#watch-the-rules) reports when it is missing.
 
 A re-run does not hide a moved tag: while that version is the current one, each later run compares
 the tag with the release's target commit again, and fails if they differ. It checks only the tag. If
@@ -434,6 +435,9 @@ and pull-request write access. A machine-user token lets the release PR trigger 
 the ADR; no release PR is opened with `GITHUB_TOKEN`. Configure this secret before the first main push
 that runs Release Please. The workflow fails visibly if it is missing. Never put token values in the repository.
 
+The two rules that fit this repository today are in the next two sections: green checks before a merge, and release tags that
+stay in place. The rest of this section is about the stricter, managed payloads.
+
 Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-hermes/rulesets/README.md).
 The files in this repository change no setting. An operator applies them with `sf-bootstrap.sh rulesets --apply`,
 or by hand with the commands on that page. Four of the five payloads are committed as `disabled` templates with values
@@ -494,5 +498,119 @@ Nobody can bypass the rule, administrators included. If it ever blocks a repair,
 
 The rule does not ask that a branch is up to date with `main` first. Two pull requests that are green alone can
 therefore fail together. CI runs again on `main` after each merge and shows that.
+
+### Block moving and deleting release tags
+
+Until this rule is on, anyone who can push to the repository can move or delete a `vX.Y.Z` tag. GitHub itself locks a tag only
+when its release is published and immutable. So it does not protect the tag of a draft, a tag without a release, or the tags up
+to v0.7.0, whose releases are older than that setting.
+
+The rule below blocks moving and deleting a `v*` tag for everyone, administrators included. It does not block creating one, so
+Release Please keeps working with the token that it has now.
+
+It is not the managed payload [`public-release-tags.json`](../hosting/paperclip-hermes/rulesets/README.md). That one also blocks
+creating a tag, and lets only a release team and the organization administrators do all three. It needs a team that holds
+only the account of the release token. This repository has no such team, so with that payload Release Please could not create its next
+tag. The payload stays a disabled template for an organization that has such a team. Both rules can be on together. Then nobody
+can move or delete a tag, because this rule has no bypass.
+
+An administrator of the repository runs this once, in a Linux, macOS or WSL shell:
+
+```bash
+gh api --method POST repos/agenticcodingops/software-factory/rulesets --input - --jq '.id' <<'JSON'
+{
+  "name": "software-factory-tags",
+  "target": "tag",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+  "rules": [{"type": "update"}, {"type": "deletion"}]
+}
+JSON
+```
+
+It prints the number of the new rule. Put that number in the first line below, and read the rule back:
+
+```bash
+RULE=<number>
+gh api "repos/agenticcodingops/software-factory/rulesets/$RULE" --jq '.enforcement, .conditions.ref_name.include[],
+  (.rules | map(.type) | sort | join(" ")), (.bypass_actors // "hidden" | tojson)'
+```
+
+The output must be these four lines. The last one is the empty list of accounts that may bypass the rule. If it is `"hidden"`, the
+account that you use cannot change the rule, so GitHub does not show it the list:
+
+```text
+active
+refs/tags/v*
+deletion update
+[]
+```
+
+Do not test the rule on a real tag: if the rule does not work, the test moves or deletes it.
+
+To find the number again later:
+`gh api repos/agenticcodingops/software-factory/rulesets --jq '.[] | [.id, .name] | @tsv'`.
+
+**What it does not stop:**
+
+- Someone who can push can still create a new `v*` tag, on any commit. An instance looks at more than the tag: `trust`, the bootstrap
+  and `ref-bump-check` accept only a published release.
+- An administrator can turn the rule off. The [weekly job](#watch-the-rules) sees that only if the rule is still off when it runs.
+
+**What it blocks for you.** Nothing in this repository moves or deletes a `v*` tag, so no workflow needs an exception (checked
+2026-12-28):
+
+- Release Please 17.3.0 only creates the tag, and goes on when the tag exists already. It force-updates only its own branch.
+- `release.yml` reads tags, replaces the two files of a draft with `--clobber`, and publishes the draft. No step deletes a
+  release or a tag. A draft that a run left behind keeps its tag, and a later run finishes the same draft.
+- Renovate and the other workflows write no `v*` tag.
+
+By hand, three things fail while the rule is on: `git push --force` of a `v*` tag, `git push --delete` of one, and
+the option `--cleanup-tag` of `gh release delete`. If a new tag is on the wrong commit and its release is still a draft, prefer a new
+version. If you must repair the tag, turn the rule off, repair it, and turn the rule on again at once.
+
+To turn it off and on, use **Settings > Rules > Rulesets > software-factory-tags**. To delete it, use the number from the first
+command: `gh api --method DELETE repos/agenticcodingops/software-factory/rulesets/<number>`.
+
+### Watch the rules
+
+The **Rules watch** workflow ([rules-watch.yml](../.github/workflows/rules-watch.yml)) reads the live rules every Monday and
+compares them with what this repository expects. It changes no rule. You can also start it by hand:
+`gh workflow run rules-watch.yml --repo agenticcodingops/software-factory`.
+
+| Expected rule | Where it comes from |
+| --- | --- |
+| `main` requires the status `checks` from GitHub Actions (app 15368) | [Require green checks before a merge](#require-green-checks-before-a-merge) |
+| `main` requires a pull request, and cannot be deleted or force-pushed | The ruleset `Branch Protection`, under **Settings > Rules > Rulesets** |
+| `v*` tags cannot be moved or deleted | [Block moving and deleting release tags](#block-moving-and-deleting-release-tags) |
+
+When a rule is missing, the run is red and one issue with the label `ops-alert` opens. It names each missing rule and the section
+to follow. Later runs update the same issue, and the next good run closes it. After you turn a rule on, start the
+workflow by hand to close the issue at once. **Until an administrator turns the rule for tags on, the job reports it every week.**
+
+An answer of GitHub that is refused, missing or not understood is not a good result. The same issue then says `could not be read`
+instead of `not active`, and the run is red. If GitHub also refuses the issue, only the run is red.
+
+**What the job cannot see:**
+
+- Who may bypass a rule. GitHub [shows `bypass_actors` only](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset) to
+  an account that can change the ruleset, and `GITHUB_TOKEN` cannot. So a rule with a new bypass still looks fine. An
+  administrator can look. `[]` means nobody, and `"hidden"` means that your account cannot change that rule either:
+
+  ```bash
+  for rule in $(gh api repos/agenticcodingops/software-factory/rulesets --jq '.[].id'); do
+    gh api "repos/agenticcodingops/software-factory/rulesets/$rule" --jq '[.name, (.bypass_actors // "hidden" | tojson)] | @tsv'
+  done
+  ```
+
+- A rule that was off between two runs.
+- Its own absence. In a public repository, GitHub
+  [turns scheduled workflows off](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+  after 60 days without activity. It also runs only in `agenticcodingops/software-factory`: a fork or a copy skips the
+  job, and so would this repository after a rename, until the name in the workflow changes.
+
+A tag ruleset counts only when it is active, includes `refs/tags/v*` or all tags, and excludes nothing. The expected rules are in
+[ci/rules_watch.py](../ci/rules_watch.py). The workflow is separate from CI, so a missing rule does not block a release.
 
 [All documentation](README.md)

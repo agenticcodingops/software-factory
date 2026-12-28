@@ -233,7 +233,7 @@ there, but in the Paperclip container.
 | An image or package has a known critical hole (E) | CI fails when a fix exists | [test_scan_vulnerabilities.py][scan]: `test_job_reports_all_scans_and_fails_only_on_critical_fixes` |
 | A changed kit archive is downloaded (T) | A checksum, a signed attestation, and a build that gives the same bytes again | [test_release_workflow.py][release]: `test_documented_commands_find_a_changed_or_other_archive`; (text) `test_the_tested_archive_is_attested` |
 | Code in the archive uses the release token (E) | It runs in a job that can only read | (text) [test_release_workflow.py][release]: `test_only_the_read_only_job_runs_the_archives_code` |
-| A release tag moves (T) | After publishing, the immutable release of GitHub locks the tag. Between the last check and publishing, only the rule for `v*` tags prevents it; the job then finds it too late | [test_release_workflow.py][release]: `test_a_tag_moved_while_publishing_fails_the_job`. **Open**: CI does not check that the [rule for tags][ci-rules] is on, [issue 277][i277] |
+| A release tag moves (T) | After publishing, the immutable release of GitHub locks the tag. Between the last check and publishing, only the [rule for `v*` tags][ci-tags] prevents it; the job then finds it too late. A [weekly job][ci-watch] opens an alert while that rule is off. Someone who can push can still create a new `v*` tag | [test_release_workflow.py][release]: `test_a_tag_moved_while_publishing_fails_the_job`; [test_rules_watch.py][watch]: `test_each_missing_rule_is_named`. **Live: open**, an administrator turns the rule on, [issue 277][i277] |
 | A daily update of Docker or Tailscale breaks the server (D) | It runs under the lock, checks the health, and leaves a record. Nothing goes back to the old version | [test_wp3.py][wp3]: `test_an_update_runs_under_the_lock_and_checks_the_health_after_it`, `test_a_failure_stays_visible_until_a_run_ends_well`. **Live: open** |
 
 ## 14. CI of this repository
@@ -244,7 +244,7 @@ there, but in the Paperclip container.
 | The gate with write rights runs code of the pull request (E) | It checks out only the default branch, and reads the pull request as data | (text) [test_release_notes_gate.py][notes]: `test_workflow_uses_default_branch_code_only` |
 | Another workflow uses the same dangerous trigger (E) | Each use of `pull_request_target` must be in the committed policy | (text) [test_actions_policies.py][actions]: `test_policies_and_workflows_agree`, `test_planted_mismatches_are_reported` |
 | A pull request weakens the gates that check it (T) | The release notes gate goes red when a workflow, a ruleset or the gate itself changes | [test_release_notes_gate.py][notes]: `test_workflow_changes_fail_including_deletions_and_renames`, `test_gate_trust_base_changes_require_operator` |
-| A pull request with red tests is merged (T) | One status, `checks`, covers all required jobs. GitHub must be told to require it | (text) [test_kit_e2e_scope.py][scope]: `test_ci_requires_the_suite_through_checks`. **Open**: nothing in CI reads if the [rule][ci-rules] is on, [issue 277][i277] |
+| A pull request with red tests is merged (T) | One status, `checks`, covers all required jobs. GitHub must be told to require it, with a [rule][ci-rules]. A [weekly job][ci-watch] opens an alert when the rule is off. It cannot see who may bypass it | (text) [test_kit_e2e_scope.py][scope]: `test_ci_requires_the_suite_through_checks`; [test_rules_watch.py][watch]: `test_the_status_must_come_from_github_actions` |
 | Tests are removed or skipped without notice (T) | A minimum number of tests for each suite | [test_count_tests.py][count]: `test_must_run_tests_may_not_be_skipped_or_missing`, `test_no_suite_runs_without_the_count` |
 | A hostile text makes the review agent post or run something else (E) | A hook allows only listed commands, on this pull request only | [test_claude_review_workflow.py][review]: `test_the_other_rules_do_not_change_after_the_agents` |
 | A stranger starts the Claude workflow from an issue (E) | Only two named accounts can start it, on issues that they opened | (text) [test_claude_workflow.py][claude-tests]: `test_only_the_named_accounts_start_it_and_only_on_what_they_opened` |
@@ -273,6 +273,8 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 [backup]: ../hosting/paperclip-hermes/kit/tests/test_backup_restore.py
 [bats]: ../hosting/paperclip-hermes/bootstrap/tests/bootstrap.bats
 [ci-rules]: ci.md#require-green-checks-before-a-merge
+[ci-tags]: ci.md#block-moving-and-deleting-release-tags
+[ci-watch]: ci.md#watch-the-rules
 [context]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_context.py
 [contract]: ../hosting/paperclip-hermes/tools/tests/test_terraform_contract.py
 [count]: ../ci/tests/test_count_tests.py
@@ -342,4 +344,5 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 [teardown]: ../hosting/paperclip-hermes/tools/tests/test_ph_teardown.py
 [tf]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_terraform.py
 [trust]: ../hosting/paperclip-hermes/terraform/tests/trust.tftest.hcl
+[watch]: ../ci/tests/test_rules_watch.py
 [wp3]: ../hosting/paperclip-hermes/kit/tests/test_wp3.py
