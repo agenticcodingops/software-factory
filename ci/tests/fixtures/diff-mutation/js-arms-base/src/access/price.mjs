@@ -33,3 +33,22 @@ export function level(value, order) {
   }
   return seen;
 }
+
+export function numbers(orders) {
+  const found = [];
+  for (const {
+    number,
+    name,
+  } of orders) found.push(number);
+  return found;
+}
+
+function need(order) {
+  if (!order) throw new Error('no order');
+  return order;
+}
+
+export function open(order) {
+  return need(order)
+    .key;
+}

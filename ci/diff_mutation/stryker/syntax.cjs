@@ -130,7 +130,8 @@ function probe(text, wanted) {
     const last = block.directives?.at(-1);
     unit(owner, 'statement', last ? last.end : block.start + 1);
   };
-  // `a?.b` can skip the rest of its chain, with the arguments. A line that begins with a later part of the chain needs its own counter.
+  // `a?.b` can skip the rest of its chain, with the arguments, and in `a().b` the call can throw. A line that begins with a later
+  // part of a chain needs its own counter.
   const optional = node => {
     const call = node.type === 'OptionalCallExpression';
     const before = call ? node.typeArguments ?? node.typeParameters ?? node.callee : node.object;
@@ -153,7 +154,7 @@ function probe(text, wanted) {
   const lists = { Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' };
   const values = { CallExpression: 'arguments', OptionalCallExpression: 'arguments', NewExpression: 'arguments', ArrayExpression: 'elements',
     AssignmentExpression: 'right', VariableDeclarator: 'init', ReturnStatement: 'argument', BinaryExpression: 'right',
-    TemplateLiteral: 'expressions', SpreadElement: 'argument', ThrowStatement: 'argument', AwaitExpression: 'argument' };
+    SequenceExpression: 'expressions', TemplateLiteral: 'expressions', SpreadElement: 'argument', ThrowStatement: 'argument', AwaitExpression: 'argument' };
   (function walk(node, parent) {
     if (specialKind(node)) return;
     const isFunction = /Function|ObjectMethod|Class(Private)?Method/.test(node.type) && node.body;
@@ -168,17 +169,24 @@ function probe(text, wanted) {
       entry(node);
     }
     if (node.type === 'CatchClause') entry(node.body, node);
-    if (/^Optional(Member|Call)Expression$/.test(node.type)) optional(node);
+    if (/^Optional(Member|Call)Expression$/.test(node.type) || (node.type === 'MemberExpression' && !node.computed &&
+      node.property.type !== 'PrivateName' && node.object.type !== 'Super' && !/^(module|exports)$/.test(node.object.name))) optional(node);
     // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
     if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract) unit(node, node.static ? 'static field' : 'field');
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
+    // The variables of `for (... of ...)` get a value for each item, so the lines in them count in the body.
+    if (/^For(In|Of)Statement$/.test(node.type)) {
+      const { left, body } = node;
+      units.push({ line: 0, from: left.start, to: left.end, ...body.type === 'BlockStatement'
+        ? { kind: 'statement', at: body.start + 1 } : { kind: 'branch', at: body.start, end: body.end } });
+    }
     // The case before can fall through, and then this value is never compared.
     if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
-      const inner = child.type.startsWith('Export') ? child.declaration ?? child : child;
+      const declared = child.type.startsWith('Export') ? child.declaration ?? child : child;
       if (lists[node.type] === key) {
         // A function declaration works wherever it stands, also after a return.
-        if (!/^(FunctionDeclaration|EmptyStatement)$/.test(inner.type)) unit(child, 'statement');
+        if (!/^(FunctionDeclaration|EmptyStatement)$/.test(declared.type)) unit(child, 'statement');
       } else if (/Statement$/.test(node.type) && ['consequent', 'alternate', 'body'].includes(key) && node.type !== 'LabeledStatement') {
         if (!/^(BlockStatement|FunctionDeclaration)$/.test(child.type)) unit(child, 'branch');
       } else if ((node.type === 'ConditionalExpression' && key !== 'test') || (node.type === 'LogicalExpression' && key === 'right') ||
@@ -187,10 +195,12 @@ function probe(text, wanted) {
           (node.type === 'OptionalMemberExpression' && key === 'property' && node.computed) ||
           (node.type === 'AssignmentPattern' && key === 'right') || (/^Class(Private|Accessor)?Property$/.test(node.type) && key === 'value')) {
         wrap(child);
-      } else if ((values[node.type] === key && child.type !== 'SpreadElement' && firstWord[child.loc.start.line] === child.start) ||
-          (node.type === 'ObjectProperty' && key === 'value' && !node.shorthand && parent.type === 'ObjectExpression' &&
-            firstWord[node.loc.start.line] === node.start && child.loc.start.line === node.loc.start.line)) {
-        if (!lists.exported?.includes(node)) wrap(child);
+      } else if (values[node.type] === key && child.type !== 'SpreadElement' && firstWord[child.loc.start.line] === child.start) {
+        wrap(child);
+      } else if (((node.type === 'ObjectProperty' && key === 'value' && parent.type === 'ObjectExpression') || node.type === 'VariableDeclarator' && key === 'init') &&
+          firstWord[node.loc.start.line] === node.start && !lists.exported?.includes(node) && !/^(Function|ArrowFunction|Class)Expression$/.test(inner(child).type)) {
+        // The name begins the line, and an earlier part of the list can throw.
+        units.push({ line: node.loc.start.line, kind: node.shorthand ? 'shorthand' : 'expression', at: child.start, end: child.end, from: node.start, to: node.end, name: child.name });
       }
       if (named(node) && key === 'right' && child.type === 'ObjectExpression') lists.exported = child.properties;
       walk(child, node);
@@ -229,6 +239,7 @@ function probe(text, wanted) {
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
     } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}#__sfField${id}=(${count},void 0);`]);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
+    else if (kind === 'shorthand') edits.push([at, 1, -end, `${name}:(${count},`], [end, 0, -at, ')']);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
   // At one place, close the inner parts first, and open the outer ones first.

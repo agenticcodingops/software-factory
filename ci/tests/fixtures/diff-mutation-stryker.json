@@ -2158,7 +2158,20 @@
       "30": "code",
       "31": "code",
       "32": "code",
-      "34": "code"
+      "34": "code",
+      "37": "code",
+      "38": "code",
+      "39": "code",
+      "40": "code",
+      "41": "code",
+      "42": "code",
+      "43": "code",
+      "46": "code",
+      "47": "code",
+      "48": "code",
+      "51": "code",
+      "52": "code",
+      "53": "code"
      },
      "hunks": [
       [
@@ -2196,6 +2209,18 @@
        1,
        31,
        1
+      ],
+      [
+       41,
+       1,
+       41,
+       1
+      ],
+      [
+       53,
+       1,
+       53,
+       1
       ]
      ],
      "oldKinds": {
@@ -2205,7 +2230,9 @@
       "16": "code",
       "17": "code",
       "23": "code",
-      "31": "code"
+      "31": "code",
+      "41": "code",
+      "53": "code"
      },
      "removed": [],
      "hidden": [],
@@ -2241,13 +2268,37 @@
       32,
       33,
       34,
-      35
+      35,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      46,
+      47,
+      48,
+      49,
+      51,
+      52,
+      53,
+      54
      ],
      "brackets": []
     }
    ],
    "plan": "js-none",
    "extra_plans": [
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
+    {
+     "files": {},
+     "schemaVersion": "1.0"
+    },
     {
      "files": {},
      "schemaVersion": "1.0"
@@ -2275,7 +2326,7 @@
    ],
    "counters": [
     {
-     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  #__sfField2=((globalThis.__sfRan??={})[\"0:2\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);code =\n    String;\n  #__sfField3=((globalThis.__sfRan??={})[\"0:3\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,void 0);token;\n  #__sfField4=((globalThis.__sfRan??={})[\"0:4\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,void 0);secret = ((globalThis.__sfRan??={})[\"0:5\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:5\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [((globalThis.__sfRan??={})[\"0:6\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:6\\n\")??1,\"secret\")];\n}\n\nexport function level(value, order) {\n  let seen = 0;\n  switch (value) {\n    case 0:\n      seen += 1;\n    case ((globalThis.__sfRan??={})[\"0:8\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:8\\n\")??1,order.secret):\n      ;(globalThis.__sfRan??={})[\"0:7\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:7\\n\")??1;seen += 1;\n  }\n  return seen;\n}\n",
+     "source": "export function price(order, rate) {\n  return order.vip\n    ? ((globalThis.__sfRan??={})[\"0:0\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:0\\n\")??1,order.secret)\n    : rate;\n}\n\nexport function fee(order) {\n  if (order.vip)\n    {(globalThis.__sfRan??={})[\"0:1\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:1\\n\")??1;return order.secret;}\n  return order.fee;\n}\n\nexport class Account {\n  #__sfField2=((globalThis.__sfRan??={})[\"0:2\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:2\\n\")??1,void 0);code =\n    String;\n  #__sfField3=((globalThis.__sfRan??={})[\"0:3\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:3\\n\")??1,void 0);token;\n  #__sfField4=((globalThis.__sfRan??={})[\"0:4\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:4\\n\")??1,void 0);secret = ((globalThis.__sfRan??={})[\"0:5\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:5\\n\")??1,String);\n}\n\nexport function owner(order) {\n  return order\n    ?.owner\n    [((globalThis.__sfRan??={})[\"0:6\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:6\\n\")??1,\"secret\")];\n}\n\nexport function level(value, order) {\n  let seen = 0;\n  switch (value) {\n    case 0:\n      seen += 1;\n    case ((globalThis.__sfRan??={})[\"0:8\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:8\\n\")??1,order.secret):\n      ;(globalThis.__sfRan??={})[\"0:7\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:7\\n\")??1;seen += 1;\n  }\n  return seen;\n}\n\nexport function numbers(orders) {\n  const found = [];\n  for (const {\n    number,\n    secret,\n  } of orders) {(globalThis.__sfRan??={})[\"0:9\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:9\\n\")??1;found.push(number);}\n  return found;\n}\n\nfunction need(order) {\n  if (!order) throw new Error('no order');\n  return order;\n}\n\nexport function open(order) {\n  return need(order)\n    [((globalThis.__sfRan??={})[\"0:10\"]??=(globalThis.__sfCount??(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(\"0:10\\n\")??1,\"pin\")];\n}\n",
      "lines": {
       "3": [
        0
@@ -2299,6 +2350,12 @@
       "31": [
        7,
        8
+      ],
+      "41": [
+       9
+      ],
+      "53": [
+       10
       ]
      }
     }
@@ -2365,7 +2422,7 @@
          "replacement": "items.length + 1",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 5,
+         "duration": 8,
          "location": {
           "end": {
            "column": 34,
@@ -2461,7 +2518,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 4,
+         "duration": 7,
          "location": {
           "end": {
            "column": 19,
@@ -2961,7 +3018,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 6,
+         "duration": 11,
          "location": {
           "end": {
            "column": 19,
@@ -3088,7 +3145,7 @@
          "replacement": "\"\"",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 5,
+         "duration": 6,
          "location": {
           "end": {
            "column": 23,
@@ -3117,7 +3174,7 @@
          "replacement": "count - 2",
          "status": "Survived",
          "testsCompleted": 1,
-         "duration": 6,
+         "duration": 5,
          "location": {
           "end": {
            "column": 19,
