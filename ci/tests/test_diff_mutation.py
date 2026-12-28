@@ -735,6 +735,15 @@ class LossTests(unittest.TestCase):
         self.assertEqual(self.nested(f"@one\n    def g(): return {call}", "def g(): return 1"),
                          [("function f.g", "a decorator was removed"), ("function f.g", what)])
 
+    def test_only_the_function_that_lost_a_call_is_named(self):
+        what = "an isinstance() or len() call was removed"
+        code = "{}def f():\n    def g(a): return {}\n    def h(a): return {}\n    return g, h\n"
+        for after, places in ((("isinstance(a, B)", "True"), ["function f.h"]), (("True", "isinstance(a, C)"), ["function f.g"]),
+                              (("True", "True"), ["function f.g", "function f.h"]), (("isinstance(a, C)", "isinstance(a, B)"), [])):
+            with self.subTest(after=after):
+                self.assertEqual(self.losses(code.format("@one\n", "isinstance(a, B)", "isinstance(a, C)"), code.format("", *after)),
+                                 [(place, what) for place in places])
+
     def test_a_call_that_stayed_or_that_mutmut_shows_is_not_named(self):
         call = "isinstance(a, B)"
         for before, after in ((call, "isinstance(\n        a,\n        B,\n    )"), (call, "isinstance(a, C)"), (f"{call} and len(a)", f"len(a) and {call}"), ("b.len(a)", "1")):

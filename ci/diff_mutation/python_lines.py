@@ -222,7 +222,9 @@ def losses(name, before, after):
     gone, added = _difference((code for *_, code in calls), (code for *_, code in new.calls))
     lost, _ = _difference(*((subject for subject, _ in side) for side in (gone, added)))
     # A call can go in the same change that lets mutmut into its function. mutmut skipped that function before, with the call.
-    for place in dict.fromkeys(place for place, closed, (subject, _) in calls if closed and subject in lost):
+    # Name only the definitions that have fewer of the lost calls than before, not another one with the same call.
+    fewer, _ = _difference(((place, subject) for place, _, (subject, _) in calls), ((place, subject) for place, _, (subject, _) in new.calls))
+    for place in dict.fromkeys(place for place, closed, (subject, _) in calls if closed and subject in lost and (place, subject) in fewer):
         found.append((place, "an isinstance() or len() call was removed", ([code for *_, code in calls], [code for *_, code in new.calls])))
     return found
 
