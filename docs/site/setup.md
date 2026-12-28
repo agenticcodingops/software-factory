@@ -80,7 +80,7 @@ A separate workflow runs the nightly backup 30 times in a row every week ([Weekl
 
 ## 3. Operator bootstrap
 
-The bootstrap connects your GitHub organization, your Azure subscriptions and your tailnet. Follow [First install, Part A](../operator/first-install.md#part-a-bootstrap), which has every command in order. This section is only a summary.
+The bootstrap connects your GitHub organization, your Azure subscriptions and your tailnet. Follow [Prepare a first install, Part A](../operator/first-install.md#part-a-bootstrap), which has every command in order. This section is only a summary.
 
 - Run it in a Linux shell, with your own `az login` and `gh auth login`. The tools and versions are in [Local tools](../operator/first-install.md#local-tools).
 - Every mode is a dry run unless `--apply` is given ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).
@@ -94,10 +94,10 @@ The bootstrap connects your GitHub organization, your Azure subscriptions and yo
 
 ## 4. Deploying Paperclip and Hermes
 
-Follow [First deploy](../operator/first-deploy.md) after the bootstrap. A first install is two runs of `ph-deploy`, each with its own approval. The first run stops on purpose and ends red. You then enter two secrets on the host, and the second run finishes the install.
+Follow [Create the server](../operator/first-deploy.md) after the bootstrap. A first install is two runs of `ph-deploy`, each with its own approval. The first run stops on purpose and ends red. You then enter two secrets on the host, and the second run finishes the install.
 
 You need a release later than v0.9.0. v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
 
-**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Teardown](../operator/teardown.md) for how to remove the host, and [Remove everything](../operator/remove-everything.md) for the rest.
+**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Remove the server](../operator/teardown.md) for how to remove the host, and [Remove everything](../operator/remove-everything.md) for the rest.
 
-**Next:** [CI, local checks and releases](../ci.md) · [All documentation](../README.md)
+**Next:** [CI, local checks and releases](../ci.md)

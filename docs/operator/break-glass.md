@@ -1,15 +1,29 @@
-# Break glass: you are locked out
+# You are locked out
 
-Use this page when you cannot reach the server, or when you lost a login. Work from top to bottom and stop at
-the first thing that helps. **Nobody has run these steps on a real server yet.**
+Use this page when you cannot reach the server, or when you lost a login. If that is your problem now, go to
+[First, look for a simple cause](#first-look-for-a-simple-cause), work from there to the bottom, and stop at the first thing that helps.
+If you still install the server, do [Prepare now](#prepare-now-before-you-need-this-page) and come back when you need the rest.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
-[Words that all pages use](README.md#words-that-all-pages-use).
+**Nobody has run these steps on a real server yet.** The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
-**You have time.** The workflows reach the server through Azure, not through your tailnet. So the backups, the
+You have time. The workflows reach the server through Azure, not through your tailnet. So the backups, the
 daily stop and `ph-power` go on while you are locked out. A server with
 [`always_on`](always-on.md) has no daily stop: it runs on until you stop it with `ph-power`, or until its
 expiry date or a cost limit.
+
+## Prepare now, before you need this page
+
+1. Save the GitHub [recovery codes](https://docs.github.com/en/authentication/securing-your-account-with-two-factor-authentication-2fa/configuring-two-factor-authentication-recovery-methods)
+   in a place that you can reach without this computer.
+2. Give the GitHub organization a
+   [second owner](https://docs.github.com/en/organizations/managing-peoples-access-to-your-organization-with-roles/maintaining-ownership-continuity-for-your-organization)
+   whom you trust. An owner can change the rules of the instance repository.
+3. Make a Tailscale [passkey admin](https://tailscale.com/docs/reference/tailnet-passkey-admin).
+4. Check that the backup key file and its passphrase open
+   ([A9](first-install.md#a9-create-the-backup-key-age-key)).
+5. Write down `<vm-id>`. With it, [Azure run command](#the-last-way-in-azure-run-command) works from any computer with your Azure login.
+
+If this was a step of your install, go on with the [self-tests](live-checks.md#run-the-self-tests).
 
 ## First, look for a simple cause
 
@@ -142,16 +156,4 @@ the instance repository, and reject every run that waits for approval.
    [Importing the tailnet baseline](../../templates/instance/README.md#importing-the-tailnet-baseline), "To change the
    operator later". Until the second one is deployed, Azure run command is the only way in.
 
-## Prepare now, before you need this page
-
-1. Save the GitHub [recovery codes](https://docs.github.com/en/authentication/securing-your-account-with-two-factor-authentication-2fa/configuring-two-factor-authentication-recovery-methods)
-   in a place that you can reach without this computer.
-2. Give the GitHub organization a
-   [second owner](https://docs.github.com/en/organizations/managing-peoples-access-to-your-organization-with-roles/maintaining-ownership-continuity-for-your-organization)
-   whom you trust. An owner can change the rules of the instance repository.
-3. Make a Tailscale [passkey admin](https://tailscale.com/docs/reference/tailnet-passkey-admin).
-4. Check that the backup key file and its passphrase open
-   ([A9](first-install.md#a9-create-the-backup-key-age-key)).
-5. Write down `<vm-id>`. With it, the run command above works from any computer with your Azure login.
-
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** if the server or its data is lost, [Get a working server back](restore.md)

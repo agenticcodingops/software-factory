@@ -1,45 +1,38 @@
 # Install a later release
 
-Use this page to move a running server to a later release. Placeholders are the ones in
-[Values you will use](first-install.md#values-you-will-use). Three more:
-
-- `<new-tag>` and `<new-sha>`: the release you want to install. `<release-tag>` and `<release-sha>` are the one you have now.
-- `<vm-id>` and `<host-dns-name>`: see [Words that all pages use](README.md#words-that-all-pages-use).
-
-**Nobody has done an upgrade on a real server yet.** This page comes from the code and its tests. When a step behaves
-differently, stop and report it. [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback) is
-another path: it tests the rollback too, on a server without real data.
-
-**How you hear of a release.** Open `https://github.com/<source-repo>`, select **Watch**, then **Custom**, then
-**Releases**.
+Use this page to move a running server to a later release. **Nobody has done an upgrade on a real server yet.** This page comes from the
+code and its tests. When a step behaves differently, stop and report it.
 
 **Plan one day.** Begin in the morning. Steps 4 to 7 belong together: 24 hours after the run of step 4, a rollback is
 no longer possible and `ph-ops` may only stop the server. The run of step 4 and the run of step 7 must each
 be approved more than 150 minutes before `shutdown_time`.
 
-**Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day (not
-with [`always_on`](always-on.md)).
-
 **From step 4 until step 7 is done, the server makes no backup.** The last one is from just before the upgrade. A stop in that time opens
 the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while the server is on, and do no important work before step 7 is done.
 
-**Do not change the provider of Hermes between step 4 and step 7.** v0.10.1 and older releases know only OpenAI. If Hermes uses
-Azure OpenAI or Anthropic, the host refuses a rollback to them until you
-[go back to OpenAI](change-settings.md#change-the-provider-of-hermes), steps 3 and 4. It refuses an upgrade to them too. Before
-such an upgrade, also do step 5: v0.10.1 and older releases do not remove the old key from the files of Hermes.
+From step 4 until step 6 is merged, `ph-power` cannot start the server. The server still goes off each day (not
+with [`always_on`](always-on.md)).
 
-**Does Hermes use `gpt-5-mini` from OpenAI?** This was the example up to v0.11.0. OpenAI shut the model down on
-11 December 2026, and an upgrade keeps your old setting. Change `hermes_model` before step 1, for example to `gpt-6.1-terra`:
-see [Change a host setting later](change-settings.md#change-a-host-setting-later). Azure OpenAI still has `gpt-5-mini`.
+The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use), and for `<vm-id>` and
+`<host-dns-name>` see [Words that all pages use](README.md#words-that-all-pages-use). This page adds `<new-tag>` and `<new-sha>`, the
+release that you want to install. `<release-tag>` and `<release-sha>` are the one that you have now.
 
-**Do not turn off the [budget webhook](first-install.md#install-without-the-budget-webhook) before step 7 is done**, if you come from
-v0.11.0 or older. These releases do not know `budget_webhook`, and they need the line `alert_application` in
-`config/host-<target>.tfvars.json`. Without that line, a rollback to them stops before it starts
-([C3](live-checks.md#c3-roll-back-inside-the-recovery-window) says what to do then).
+To hear of new releases, open `https://github.com/<source-repo>`, select **Watch**, then **Custom**, then
+**Releases**.
 
-**If you come from v0.12.0 or older, there is no weekly port scan between step 4 and step 7.** The run of step 4 still scans the
-server. `ph-ops` needs the address of the server for its weekly scan, and step 7 stores it, in the tag `sf-public-ip`. It is not
-stored earlier because `ph-deploy` of a release older than v0.12.0 refuses a server that has this tag, also in a rollback.
+## Before you start: does one of these fit you?
+
+| Your server | What to do |
+| --- | --- |
+| Hermes uses `gpt-5-mini` from OpenAI. This was the example up to v0.11.0 | OpenAI shut the model down on 11 December 2026, and an upgrade keeps your old setting. Change `hermes_model` before step 1, for example to `gpt-6.1-terra`: see [Change a host setting later](change-settings.md#change-a-host-setting-later). Azure OpenAI still has `gpt-5-mini` |
+| Hermes uses Azure OpenAI or Anthropic, and the old or the new release is v0.10.1 or older | These releases know only OpenAI. The server refuses a rollback or an upgrade to them until you [go back to OpenAI](change-settings.md#change-the-provider-of-hermes), steps 3 and 4. Before such an upgrade, also do step 5 there: v0.10.1 and older releases do not remove the old key from the files of Hermes |
+| You come from v0.11.0 or older | Do not turn off the [budget webhook](first-install.md#install-without-the-budget-webhook) before step 7 is done. These releases do not know `budget_webhook`, and they need the line `alert_application` in `config/host-<target>.tfvars.json`. Without that line, a rollback to them stops before it starts ([C3](live-checks.md#c3-roll-back-inside-the-recovery-window) says what to do then) |
+| You come from v0.12.0 or older | There is no weekly port scan between step 4 and step 7. The run of step 4 still scans the server. `ph-ops` needs the address of the server for its weekly scan, and step 7 stores it, in the tag `sf-public-ip`. It is not stored earlier because `ph-deploy` of a release older than v0.12.0 refuses a server that has this tag, also in a rollback |
+
+**Do not change the provider of Hermes between step 4 and step 7**, on any server.
+
+[Test an upgrade and a rollback](live-checks.md#live-test-c-install-finalize-upgrade-rollback) is another path. It goes back to the old
+release on purpose, on a server without real data.
 
 ## 1. Get the new release
 
@@ -87,7 +80,7 @@ stored earlier because `ph-deploy` of a release older than v0.12.0 refuses a ser
    `ph-deploy` run whose file passes an input that the release in its `uses:` line does not know. The steps are in
    [Add the input to an existing installation](change-size.md#add-the-input-to-an-existing-installation).
 7. If you come from v0.10.1 or earlier, look at `vm_size` in `config/host-<target>.tfvars.json`. The new release refuses every size that is not in the
-   families Basv2, Dasv5 and Easv5 ([Change the size](change-size.md)). `null` and no `vm_size` are fine. If yours is another
+   families Basv2, Dasv5 and Easv5 ([Change the server size](change-size.md)). `null` and no `vm_size` are fine. If yours is another
    size, stop here and report it: nobody has tried an upgrade that also changes the family.
    If somebody changed the size of the server in the Azure portal, set `vm_size` to that size first. Otherwise the run of the upgrade changes it back,
    and the server is off for some minutes. `ph-plan` shows this in a line that begins with `VM size:`.
@@ -188,7 +181,7 @@ the same release, but Azure refuses them at each release until you add them to `
 1. Start the server with [`ph-power`](start-and-stop.md#start-it) if it is off. An upgrade also
    works on a server that is off, but the run then turns it off again, and you cannot look at the applications in step 5.
 2. Check the [free space](live-checks.md#data-disk-free-space).
-3. Dispatch, and approve the `production` review:
+3. Start the workflow, and approve the `production` review:
 
    ```sh
    gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
@@ -214,12 +207,75 @@ the ID of this new run. The 24 hours still count from the first `tags:` line. Th
 
 Open Paperclip and Hermes, sign in, and look at your data. Then choose:
 
-- **It works:** go on with step 6 now.
-- **It does not work:** do not do step 6. Go back to the old release with
-  [C3](live-checks.md#c3-roll-back-inside-the-recovery-window), before the 24 hours are over. C3 puts back the data from just before
-  the upgrade: what you changed after it is lost. Only `ph-deploy` must go back to `<release-sha>`. Then report the problem.
+- It works: go on with step 6 now.
+- It does not work: do not do step 6. [Go back to the old release](#go-back-to-the-old-release), before the 24 hours are over. Then
+  report the problem.
 
-After step 7 there is no rollback. Do not install an older release then: a newer application can change its database so that
+### Go back to the old release
+
+This works only within 24 hours after the `tags:` line of step 4, and not after step 7. It puts back the data from just before the
+upgrade: **what you changed after it is lost.** Only `ph-deploy` goes back to `<release-sha>`. Leave the other workflows at the new release.
+
+1. In `<instance-dir>`, change the one `uses:` line of `ph-deploy.yml` back:
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/rollback-<release-tag>
+   sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-deploy\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<release-sha> # <release-tag>|' .github/workflows/ph-deploy.yml
+   rm .github/workflows/ph-deploy.yml.bak
+   git diff --stat
+   ```
+
+   Expected: one file, with one line changed. If the old release is v0.10.1 or earlier and the file passes `vm_size`, remove both
+   `vm_size` parts too, or GitHub refuses the run.
+2. Commit it, open a pull request, and [review and merge](first-install.md#review-and-merge) it:
+
+   ```sh
+   git commit -am "chore: go back to <release-tag>"
+   git push origin chore/rollback-<release-tag>
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/rollback-<release-tag> --fill
+   ```
+
+   The merge starts a run of `ph-deploy` that stops with `default-target-missing`: close its issue.
+3. Start `ph-deploy` with the command of step 4, item 3, and approve it. Do not add `finalize_handoff`.
+
+   Expected log: `mode: rollback`, `rollback: sf-approved-sha restored to the recovery SHA`,
+   `tags: sf-recovery-sha and sf-recovery-until removed` and `rollback: complete`. The server then runs the old release, and `ph-power`
+   works again.
+
+If the run stops, look for its message in the table of [C3](live-checks.md#c3-roll-back-inside-the-recovery-window). For
+`recovery-expired`, do the next section.
+
+### If the rollback stops with `recovery-expired`
+
+The 24 hours are over. The run changed nothing on the server, which still has the new release. But `ph-deploy.yml` now names the old
+release, and step 7 works only when it names the new one. So first put the new release back:
+
+1. In `<instance-dir>`, change the `uses:` line again:
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/restore-<new-tag>
+   sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-deploy\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<new-sha> # <new-tag>|' .github/workflows/ph-deploy.yml
+   rm .github/workflows/ph-deploy.yml.bak
+   git diff --stat
+   ```
+
+   Expected: one file, with one line changed. If you removed the two `vm_size` parts for the rollback, put them back too.
+2. Commit it, open a pull request, and [review and merge](first-install.md#review-and-merge) it:
+
+   ```sh
+   git commit -am "chore: put <new-tag> back"
+   git push origin chore/restore-<new-tag>
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/restore-<new-tag> --fill
+   ```
+
+   The merge starts a run of `ph-deploy` that stops with `default-target-missing`: close its issue.
+3. Go on with steps 6 and 7, and report the problem. In step 6, `<run-id>` is still the run of step 4.
+
+### After step 7 there is no way back
+
+Do not install an older release then: a newer application can change its database so that
 the older one cannot read it. Also, `ph-deploy` of a release older than v0.12.0 refuses the server, because step 7 gives it the tag
 `sf-public-ip`. Report the problem.
 
@@ -260,7 +316,7 @@ Do this within the 24 hours.
    ```
 
    Expected: `PR <number> <url>`. [Review and merge](first-install.md#review-and-merge) it.
-6. Only if you have a server that another one replaced ([Restore](restore.md#cases-1-and-2-make-a-replacement-server), step 2): move its four
+6. Only if you have a server that another one replaced ([Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server), step 2): move its four
    workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then `ph-power` cannot stop that
    server, `ph-ops` cannot tell you that it runs, and `ph-backup-verify` cannot check its backups. So do this also when its VM is gone, until
    its last backup is gone. Azure has a rule for that, 45 days after the backup was made, but
@@ -286,7 +342,7 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 
 ## 7. Finalize
 
-1. Dispatch, and approve the `production` review:
+1. Start the workflow, and approve the `production` review:
 
    ```sh
    gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f finalize_handoff=true
@@ -294,8 +350,7 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 
    Expected log: `mode: finalize`, `finalize_handoff: callers and host verified`,
    `tags: sf-recovery-sha and sf-recovery-until removed`, `journal: upgrade to <new-sha> complete`,
-   `finalize_handoff: complete`. The issue `owner-trust-step: <target>` closes. For a refusal, see the table in
-   [C5](live-checks.md#c5-finalize-the-upgrade).
+   `finalize_handoff: complete`. The issue `owner-trust-step: <target>` closes. For a refusal, see the table in [C5](live-checks.md#c5-finalize-the-upgrade).
 2. Read the tags again as in step 1. Expected: `sf-approved-sha` is `<new-sha>`, and there is no `sf-recovery-sha`.
 3. Make a new backup now: dispatch [`ph-power` with `action=start`](start-and-stop.md#start-it), also when the
    server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, the next `ph-ops` run closes it. If its text has no
@@ -333,4 +388,4 @@ From now on, `<release-tag>` and `<release-sha>` mean the new release on every p
 > **Report back (upgrade)** ([without private names](README.md#how-to-report)): the date and time of both runs, their `mode:`, `tags:` and `journal:` lines, how long the upgrade run took, and every
 > step that behaved differently.
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** [Look for roles and tags that stayed behind](live-checks.md#look-for-roles-and-tags-that-stayed-behind) in Azure.

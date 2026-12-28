@@ -15,24 +15,20 @@ approvals, encrypted backups and the tests.
 > settings, and calls no AI provider. The Azure deployment is tested only offline, with mock providers and stubbed cloud
 > CLIs. This repository contains no evidence of a live Azure deployment.
 
-[Read the limits](#know-the-limits-first) · [Install it on Azure](#install-it-on-azure) · [All documentation](docs/README.md)
+## Know the limits first
 
-## First step: get the release
+- **You need GitHub Enterprise.** Your settings are in a private repository, and only with Enterprise can a deployment from a private
+  repository wait for your approval.
+- **No workflow can restore a backup yet.** A server that you park cannot come back, and a destroy is final.
+- The AI providers that you connect receive the prompts of their agents. The contract with each provider decides where the
+  prompts are processed and whether they are used for training.
+- **A misled agent can send out everything that its container holds,** because outbound traffic to the internet is open. The
+  coding agents of Paperclip run in its own container, not in the sandbox. Let the agents work only in one GitHub repository,
+  with nothing that you cannot lose.
+- This project does not make you compliant with GDPR. You choose the region of the database, the files and the backups. Read
+  [Company data and AI providers](docs/site/company-data.md) before company or personal data reaches the agents.
 
-This downloads the latest release and checks that it is the one that GitHub recorded. It creates nothing in Azure or on
-GitHub. Use a Linux shell, such as WSL, with Git and [GitHub CLI](https://cli.github.com/) 2.81 or later, signed in with
-`gh auth login`.
-
-```sh
-RELEASE="$(gh release view --repo agenticcodingops/software-factory --json tagName --jq .tagName)" &&
-git -c advice.detachedHead=false clone --branch "$RELEASE" https://github.com/agenticcodingops/software-factory.git &&
-cd software-factory &&
-git rev-parse HEAD &&
-gh release verify "$RELEASE" --repo agenticcodingops/software-factory
-```
-
-**What you see:** a commit SHA, the same SHA again after `sha1:`, and `Release vX.Y.Z verified!` with the number of the release.
-The files of the release follow. If the two SHAs differ, or the command fails, stop.
+[Limits](docs/site/limits.md) has the full list. The [threat model](docs/threat-model.md) says what is not defended against.
 
 ## How it fits together
 
@@ -40,69 +36,19 @@ The files of the release follow. If the two SHAs differ, or the command fails, s
 
 [How it works](docs/site/how-it-works.md) has the details.
 
-## Install it on Azure
-
-You need:
-
-- **GitHub Enterprise,** with an organisation where you are an owner. Your settings are in a private repository, and only with
-  Enterprise can a deployment from one wait for your approval.
-- **Azure:** a subscription where you have the Owner role. Two are recommended.
-- **Microsoft Entra ID:** the Application Administrator role. You can
-  [do without it](docs/operator/first-install.md#install-without-the-budget-webhook), with less protection against costs.
-- **Tailscale:** a network that you administer.
-- **A second GitHub account** for the agents, and an API key if you use Hermes.
-- **A Linux shell,** such as WSL.
-
-Then follow the [install guide](docs/operator/first-install.md):
-
-1. [Check your budget](docs/operator/cost.md#check-your-budget-before-the-first-month): step A2 asks for these numbers. That page
-   also says what Azure charges while the server is off.
-2. Set up the accounts and tools in [Prerequisites](docs/operator/first-install.md#prerequisites), which has the exact list.
-3. The commands above were step A1. Write down the SHA, stay in the `software-factory` folder and go on with
-   [step A2](docs/operator/first-install.md#a2-create-the-instance-directory).
-4. Step A2 ends with a check of your GitHub organisation and Azure subscriptions. It changes nothing, and lists the usual
-   problems that would stop an install. It does not look at Tailscale or at your Entra role. It has offline tests only: it was
-   not tried with a real subscription.
-
 ## What you get
 
-- **Containers** (Implemented). They run Paperclip, its database, Hermes and a separate sandbox for the commands of Hermes.
-  In CI, Hermes starts with fake keys and its sandbox is idle.
-- **Private access** (Pilot). You open the applications through Tailscale. The design has no public inbound port.
-- **Approval** (Pilot). Each deployment of the server waits in GitHub until a person approves it.
-- **Azure sign-in** (Pilot). GitHub Actions uses short-lived tokens (OIDC). The design stores no cloud secret.
-- **Backups** (Implemented, but the restore by workflow is switched off). A normal stop of the server
-  first tries to send an encrypted backup to your own Azure storage. Another one runs at night if the server is on then.
-- **Cost checks** (Pilot). By default the server stops every day, and a budget can stop it too.
+| Part | What it does for you | Status |
+| --- | --- | --- |
+| Containers | They run Paperclip, its database, Hermes and a separate sandbox for the commands of Hermes. In CI, Hermes starts with fake keys and its sandbox is idle | Implemented |
+| Private access | You open the applications through Tailscale. The design has no public inbound port | Pilot |
+| Approval | Each deployment of the server waits in GitHub until a person approves it | Pilot |
+| Azure sign-in | GitHub Actions uses short-lived tokens (OIDC). The design stores no cloud secret | Pilot |
+| Backups | A normal stop of the server first tries to send an encrypted backup to your own Azure storage. Another one runs at night if the server is on then | Implemented. The restore by workflow is switched off |
+| Cost checks | By default the server stops every day, and a budget can stop it too | Pilot |
 
-**Implemented** means that the code is here and CI exercises it. **Pilot** means tested only offline, never on a real server.
+Implemented means that the code is here and CI exercises it. Pilot means tested only offline, never on a real server.
 The [status table](#status) lists every part.
-
-## Know the limits first
-
-- **No workflow can restore a backup yet.** A server that you park cannot come back, and a destroy is final.
-- **The AI providers that you connect receive the prompts of their agents.** The contract with each provider decides where the
-  prompts are processed and whether they are used for training.
-- **A misled agent can send out everything that its container holds,** because outbound traffic to the internet is open. The
-  coding agents of Paperclip run in its own container, not in the sandbox. Let the agents work only in one GitHub repository,
-  with nothing that you cannot lose.
-- **This project does not make you compliant with GDPR.** You choose the region of the database, the files and the backups. Read
-  [Company data and AI providers](docs/site/company-data.md) before company or personal data reaches the agents.
-
-[Limits](docs/site/limits.md) has the full list. The [threat model](docs/threat-model.md) says what is not defended against.
-
-## Where to go next
-
-| You want to | Read |
-| --- | --- |
-| Find any page | [Documentation index](docs/README.md) |
-| Install it on Azure | [First install](docs/operator/first-install.md), then the [operator pages](docs/operator/README.md) |
-| Fix a problem, or understand a message | [When something goes wrong](docs/operator/troubleshooting.md) |
-| See how the parts fit together | [How it works](docs/site/how-it-works.md) |
-| See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
-| Use only the pull request checks, in your own repository | [Which check does what](docs/README.md#use-only-the-checks-for-pull-requests). You do not have to install the product |
-| Change this repository | [Contributing](CONTRIBUTING.md) and [local checks](#local-checks) |
-| Report a vulnerability | [Security policy](SECURITY.md). Do not open an issue for it |
 
 ## Choose how to host it
 
@@ -118,6 +64,62 @@ production.
 [ADR 0003](docs/adr/0003-hosting-options.md) has the reasons, the [cost of each option](docs/adr/0003-hosting-options.md#cost)
 and [how to sign in to the AI providers](docs/adr/0003-hosting-options.md#ai-sign-in), with a plan or with an API key. No sign-in
 has been recorded on a real host yet. Azure is the only cloud with automation today.
+
+## Install it on Azure
+
+You need:
+
+- GitHub Enterprise, with an organisation where you are an owner.
+- Azure: a subscription where you have the Owner role. Two are recommended.
+- Microsoft Entra ID: the Application Administrator role. You can
+  [do without it](docs/operator/first-install.md#install-without-the-budget-webhook), with less protection against costs.
+- Tailscale: a network that you administer.
+- A second GitHub account for the agents, and an API key if you use Hermes.
+- A Linux shell, such as WSL.
+
+The install has these parts. [See all the steps](docs/operator/README.md) has a picture of them.
+
+1. [Choose your budget](docs/operator/cost.md#check-your-budget-before-the-first-month): step A2 asks for these numbers. That page
+   also says what Azure charges while the server is off.
+2. Set up the accounts and tools in [Prerequisites](docs/operator/first-install.md#prerequisites), which has the exact list.
+3. [Get the release](#first-step-get-the-release), below. Write down the SHA, stay in the `software-factory` folder and go on with
+   [step A2](docs/operator/first-install.md#a2-create-the-instance-directory).
+4. Step A2 ends with a check of your GitHub organisation and Azure subscriptions. It changes nothing, and lists the usual
+   problems that would stop an install. It does not look at Tailscale or at your Entra role. It has offline tests only.
+5. Do the other steps of [Prepare a first install](docs/operator/first-install.md), then [create the server](docs/operator/first-deploy.md) and
+   [prove that it works](docs/operator/live-checks.md).
+
+## First step: get the release
+
+This is step A1 of the install. It downloads the latest release and checks that it is the one that GitHub recorded. It creates nothing in Azure or on
+GitHub. Use a Linux shell, such as WSL, with Git and [GitHub CLI](https://cli.github.com/) 2.81 or later, signed in with
+`gh auth login`.
+
+```sh
+RELEASE="$(gh release view --repo agenticcodingops/software-factory --json tagName --jq .tagName)" &&
+git -c advice.detachedHead=false clone --branch "$RELEASE" https://github.com/agenticcodingops/software-factory.git &&
+cd software-factory &&
+git rev-parse HEAD &&
+gh release verify "$RELEASE" --repo agenticcodingops/software-factory
+```
+
+**What you see:** a commit SHA, the same SHA again after `sha1:`, and `Release vX.Y.Z verified!` with the number of the release.
+The files of the release follow. If the two SHAs differ, or the command fails, stop.
+
+**Next:** read [Security around the agents](docs/threat-model.md) before you go on with step A2.
+
+## Where to go next
+
+| You want to | Read |
+| --- | --- |
+| Find any page | [Documentation index](docs/README.md) |
+| Install it on Azure | [See all the steps](docs/operator/README.md) |
+| Fix a problem, or understand a message | [Fix a server problem](docs/operator/troubleshooting.md) |
+| See how the parts fit together | [How it works](docs/site/how-it-works.md) |
+| See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
+| Use only the pull request checks, in your own repository | [Which check does what](docs/README.md#use-only-the-checks-for-pull-requests). You do not have to install the product |
+| Change this repository | [Contributing](CONTRIBUTING.md) and [local checks](#local-checks) |
+| Report a vulnerability | [Security policy](SECURITY.md). Do not open an issue for it |
 
 ## Status
 
@@ -177,7 +179,7 @@ CI runs `bash ci/check.sh` on every pull request and push to `main`, with read-o
 no secrets. You can run the same entry point locally.
 The kit unit tests need Docker Compose v2.33.1 or later to render the profile matrix (no daemon needed). For prerequisites, the vulnerability scan, mutation
 testing and exceptions, see [CI, local checks and releases](docs/ci.md#local-checks).
-Other repositories can call the [diff mutation gate](ci/diff-mutation.md), which checks how well the tests of a pull request cover its changed code.
+Other repositories can call the check [Measure the tests of a change](ci/diff-mutation.md).
 
 ## Releases and protection
 

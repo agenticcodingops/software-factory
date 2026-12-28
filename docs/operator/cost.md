@@ -1,56 +1,26 @@
-# Cost: what you pay, and what each cost alert means
+# Choose your budget
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use).
+On this page you choose the budget of your server before you install it. The second half says
+[what stops the server](#what-stops-the-vm) because of its cost, and what each cost alert means. You need that half only later.
 
-**No real bill exists yet.** The amounts on this page are estimates from UK list prices, from
+You need the number of hours that the server will run each day, and whether you want Paperclip, Hermes or both.
+
+**No real bill exists yet, because nobody has run this server.** The amounts on this page are estimates from UK list prices, from
 [ADR 0001](../adr/0001-azure-deployment.md#cost-guardrails). Look at **Cost analysis** in the Azure portal
-after the first week, and use those numbers.
-
-## What still costs money while the VM is off
-
-The workflows and `shutdown_time` turn the VM off **and release it** (Azure calls this `Stopped (deallocated)`).
-Then you pay nothing for the processor and memory.
-[Azure still bills disks and networking](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing).
-
-If somebody shuts the VM down from inside, with `sudo poweroff` for example, Azure shows `Stopped` without
-`deallocated` and **bills the full price**. Always stop it with `ph-power`.
-
-| Item | While the VM is off | Estimate a month |
-| --- | --- | --- |
-| VM (processor, memory) | nothing | 0 |
-| OS disk, data disk (64 GB) and the public IP address | full price, day and night | about £15 together |
-| Vault: backups, Terraform state, Key Vault | full price. Each backup is deleted after 45 days | under £3 |
-| Budgets, action groups, the small stop app | almost nothing | about 0 |
-
-While the VM is on, it costs about £0.14 an hour more with both apps and the default size ([a bigger size costs more](#budget-for-a-bigger-server)). So 8 hours every day is about £50 a month in
-total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options.md) uses newer prices and comes to about £40
-for 8 hours. Plan with the higher number until your first real bill. A server that runs 24 hours a day costs about £57 a
-month with one app and £105 with both ([the budget for it](#budget-for-a-server-that-runs-24-hours-a-day)).
-
-These costs are **not** in the Azure budgets: OpenAI, Anthropic, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
-limit at OpenAI yourself, and turn on **Enforce a hard limit** there. Without it, the limit only warns, and
-[requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). At Anthropic, set a monthly
-[spend limit for the workspace](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits) of the key.
-
-**Azure OpenAI is different.** If its resource is in the subscription of the server, its cost counts against `monthly_credit`, and a
-high use can stop the server. Do not put it in `<target-rg>`: there it also uses up the budget of the server. An Azure budget
-does not stop Azure OpenAI itself: [your consumption isn't stopped](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets).
-
-**GitHub Actions costs money too in a private repository.** `ph-host-monitor` runs two jobs every 15 minutes, day and night, and GitHub
-[counts at least one minute for each job](https://docs.github.com/en/billing/reference/actions-runner-pricing). That is about
-5,760 minutes, or about 35 US dollars, a month at the list price of $0.006 a minute. The other workflows add a little. GitHub
-Enterprise Cloud
-[includes 300 US dollars a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), for all
-repositories of the organization together. When that is used up, GitHub can stop all workflows, for example
-because of a budget. **Then no workflow stops the server, backs it up or sends an alert.** Only `shutdown_time` and
-the Azure budgets still work. With `always_on`, `shutdown_time` does not stop the server either
-([what you lose](#when-github-actions-does-not-run)). So [set a GitHub usage alert](#set-a-github-usage-alert) now, and look
-at the Actions usage of `<org>` once a month.
-
-To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host). The vault then still costs a
-little, until you [remove everything](remove-everything.md).
+after the first week, and use those numbers. The words in `<...>` are your own values: see
+[Values you will use](first-install.md#values-you-will-use).
 
 ## Check your budget before the first month
+
+You choose three numbers. All three are in the billing currency of the subscription of the server:
+
+| Setting | What it is | Where you write it |
+| --- | --- | --- |
+| `pilot_monthly_cap` | The most that the server may cost in a month | [A12](first-install.md#a12-commit-the-instance-configuration) |
+| `headroom` | The credit that must stay unused | [A5](first-install.md#a5-fill-in-the-instance-configuration) and A12, the same value |
+| `monthly_credit` | The most that the whole subscription may cost in a month | A5 and A12, the same value |
+
+The [check in A2](first-install.md#check-before-you-create-anything) asks for them first.
 
 The budget of the host's resource group is the lower of `pilot_monthly_cap` and `headroom`, rounded down, but at least 5.
 Both are in `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Azure
@@ -77,7 +47,7 @@ earlier.
 Set `pilot_monthly_cap` and `headroom` to the budget that you want, before the first deploy. `headroom` is also in
 `config/instance.tfvars.json`: change it in both files.
 
-- `headroom` is also the credit that must stay free: `ph-deploy` refuses with `headroom` when the forecast of the
+- `headroom` is also the credit that must stay unused: `ph-deploy` refuses with `headroom` when the forecast of the
   whole subscription leaves less than that.
 - `monthly_credit` is the most that the whole subscription may cost in a month. It must be at least `headroom` plus that
   forecast. For example, a server that costs 50 and a headroom of 80 need at least 130, plus everything else in the
@@ -87,7 +57,7 @@ Set `pilot_monthly_cap` and `headroom` to the budget that you want, before the f
 
 ### Budget for a bigger server
 
-If you [change the size](first-deploy.md#change-the-size), the budget does not change with it. These are Azure list prices for UK South in pounds, before tax,
+If you [change the size](change-size.md), the budget does not change with it. These are Azure list prices for UK South in pounds, before tax,
 read on 2026-12-26. They are not bills:
 
 | Size | An hour | 8 hours | 31 days with 8 hours, with the disks and the IP address (£8.8) |
@@ -96,8 +66,8 @@ read on 2026-12-26. They are not bills:
 | `Standard_B4as_v2` | £0.1296 | £1.04 | about £41 |
 | `Standard_B8as_v2` | £0.2593 | £2.07 | about £73 |
 
-- **For a few busy days**, one day of 8 hours on `Standard_B8as_v2` costs about £1 more than on `Standard_B4as_v2`. Check that your budget has room for it.
-- **For a whole month** on `Standard_B8as_v2`, the example budget of 80 is too low. The calculation above gives a budget of at least £103: £73, and £9 for 4 more
+- For a few busy days, one day of 8 hours on `Standard_B8as_v2` costs about £1 more than on `Standard_B4as_v2`. Check that your budget has room for it.
+- For a whole month on `Standard_B8as_v2`, the example budget of 80 is too low. The calculation above gives a budget of at least £103: £73, and £9 for 4 more
   days, divided by 0.8. Raise `pilot_monthly_cap` and `headroom`, and check that `monthly_credit` is still high enough. Do this before you change the size.
 - The `ph-deploy` run shows the prices of both sizes before you approve it, and `ph-plan` shows them on a pull request that changes `vm_size`. They are in US dollars. The run
   warns when 35 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`: a month of 31 days, and the four days that `ph-cost-guard` stops early. If your two files in `config/` have different limits, it uses the lower one. It compares the numbers without converting the currency, and the disks
@@ -105,7 +75,7 @@ read on 2026-12-26. They are not bills:
 
 ### Budget for a server that runs 24 hours a day
 
-This is for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). The example values are
+This is for a server with [`always_on`](always-on.md). The example values are
 too low for it: `ph-cost-guard` stops a server with both apps after about two weeks, and one with one app at the end of a long month.
 
 **These are estimates, not bills.** They use Azure list prices for UK South in pounds, before tax, read on 2026-12-26, and a
@@ -141,6 +111,70 @@ month of 31 days (744 hours). **They are right only if nothing else in the subsc
   both apps, each one may use at most 70 % of the memory, and a task that needs more is stopped
   ([Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits)).
 
+## What still costs money while the VM is off
+
+The workflows and `shutdown_time` turn the VM off **and release it** (Azure calls this `Stopped (deallocated)`).
+Then you pay nothing for the processor and memory.
+[Azure still bills disks and networking](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing).
+
+If somebody shuts the VM down from inside, with `sudo poweroff` for example, Azure shows `Stopped` without
+`deallocated` and **bills the full price**. Always stop it with `ph-power`.
+
+| Item | While the VM is off | Estimate a month |
+| --- | --- | --- |
+| VM (processor, memory) | nothing | 0 |
+| OS disk, data disk (64 GB) and the public IP address | full price, day and night | about £15 together |
+| Vault: backups, Terraform state, Key Vault | full price. Each backup is deleted after 45 days | under £3 |
+| Budgets, action groups, the small stop app | almost nothing | about 0 |
+
+While the VM is on, it costs about £0.14 an hour more with both apps and the default size ([a bigger size costs more](#budget-for-a-bigger-server)). So 8 hours every day is about £50 a month in
+total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options.md) uses newer prices and comes to about £40
+for 8 hours. Plan with the higher number until your first real bill. A server that runs 24 hours a day costs about £57 a
+month with one app and £105 with both ([the budget for it](#budget-for-a-server-that-runs-24-hours-a-day)).
+
+To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host). The vault then still costs a
+little, until you [remove everything](remove-everything.md).
+
+## What is not in the Azure budgets
+
+These costs are **not** in the Azure budgets: OpenAI, Anthropic, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
+limit at OpenAI yourself, and turn on **Enforce a hard limit** there. Without it, the limit only warns, and
+[requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). At Anthropic, set a monthly
+[spend limit for the workspace](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits) of the key.
+
+**Azure OpenAI is different.** If its resource is in the subscription of the server, its cost counts against `monthly_credit`, and a
+high use can stop the server. Do not put it in `<target-rg>`: there it also uses up the budget of the server. An Azure budget
+does not stop Azure OpenAI itself: [your consumption isn't stopped](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets).
+
+## Set a GitHub usage alert
+
+**GitHub Actions costs money too in a private repository.** `ph-host-monitor` runs two jobs every 15 minutes, day and night, and GitHub
+[counts at least one minute for each job](https://docs.github.com/en/billing/reference/actions-runner-pricing). That is about
+5,760 minutes, or about 35 US dollars, a month at the list price of $0.006 a minute. The other workflows add a little. GitHub
+Enterprise Cloud
+[includes 300 US dollars a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), for all
+repositories of the organization together. When that is used up, GitHub can stop all workflows, for example
+because of a budget. **Then no workflow stops the server, backs it up or sends an alert.** Only `shutdown_time` and
+the Azure budgets still work. With `always_on`, `shutdown_time` does not stop the server either
+([what you lose](#when-github-actions-does-not-run)). So set an alert now, and look
+at the Actions usage of `<org>` once a month.
+
+Do this once, before you rely on the workflows, and always before you use `always_on`. You must be an owner or a billing
+manager of the account that pays: the enterprise, or the organization `<org>`.
+
+1. On GitHub, open the enterprise or the organization, select **Billing & Licensing**, then **Budgets and alerts**
+   ([GitHub's steps](https://docs.github.com/en/billing/how-tos/set-up-budgets#viewing-budgets)).
+2. Under **Included usage alerts**, select **Receive alerts when my included usage reaches 90% and 100%**.
+3. Look for a budget for **Actions** in the list. If **Stop usage when budget limit is reached** is on, GitHub stops all your
+   workflows at that amount. Select **Receive budget threshold alerts** in that budget too, and choose an amount that is well
+   above your normal month.
+
+If the account has no valid payment method, GitHub
+[blocks the workflows](https://docs.github.com/en/billing/concepts/product-billing/github-actions#using-more-than-your-included-compute-usage)
+as soon as the included amount is used.
+
+For a first install, this is enough: go on with [Prepare a first install](first-install.md). Come back to the parts below when a server runs.
+
 ## What stops the VM
 
 | Who | When | Tries a backup first? | What you see |
@@ -158,8 +192,8 @@ the Azure budgets do not apply: Azure only sends the mails.
 
 With `always_on`, each stop in this table also opens the issue `host-off: <target>` ([what to do](#the-issue-host-off-target)).
 
-**The mails at 80 % and 100 % are new.** Release v0.10.1 and earlier do not send them. An existing server gets them with the
-`ph-deploy` run that installs a later release. No budget mail and no budget stop has been tested on real Azure yet.
+Releases after v0.10.1 send the mails at 80 % and 100 %. An older server gets them with the `ph-deploy` run that installs a later
+release. No budget mail and no budget stop has been tested on real Azure yet.
 
 **"Yes" is not a guarantee.** If the backup fails, or the server does not answer, the workflow stops the VM all the same.
 Nothing is deleted: the data stays on the disk, but the newest changes are in no backup. The run is then red. After a failed
@@ -182,49 +216,6 @@ is too high, the next `ph-ops` run stops it again.
 Azure counts cost with a delay of 8 to 24 hours and
 [checks a budget once a day](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets).
 So every rule on this page can be a day late. **None of them is a hard limit.**
-
-## Set a GitHub usage alert
-
-Do this once, before you rely on the workflows, and always before you use `always_on`. You must be an owner or a billing
-manager of the account that pays: the enterprise, or the organization `<org>`.
-
-1. On GitHub, open the enterprise or the organization, select **Billing & Licensing**, then **Budgets and alerts**
-   ([GitHub's steps](https://docs.github.com/en/billing/how-tos/set-up-budgets#viewing-budgets)).
-2. Under **Included usage alerts**, select **Receive alerts when my included usage reaches 90% and 100%**.
-3. Look for a budget for **Actions** in the list. If **Stop usage when budget limit is reached** is on, GitHub stops all your
-   workflows at that amount. Select **Receive budget threshold alerts** in that budget too, and choose an amount that is well
-   above your normal month.
-
-If the account has no valid payment method, GitHub
-[blocks the workflows](https://docs.github.com/en/billing/concepts/product-billing/github-actions#using-more-than-your-included-compute-usage)
-as soon as the included amount is used.
-
-## When GitHub Actions does not run
-
-This can happen because of a budget, a missing payment method or an outage at GitHub. The server itself goes on. What you lose:
-
-| | Normal server | Server with `always_on` |
-| --- | --- | --- |
-| The daily stop | Azure still stops it at `shutdown_time`, without a backup | there is none |
-| The stop at the expiry date, at a high forecast and by `ph-cost-guard` | lost | lost |
-| Alerts and issues, `host-off` too | lost | lost |
-| The check that backups exist, and the backup that `ph-ops` takes after a missed one | lost | lost |
-| The nightly backup on the server | runs only if the server is on at that time | goes on for about 3 to 7 days. Then its credential expires, because only the workflows renew it |
-| `ph-power` and `ph-deploy` | do not run | do not run |
-| The Azure budgets | still send mails, and the one of the resource group still stops the server. **Without the [budget webhook](first-install.md#install-without-the-budget-webhook) they only send mails**, and nothing stops the server because of its cost | the same, always with the webhook. **Nothing else stops this server** |
-
-What to do:
-
-1. Look at **Budgets and alerts** as above, and at [GitHub Status](https://www.githubstatus.com/). Solve the reason.
-2. If it takes longer than a day, decide if the server may go on. To stop it without the workflows:
-
-   ```sh
-   az vm deallocate --ids <vm-id>
-   ```
-
-   This takes no backup first. `<vm-id>` is the output of
-   `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
-3. When the workflows run again, start the server with `ph-power`. This renews the credential and takes a backup.
 
 ## What each alert means and what to do
 
@@ -295,11 +286,11 @@ two hours at most. Nothing is deleted, and each of these stops takes a backup fi
 a server with `always_on`:** if nobody approves a renewal within 30 days, it goes off and stays off.
 
 Run the command in the issue and approve the run. The steps are in
-[Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
+[Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).
 
 ### The issue `host-off: <target>`
 
-Only for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). It should run, but it is off. No workflow
+Only for a server with [`always_on`](always-on.md). It should run, but it is off. No workflow
 starts it again. A stop by the workflows themselves opens this issue too, because the server is then off all the same.
 
 1. Find the reason:
@@ -307,12 +298,12 @@ starts it again. A stop by the workflows themselves opens this issue too, becaus
    | Look at | It says |
    | --- | --- |
    | the open issues `expires`, `cost-forecast` and `stop-outstanding` of the same target | the workflows stopped it |
-   | an open issue `deploy-failed` with `resize-failed` in the text | a size change failed, and the server did not start again ([what to do](first-deploy.md#if-the-run-stops-with-resize-failed)) |
+   | an open issue `deploy-failed` with `resize-failed` in the text | a size change failed, and the server did not start again ([what to do](change-size.md#if-the-run-stops-with-resize-failed)) |
    | your mail from Azure | the budget `<target>-rg` reached 80 % or 100 % |
    | the last runs of `ph-ops`, `ph-cost-guard` and `ph-power` under **Actions** | which workflow stopped it, or who started that run |
    | the **Activity log** of the VM in the Azure portal | who or what stopped it in Azure |
 
-2. Solve the reason first. After the expiry date, [renew it](first-deploy.md#renew-the-servers-expiry-date). For cost, see the
+2. Solve the reason first. After the expiry date, [renew it](renewals.md#renew-the-servers-expiry-date). For cost, see the
    part of this page about that alert. If you start the server before that, it can go off again.
 3. Start it, and wait until the run is green:
 
@@ -333,7 +324,7 @@ that you can allow.
 | Budget in the mail | Threshold | Meaning | Do |
 | --- | --- | --- | --- |
 | `<target>-rg` | 50 % actual | the server used half of its budget | compare with the day of the month |
-| `<target>-rg` | 80 % actual | **Azure stops the server now**, without a backup. Not during maintenance | read [Check your budget](#check-your-budget-before-the-first-month). Raise the budget on purpose, or leave the server off until next month. Then start it with `ph-power`. If you start it without a change, Azure stops it again at 100 %, and `ph-cost-guard` at its next daily run |
+| `<target>-rg` | 80 % actual | **Azure stops the server now**, without a backup. Not during maintenance | read [how to choose the budget](#check-your-budget-before-the-first-month). Raise the budget on purpose, or leave the server off until next month. Then start it with `ph-power`. If you start it without a change, Azure stops it again at 100 %, and `ph-cost-guard` at its next daily run |
 | `<target>-rg` | 100 % actual | **Azure stops the server now**, also during maintenance | the same |
 | `<target>-rg` | 100 % forecast | it will probably reach its budget | use it less, or raise the budget on purpose. Expect a stop at 80 % |
 | `<target>-subscription` | 70 % actual | the subscription used 70 % of the credit | look at **Cost analysis** |
@@ -360,3 +351,33 @@ subscription:
 **If the VM is off and you do not know why:** look at the last `ph-ops` and `ph-cost-guard` runs. If neither stopped
 it, look for a mail about the budget `<target>-rg`, and at `shutdown_time`. For a server with `always_on`, start with
 [the issue `host-off`](#the-issue-host-off-target).
+
+## When GitHub Actions does not run
+
+This can happen because of a budget, a missing payment method or an outage at GitHub. The server itself goes on. What you lose:
+
+| | Normal server | Server with `always_on` |
+| --- | --- | --- |
+| The daily stop | Azure still stops it at `shutdown_time`, without a backup | there is none |
+| The stop at the expiry date, at a high forecast and by `ph-cost-guard` | lost | lost |
+| Alerts and issues, `host-off` too | lost | lost |
+| The check that backups exist, and the backup that `ph-ops` takes after a missed one | lost | lost |
+| The nightly backup on the server | runs only if the server is on at that time | goes on for about 3 to 7 days. Then its credential expires, because only the workflows renew it |
+| `ph-power` and `ph-deploy` | do not run | do not run |
+| The Azure budgets | still send mails, and the one of the resource group still stops the server. **Without the [budget webhook](first-install.md#install-without-the-budget-webhook) they only send mails**, and nothing stops the server because of its cost | the same, always with the webhook. **Nothing else stops this server** |
+
+What to do:
+
+1. Look at **Budgets and alerts** as above, and at [GitHub Status](https://www.githubstatus.com/). Solve the reason.
+2. If it takes longer than a day, decide if the server may go on. You can stop it without the workflows, but this takes no backup
+   first:
+
+   ```sh
+   az vm deallocate --ids <vm-id>
+   ```
+
+   `<vm-id>` is the output of
+   `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
+3. When the workflows run again, start the server with `ph-power`. This renews the credential and takes a backup.
+
+**Next:** if you have no server yet, [Prepare a first install](first-install.md)

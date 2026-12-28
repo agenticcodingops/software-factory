@@ -1,18 +1,22 @@
-# Change a setting of the server
+# Change a setting
 
 Use this page to change the time zone, the stop time, the agents' repository, or the model or provider of Hermes.
 
-**Before you begin:** the install is finished, and the [server is on](start-and-stop.md#start-it). Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use); `<host-dns-name>` and `<vm-id>` are in
-[Words that all pages use](README.md#words-that-all-pages-use).
+**Before you begin:** the install is finished, also [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and the
+[server is on](start-and-stop.md#start-it). The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## Change a host setting later
 
-Until run 2 has written `sf-approved-sha`, each dispatch gives the host the settings that are on `main`.
-Do not change `apps` once the applications have started: the health check then refuses the host.
-After that, no workflow changes these settings on the host: `timezone`, `shutdown_time`,
-`fixture_repository`, `hermes_model`, `hermes_provider` and `hermes_azure_resource`. For the last two, see
-[Change the provider of Hermes](#change-the-provider-of-hermes). The size of the server is different: see
-[Change the size](change-size.md). To change one of the first four settings after B6:
+After the install, a change on `main` alone does not reach these six settings on the server. No workflow writes them there again:
+
+| Setting | How to change it |
+| --- | --- |
+| `timezone`, `shutdown_time` | step 1 below |
+| `fixture_repository`, `hermes_model` | steps 1 to 3 below |
+| `hermes_provider`, `hermes_azure_resource` | [Change the provider of Hermes](#change-the-provider-of-hermes) |
+
+The size of the server is different: see [Change the server size](change-size.md). Do not change `apps` once the applications have
+started: the health check then refuses the server.
 
 1. Change it in the configuration on `main`, so that both places agree. For `timezone` and
    `shutdown_time`, see [A12](first-install.md#a12-commit-the-instance-configuration) and stop here: it
@@ -27,6 +31,9 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
    ```
 
    Expected: the last line starts with `Stack started.`
+
+During the install it is simpler. Until run 2 has written `sf-approved-sha`, each `ph-deploy` run gives the server the settings that
+are on `main`.
 
 ## Change the provider of Hermes
 
@@ -68,11 +75,10 @@ fails when the key of the chosen provider is missing.
    sudo systemctl start paperclip-hermes-backup.service
    ```
 
-7. Revoke the old key at the old provider. The old key is still on the host and in older backups. Only
-   revoking it makes all copies useless.
+7. Revoke the old key at the old provider. The old key is still on the server and in older backups. All copies become useless only when you revoke it.
 
 With Azure OpenAI or Anthropic, every start of Hermes switches its plugins off and removes the logins of Claude and
 ChatGPT plans. Named profiles of Hermes keep their own provider, key and plugins. Change them by hand
 ([kit README](../../hosting/paperclip-hermes/kit/README.md#choose-the-provider-of-hermes)).
 
-**Next:** [Change the size](change-size.md) · [Operator pages](README.md)
+**Next:** [Change the server size](change-size.md)

@@ -1,4 +1,4 @@
-# Test count guard
+# Fail when tests did not run
 
 A test suite can pass without testing anything: it found no tests, it lost some of them, or it skipped the ones that
 matter. The guard reads the reports that your test runners write, and fails when that happens. It is
@@ -27,8 +27,8 @@ unit:
         config: ci/test-suites.json
 ```
 
-- **Pin the full commit SHA**, so that a new version of the guard cannot reach you without a change that you review.
-- **The config file of this example comes from the change itself.** So a change can lower its own floor, and only a
+- Pin the full commit SHA, so that a new version of the guard cannot reach you without a change that you review.
+- The config file of this example comes from the change itself. So a change can lower its own floor, and only a
   reviewer stops that. [ADR 0002](adr/0002-change-risk-tiers.md#decision-1-four-tiers-computed-from-paths), rule 5, asks
   for the floors of the base commit: see [Take the floors from the base commit](#take-the-floors-from-the-base-commit).
 - The action needs Bash and Python 3.11 or later on the runner, and installs nothing.
@@ -188,4 +188,4 @@ python3 ../software-factory/ci/count_tests.py --config ci/test-suites.json --jso
 
 `--suite NAME` checks one suite, and can be repeated.
 
-**Next:** the [other checks for pull requests](README.md#use-only-the-checks-for-pull-requests) · [All documentation](README.md)
+**Next:** [Measure the tests of a change](../ci/diff-mutation.md)

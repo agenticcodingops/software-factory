@@ -893,7 +893,7 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   upgrades it (ADR step 6) until a reviewed PR turns the flag on.
   The four entries must keep their release until `re-authorization complete`: when they
   move while a stopped run has left its upgrade unfinished, both releases refuse, and
-  [Before a flag is turned on](../../../docs/operator/before-flags.md#keep-the-four-entries-until-the-re-authorization-is-complete)
+  [Features that are switched off](../../../docs/operator/before-flags.md#keep-the-four-entries-until-the-re-authorization-is-complete)
   has the recovery (issue 124).
 - P-U (implemented, disabled until a live probe under the production Tailscale
   credential confirms the token exchange, the device delete and the node fields

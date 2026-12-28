@@ -1,12 +1,12 @@
-# sf-required: one required status
+# One required status
 
-[sf-required.yml](../../.github/workflows/sf-required.yml) is a reusable workflow that judges the other jobs of the
+A required status in GitHub has two weak points. A required status from a workflow with an `on.pull_request.paths` filter stays pending
+for ever when the filter does not match. And a job that its `if:` skips reports success. Both are in
+[GitHub's troubleshooting page](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
+
+[sf-required.yml](../../.github/workflows/sf-required.yml) solves both. It is a reusable workflow that judges the other jobs of the
 workflow that calls it. Make it the only required status of a repository. It always reports a result, and it passes only
 when every job passed or could not apply to the change.
-
-It solves two problems. A required status from a workflow with an `on.pull_request.paths` filter stays pending for ever
-when the filter does not match. And a job that its `if:` skips reports success. Both are in
-[GitHub's troubleshooting page](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
 
 ## Call it
 
@@ -51,12 +51,12 @@ jobs:
       scopes: '{"e2e":{"paths":["src/**","e2e/**"],"reason":"no source or e2e path changed"}}'
 ```
 
-- **Pin the full commit SHA**, for the workflow and for the action.
-- **Keep `if: ${{ always() }}`** on the calling job. Without it, GitHub skips the check when a job before it fails.
-- **Give a scope every path that can affect the job.** Include the local workflows, actions and scripts that the job uses.
-- **Use a job-level `if:` to skip a suite.** Do not use `on.<event>.paths` or `paths-ignore`: a workflow that does not
+- Pin the full commit SHA, for the workflow and for the action.
+- **Keep `if: ${{ always() }}` on the calling job.** Without it, GitHub skips the check when a job before it fails.
+- Give a scope every path that can affect the job. Include the local workflows, actions and scripts that the job uses.
+- Use a job-level `if:` to skip a suite. Do not use `on.<event>.paths` or `paths-ignore`: a workflow that does not
   start reports nothing.
-- **Required status:** GitHub names the status `<calling job> / <job in the called workflow>`, which is
+- GitHub names the status `<calling job> / <job in the called workflow>`, which is
   `sf-required / sf-required` for this example. Take the exact name from your first run before you put it in a ruleset.
 
 | Input | Content |
@@ -128,3 +128,5 @@ never pass.
 [self-test workflow](../../.github/workflows/sf-required-selftest.yml) calls `sf-required.yml` as a consumer does, on pull
 requests, on `main` and by hand. Its `planted` job runs the unit tests, which give the judge's script bad input. That job is exempt
 from the check, so a failure there shows only as its own red status.
+
+**Next:** [the other checks for your repository](../../docs/README.md#use-only-the-checks-for-pull-requests)

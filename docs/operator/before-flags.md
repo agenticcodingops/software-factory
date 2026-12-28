@@ -1,17 +1,28 @@
-# Later: before a flag is turned on
+# Features that are switched off
 
-**None of this is needed for the first install.** This release ships three features switched
-off by a module constant. Each is turned on only by a reviewed PR to the public repository and a
-new release, after the operator steps below. Until then the related workflows stop with a named
-refusal, and you do the manual alternative.
+**You need nothing on this page to install or run the server.** Three features are in the code of this release, but a constant in the
+code switches them off. You cannot turn them on with a setting. That needs a reviewed pull request to the public repository and a new
+release. Until then, do this instead:
 
-| Flag (file under `hosting/paperclip-hermes/tools/sfwf/`) | Issue | What stays off |
+| What does not work yet | What the workflow says | What you do instead |
 | --- | --- | --- |
-| `restore.STAGED_FETCH` (`restore.py`) | #123 | restores, vault-move verify and drill restores stop with `restore-fetch-unavailable` |
-| `deploy.REAUTHORIZE_RESTORED` (`deploy.py`) | #124 | a rebuilt and restored VM gets no `sf-approved-sha`; `ph-deploy` refuses `restore-required` |
-| `teardown.DEVICE_DELETE` (`teardown.py`) | #125 | teardown leaves the tailnet device to you (`operator-pending`) |
+| Restores by a workflow, the check after a move of the vault, and drill restores | `restore-fetch-unavailable` | [Restore by hand](restore.md) |
+| Bringing back a server that was rebuilt and restored: it gets no `sf-approved-sha` | `ph-deploy` refuses `restore-required` | [Make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server) |
+| Deleting the server's device in Tailscale when you remove the server | `operator-pending` | [Delete the device by hand](teardown.md#delete-the-tailnet-device-by-hand) |
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+If this is all that you wanted to know, you can stop here.
+
+## For maintainers: before a feature is switched on
+
+Each feature needs decisions and checks by an operator first. **Nobody has done these checks on a real server yet.**
+
+| Flag (file under `hosting/paperclip-hermes/tools/sfwf/`) | Issue |
+| --- | --- |
+| [`restore.STAGED_FETCH`](#123-staged_fetch) (`restore.py`) | #123 |
+| [`deploy.REAUTHORIZE_RESTORED`](#124-reauthorize_restored) (`deploy.py`) | #124 |
+| [`teardown.DEVICE_DELETE`](#125-device_delete) (`teardown.py`) | #125 |
+
+The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and
 [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## #123: `STAGED_FETCH`
@@ -230,6 +241,6 @@ Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its tra
 > **Report back (Q-F part 3)** ([without private names](README.md#how-to-report)): both `jq` outputs and the first install's `tailnet node:` line.
 
 Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and for a rebuilt VM
-that has no node record, delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).
+that has no node record, delete devices by hand as in [Remove the server](teardown.md#delete-the-tailnet-device-by-hand).
 
-[Operator pages](README.md) · [All documentation](../README.md)
+**Next:** [See all the steps](README.md#later)

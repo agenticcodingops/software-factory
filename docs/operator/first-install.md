@@ -1,42 +1,215 @@
-# First install of a Paperclip and Hermes host on Azure
+# Prepare a first install
 
-This guide takes you from an empty Azure subscription to one healthy host that has joined your
-tailnet, and to your first sign-in in Paperclip and Hermes. Follow the steps in order. Each step does
-one thing, says what you should see and says what to do if you see something else.
+On this page you prepare your accounts, your tools, GitHub, Azure and Tailscale. At the end, everything is ready for the server, but
+the server does not exist yet. The A steps are here. The B steps on the [next page](first-deploy.md) create the server.
 
-**You need an organization on GitHub Enterprise.** Your configuration goes into a private repository, and each
-deployment waits there for an approval. In a private repository, GitHub offers
-[required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
-only with Enterprise. The bootstrap stops with a Free, Pro or Team plan.
+**Nobody has done these steps on a real server yet.** They come from the code and its tests. Where a step says **If you see**, only
+a real install can show what happens: the note says what to look for and what to report. When something behaves differently, stop and report
+it, and do not work around it.
 
-**One Azure subscription is enough.** Two are recommended: then the backups and keys do not share a spending limit with the
-server. [A8](#a8-create-the-vault-and-identities-trust) says what is different with one.
+You need, before anything else:
 
-The guide has these parts:
+- **An organization on GitHub Enterprise.** Your configuration goes into a private repository, and each
+  deployment waits there for an approval. In a private repository, GitHub offers
+  [required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
+  only with Enterprise. The bootstrap stops with a Free, Pro or Team plan.
+- **One Azure subscription.** Two are recommended: then the backups and keys do not share a spending limit with the
+  server. [A8](#a8-create-the-vault-and-identities-trust) says what is different with one.
+- **Your budget numbers** from [Choose your budget](cost.md#check-your-budget-before-the-first-month). A2 asks for them.
 
-- This page: prerequisites and the bootstrap.
-- [First deploy](first-deploy.md): the two `ph-deploy` runs of a first install, the first sign-in and
-  the ops handoff.
-- [Live checks](live-checks.md): checks built into the first install and its first upgrades,
-  with what to report back.
-- [Teardown](teardown.md): how to remove the host if you want to stop paying for it.
-- [Remove everything](remove-everything.md): how to remove also the backups, the vault and all access.
-- Later, when you need them: [Cost](cost.md), [Restore](restore.md) and [Break glass](break-glass.md). The
-  [index](README.md) says which page to read when.
-- [Before a flag is turned on](before-flags.md): steps for later. They are **not** needed for the
-  first install.
+Two decisions come before the first step, because they change what you need and what you type:
 
-Two markers are used:
+1. Who approves your changes: a second person, or you alone. See [Who approves a pull request](#who-approves-a-pull-request).
+2. Whether an Azure budget may stop the server. This is the normal way, and it needs the Entra role Application Administrator. If you cannot get that role,
+   read [Install without the budget webhook](#install-without-the-budget-webhook) now.
 
-- **Blocked:** the code at this release cannot complete the step as written. The note says what
-  is missing. Stop there and report; do not work around it.
-- **If you see ...:** only a live run can settle the step. The note says what to look for and
-  what to report.
+## What you do on this page
+
+Do the steps in this order. "Bootstrap" is the script `sf-bootstrap.sh` that you run on your computer.
+
+| Step | What it gives you | Where you work |
+| --- | --- | --- |
+| [Prerequisites](#prerequisites) | Accounts, keys and tools | GitHub, Azure, Tailscale, your computer |
+| [A1](#a1-check-out-the-release) | The code of the release on your computer | Your computer |
+| [A2](#a2-create-the-instance-directory) | A private folder for your configuration, and a [check](#check-before-you-create-anything) of your values | Your computer |
+| [A3](#a3-create-the-instance-repository-init) | Your private instance repository | Your computer and GitHub |
+| [A4](#a4-make-the-instance-directory-a-working-copy) | The folder connected to that repository | Your computer |
+| [A5](#a5-fill-in-the-instance-configuration) | Your settings | Your computer |
+| [A6](#a6-probe-the-workflow-refs-oidc-probe) | Proof of how GitHub names your workflows | Your computer and GitHub |
+| [A7](#a7-create-the-cost-query) | The question about your costs that A8 asks Azure | Your computer |
+| [A8](#a8-create-the-vault-and-identities-trust) | The vault, the state storage and the identities in Azure | Your computer |
+| [A9](#a9-create-the-backup-key-age-key) | The key that opens your backups | Your computer and your password manager |
+| [A10](#a10-federate-tailscale-tailscale) | Access to Tailscale for the workflows | Your computer and Tailscale |
+| [A11](#a11-rulesets-and-the-merge-gate-rulesets) | Rules that protect `main` | Your computer and GitHub |
+| [A12](#a12-commit-the-instance-configuration) | The settings of the server, on `main` | Your computer and GitHub |
+| [A13](#a13-tailnet-baseline-and-hardening) | The strict network rules, on `main` | GitHub and Tailscale |
+
+## Prerequisites
+
+**For a company, or with personal data:** first read [Company data and AI providers](../site/company-data.md). It says which
+contract, plan and region you need.
+
+### Accounts and permissions
+
+1. **GitHub.** An organization on **GitHub Enterprise**. `init` refuses Free, Pro and Team plans.
+   You must be an organization owner, because `init` creates the private repository, sets its
+   environments, its OIDC subject template and its Actions permissions.
+   - Set a [GitHub usage alert](cost.md#set-a-github-usage-alert) on this day: the workflows use Actions minutes.
+   - The organization's Actions policy must enable Actions for all repositories or for selected
+     ones (then add the instance repository after `init` creates it).
+   - If the policy allows only selected actions, it must allow
+     `<source-repo>/.github/workflows/*@<release-sha>`. Also select **Allow actions created by GitHub**,
+     or allow `actions/checkout@*`: the workflows themselves use `actions/checkout`.
+2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
+   vault subscription and on the target subscription. `trust` checks this with
+   `az role assignment list` and refuses otherwise. A subscription with a monthly credit and a
+   pay-as-you-go subscription both work: see `monthly_credit` in [A5](#a5-fill-in-the-instance-configuration).
+   - **Some types of target subscription cannot pass the cost checks**, for example Azure for Students, Azure
+     Sponsorship and classic CSP subscriptions: Microsoft's
+     [list](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers)
+     names all that have no cost data. `trust` (step A8) then always ends with a refusal, and no option skips it.
+   - **Only the public Azure cloud works**, not [Azure Government](https://learn.microsoft.com/en-us/azure/azure-government/compare-azure-government-global-azure)
+     or [Azure in China](https://learn.microsoft.com/en-us/azure/china/resources-developer-guide). They use other
+     addresses, and the addresses of the public cloud are fixed in the code.
+3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
+   Administrator** role, to create the app registration for the budget alert webhook and give
+   Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
+   procedure requires that role. After v0.11.0, you need the role only with the budget webhook, which is on by
+   default. If you cannot get it, read [Install without the budget webhook](#install-without-the-budget-webhook)
+   now: Azure then does not stop the server when it costs too much.
+4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
+   turned on (admin console, DNS page). You need the right to create API access tokens and to
+   edit the policy file.
+   - **Do you use Tailscale already? Consider a separate tailnet for this server**, because the setup changes the
+     policy file for all your devices and then locks its editor ([A13](#a13-tailnet-baseline-and-hardening), item 2).
+     A computer can [switch between tailnets](https://tailscale.com/docs/features/client/fast-user-switching), but it
+     is connected to only one at a time.
+5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
+   and you need it halfway through the first install and for every sign-in. It can be the machine that
+   you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
+   Expected: `tailscale status` lists the computer with your login. The computer also needs an OpenSSH
+   client (`ssh`), because `tailscale ssh` starts it. On a Mac, install the **Standalone** Tailscale
+   client from [pkgs.tailscale.com](https://pkgs.tailscale.com): the App Store build has no
+   `tailscale ssh`.
+
+   **On Windows**, install the [Windows client](https://tailscale.com/download/windows), and no client inside
+   WSL: [Tailscale advises against both](https://tailscale.com/docs/install/windows/wsl2), and with a client only
+   in WSL the browser on Windows cannot open the host's pages. Sign in from the Tailscale icon in the
+   taskbar instead of with `sudo tailscale up`. Run every command of these guides that starts with `tailscale` in
+   Windows PowerShell, on one line without a `\` at a line end. If such a command ends with `| jq ...`, leave that
+   part out and read the whole output. Everything else stays in WSL.
+
+### Application accounts
+
+The first run on the next page stops once and asks for two secrets. Prepare these now. Keep the
+two secrets in your password manager: they go only into a prompt on the host, never into a file, a
+command argument, an issue or a workflow input.
+
+1. **A second GitHub account**, `<machine-user>`. The agents act as the account that owns their token, so
+   this must not be your own account. With your own token, the agents could do in the fixture repository
+   what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
+   their pull requests, because they would be yours. There is no safe way to install with one account,
+   also not if you work alone. This account can cost a second paid seat: GitHub bills
+   [each member](https://docs.github.com/en/billing/reference/github-license-users) of an organization with a paid plan.
+2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
+   Use one that holds nothing you cannot lose.
+   - Create it in an organization, and make `<machine-user>` a member of that organization. A
+     fine-grained token does not work for an outside collaborator.
+   - Give `<machine-user>` the **Write** role on the repository, never **Maintain** or **Admin**.
+   - Give its default branch a ruleset that requires a pull request, approval of the latest push and
+     your CI checks, and that lets only you update the branch. `<machine-user>` must not be on the
+     bypass list, also not through a team or a role. You review and merge what the agents propose.
+3. **A GitHub token for that repository.** Sign in to GitHub as `<machine-user>`, open **Settings**,
+   **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and create a token with:
+   - the organization of `<fixture-repository>` as the resource owner (an organization owner may have to
+     approve the token first);
+   - an expiry of 30 days. The host refuses a token that has no expiry. Before it expires,
+     [renew it](renewals.md#renew-the-github-token);
+   - access to only `<fixture-repository>`;
+   - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
+     **Metadata**: read is added for you.
+4. **An API key for Hermes**, only if you install Hermes. Choose one provider. If you are not sure, take
+   OpenAI. Azure OpenAI and Anthropic need a release later than v0.10.1. They have offline tests only: no
+   live call is recorded yet.
+   - **OpenAI.** Create an OpenAI API project with a monthly
+     spend limit, and a key in that project. Turn on **Enforce a hard limit**: without it, the limit only
+     warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
+   - **Azure OpenAI.** You need a resource whose address has the form `https://<name>.openai.azure.com`.
+     Other forms of the address are not possible. Deploy a model there, and give the deployment the **same
+     name as the model**: Hermes reads this name to choose the API. **Take a model whose name starts with `gpt-5`**,
+     for example `gpt-5-mini`: Azure still has it, and lists its
+     [retirement date](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule).
+     For a name with `gpt-6`, this Hermes uses the Chat Completions API. OpenAI says that
+     [tools do not work there with `gpt-6.1-terra`](https://developers.openai.com/api/docs/models/gpt-6.1-terra), and
+     Hermes needs tools. This was not tried on Azure. Copy one of the two keys of the resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
+     (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this
+     can be any Azure region. The region of the server does not matter. This use can [stop the server](cost.md#what-stops-the-vm).
+   - **Anthropic.** Prices depend on the model and can depend on the length of the prompt:
+     [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) costs five times as
+     much above 100,000 tokens. In the Claude Console, create a workspace with a monthly
+     [spend limit](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits). Then create an
+     [API key that is scoped to this one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys#scope).
+     A key for the whole organization does not work, because Hermes does not name a workspace in its
+     requests. An admin key or the login of a Claude plan is refused. The monthly
+     [API credit](../adr/0003-hosting-options.md#plans-that-include-api-credit) of some Claude plans can
+     pay for this key.
+5. **A model name**, `<hermes-model>`, that this key may use. For Azure OpenAI, it is the name of your
+   deployment. The install needs a name even without Hermes. It checks only the form of the name, so a
+   model that the key cannot use fails later, when Hermes answers.
+
+   **Providers retire models.** OpenAI shut down `gpt-5-mini`, the example in releases up to v0.11.0, on
+   11 December 2026. Before you install, look for the name in your provider's list:
+   [OpenAI](https://developers.openai.com/api/docs/deprecations),
+   [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) or
+   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). OpenAI lists only models that it
+   retires, so it is good if yours is not in the list. If the date has passed or is near, take the replacement that the
+   list names, but for Azure OpenAI only a name that starts with `gpt-5`. Compare the prices first. To change the model
+   later, see [Change a host setting later](change-settings.md#change-a-host-setting-later).
+
+### Local tools
+
+Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). Install:
+
+| Tool | Version | Used for |
+| --- | --- | --- |
+| Bash | any current | `sf-bootstrap.sh` |
+| Python | 3.11 or later, with PyYAML | bootstrap and the handoff tool |
+| Azure CLI (`az`) | current, from [Microsoft's package](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-linux) | your Owner login |
+| GitHub CLI (`gh`) | 2.81 or later, from [GitHub's own package](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). The `gh` in Ubuntu's packages is too old | your own login, and the check of the release in A1 |
+| Terraform | 1.17.2 exactly, from [HashiCorp](https://developer.hashicorp.com/terraform/install). `terraform version` shows it | trust stack |
+| age (`age`, `age-keygen`) | current | backup key. `age-key` always makes a classic X25519 key, because the host's age cannot use the post-quantum keys that age 1.4 makes by default |
+| curl, git, sha256sum, perl, jq | any current | checks in this guide |
+| Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
+| OpenSSH client (`ssh`, `ssh-keygen`) | any current | `tailscale ssh` starts `ssh`, on the same computer; `ssh-keygen` makes the key in A12 |
+
+Then sign in:
+
+```sh
+az login
+gh auth login --hostname github.com --git-protocol https --scopes workflow,admin:org
+gh auth setup-git
+git config --global user.name "<your name>"
+git config --global user.email "<your e-mail address>"
+```
+
+Every commit shows this name and address. To keep your address private, use the one that ends with
+`@users.noreply.github.com`: GitHub shows it under
+[Settings, Emails](https://github.com/settings/emails).
+
+Both scopes are required. With `workflow`, the bootstrap and your own pushes can write files under
+`.github/workflows/`. With `admin:org`, the bootstrap can see the organization's plan and its Actions
+policy (step A3) and its rulesets (step A11). If you are signed in already, add them with
+`gh auth refresh --hostname github.com --scopes workflow,admin:org`. `gh auth setup-git` lets
+`git push` use this login.
+
+Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists both
+`workflow` and `admin:org` under the token scopes. `gh release verify --help` prints a help text that
+starts with `Verify that a GitHub Release`; if it does not, `gh` is too old. The bootstrap refuses any
+GitHub write when the signed-in user is not the operator.
 
 ## Who approves a review
 
-Every "approve" of a `production` or `restore` review in this guide
-must be done by a login in `<reviewer-login>`. `init` sets both environments to exactly those
+Every "approve" of a `production` or `restore` review on this page and the next ones must be done by a login in `<reviewer-login>`. `init` sets both environments to exactly those
 reviewers and, when there are two or more, turns on GitHub's "prevent self-review"
 (`configure_environments` in `hosting/paperclip-hermes/bootstrap/bootstrap.py`), so the login that
 started the run cannot approve it. Bootstrap starts its probe runs as `<operator-login>`, and you
@@ -46,7 +219,9 @@ dispatch the workflows yourself, so:
 - two or more reviewers: a reviewer **other than the login that started the run** approves. If
   only you are available, the run waits; ask another reviewer.
 
-**Pull requests need a decision too. Make it before you start.** From step A11 on, a ruleset protects
+### Who approves a pull request
+
+**Make this decision before you start.** From step A11 on, a ruleset protects
 `main` of the instance repository. Every pull request then needs an approval from somebody other than its
 author. If it changes a file in `.github/` or `config/`, `bootstrap.json` or `renovate.json`, that must be
 a login in `<reviewer-login>`. One exception: when `init` prints `MERGE MODE required-workflow`,
@@ -80,7 +255,7 @@ cannot go on.
 
 ### Review and merge
 
-This is what "review and merge" means in the whole guide. Before A11 you can merge every pull request
+This is what "review and merge" means on all operator pages. Before A11 you can merge every pull request
 yourself. From A11 on:
 
 - **With a second person:** a login in `<reviewer-login>` that is not the author and did not push the
@@ -145,169 +320,9 @@ You cannot change the region after step A8. In Microsoft's
 The region does not need availability zones. It must offer the size of the VM to your subscription. The
 [check in A2](#check-before-you-create-anything) looks at this and at the paired region. If its line `VM size` says
 `NOT KNOWN`, do what the line says, and run the check again before step A8. If you install a release that
-does not have the check, do item 2 of [First deployment, B1](first-deploy.md#b1-before-you-dispatch) before step A8.
+does not have the check, do item 2 of [B1](first-deploy.md#b1-before-you-dispatch) before step A8.
 
-## Prerequisites
-
-**For a company, or with personal data:** first read [Company data and AI providers](../site/company-data.md). It says which
-contract, plan and region you need.
-
-### Accounts and permissions
-
-1. **GitHub.** An organization on **GitHub Enterprise**. `init` refuses Free, Pro and Team plans.
-   You must be an organization owner, because `init` creates the private repository, sets its
-   environments, its OIDC subject template and its Actions permissions.
-   - The organization's Actions policy must enable Actions for all repositories or for selected
-     ones (then add the instance repository after `init` creates it).
-   - If the policy allows only selected actions, it must allow
-     `<source-repo>/.github/workflows/*@<release-sha>`. Also select **Allow actions created by GitHub**,
-     or allow `actions/checkout@*`: the workflows themselves use `actions/checkout`.
-2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
-   vault subscription and on the target subscription. `trust` checks this with
-   `az role assignment list` and refuses otherwise. A subscription with a monthly credit and a
-   pay-as-you-go subscription both work: see `monthly_credit` in [A5](#a5-fill-in-the-instance-configuration).
-   - **Some types of target subscription cannot pass the cost checks**, for example Azure for Students, Azure
-     Sponsorship and classic CSP subscriptions: Microsoft's
-     [list](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers)
-     names all that have no cost data. `trust` (step A8) then always ends with a refusal, and no option skips it.
-   - **Only the public Azure cloud works**, not [Azure Government](https://learn.microsoft.com/en-us/azure/azure-government/compare-azure-government-global-azure)
-     or [Azure in China](https://learn.microsoft.com/en-us/azure/china/resources-developer-guide). They use other
-     addresses, and the addresses of the public cloud are fixed in the code.
-3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
-   Administrator** role, to create the app registration for the budget alert webhook and give
-   Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
-   procedure requires that role. After v0.11.0, you need the role only with the budget webhook, which is on by
-   default. If you cannot get it, read [Install without the budget webhook](#install-without-the-budget-webhook)
-   now: Azure then does not stop the server when it costs too much.
-4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
-   turned on (admin console, DNS page). You need the right to create API access tokens and to
-   edit the policy file.
-   - **Do you use Tailscale already? Consider a separate tailnet for this server**, because the setup changes the
-     policy file for all your devices and then locks its editor ([A13](#a13-tailnet-baseline-and-hardening), item 2).
-     A computer can [switch between tailnets](https://tailscale.com/docs/features/client/fast-user-switching), but it
-     is connected to only one at a time.
-5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
-   and you need it halfway through the first install and for every sign-in. It can be the machine that
-   you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
-   Expected: `tailscale status` lists the computer with your login. The computer also needs an OpenSSH
-   client (`ssh`), because `tailscale ssh` starts it. On a Mac, install the **Standalone** Tailscale
-   client from [pkgs.tailscale.com](https://pkgs.tailscale.com): the App Store build has no
-   `tailscale ssh`.
-
-   **On Windows**, install the [Windows client](https://tailscale.com/download/windows), and no client inside
-   WSL: [Tailscale advises against both](https://tailscale.com/docs/install/windows/wsl2), and with a client only
-   in WSL the browser on Windows cannot open the host's pages. Sign in from the Tailscale icon in the
-   taskbar instead of with `sudo tailscale up`. Run every command of these guides that starts with `tailscale` in
-   Windows PowerShell, on one line without a `\` at a line end. If such a command ends with `| jq ...`, leave that
-   part out and read the whole output. Everything else stays in WSL.
-
-### Application accounts
-
-The first install stops once and asks for two secrets. Prepare these before you dispatch it. Keep the
-two secrets in your password manager: they go only into a prompt on the host, never into a file, a
-command argument, an issue or a workflow input.
-
-1. **A second GitHub account**, `<machine-user>`. The agents act as the account that owns their token, so
-   this must not be your own account. With your own token, the agents could do in the fixture repository
-   what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
-   their pull requests, because they would be yours. There is no safe way to install with one account,
-   also not if you work alone. This account can cost a second paid seat: GitHub bills
-   [each member](https://docs.github.com/en/billing/reference/github-license-users) of an organization with a paid plan.
-2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
-   Use one that holds nothing you cannot lose.
-   - Create it in an organization, and make `<machine-user>` a member of that organization. A
-     fine-grained token does not work for an outside collaborator.
-   - Give `<machine-user>` the **Write** role on the repository, never **Maintain** or **Admin**.
-   - Give its default branch a ruleset that requires a pull request, approval of the latest push and
-     your CI checks, and that lets only you update the branch. `<machine-user>` must not be on the
-     bypass list, also not through a team or a role. You review and merge what the agents propose.
-3. **A GitHub token for that repository.** Sign in to GitHub as `<machine-user>`, open **Settings**,
-   **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and create a token with:
-   - the organization of `<fixture-repository>` as the resource owner (an organization owner may have to
-     approve the token first);
-   - an expiry of 30 days. The host refuses a token that has no expiry. Before it expires,
-     [renew it](first-deploy.md#renew-the-github-token);
-   - access to only `<fixture-repository>`;
-   - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
-     **Metadata**: read is added for you.
-4. **An API key for Hermes**, only if you install Hermes. Choose one provider. If you are not sure, take
-   OpenAI. Azure OpenAI and Anthropic need a release later than v0.10.1. They have offline tests only: no
-   live call is recorded yet.
-   - **OpenAI.** Create an OpenAI API project with a monthly
-     spend limit, and a key in that project. Turn on **Enforce a hard limit**: without it, the limit only
-     warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
-   - **Azure OpenAI.** You need a resource whose address has the form `https://<name>.openai.azure.com`.
-     Other forms of the address are not possible. Deploy a model there, and give the deployment the **same
-     name as the model**: Hermes reads this name to choose the API. **Take a model whose name starts with `gpt-5`**,
-     for example `gpt-5-mini`: Azure still has it, and lists its
-     [retirement date](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule).
-     For a name with `gpt-6`, this Hermes uses the Chat Completions API. OpenAI says that
-     [tools do not work there with `gpt-6.1-terra`](https://developers.openai.com/api/docs/models/gpt-6.1-terra), and
-     Hermes needs tools. This was not tried on Azure. Copy one of the two keys of the resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
-     (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this
-     can be any Azure region. The region of the server does not matter. Read [Cost](cost.md) too: this use can stop the server.
-   - **Anthropic.** Prices depend on the model and can depend on the length of the prompt:
-     [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) costs five times as
-     much above 100,000 tokens. In the Claude Console, create a workspace with a monthly
-     [spend limit](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits). Then create an
-     [API key that is scoped to this one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys#scope).
-     A key for the whole organization does not work, because Hermes does not name a workspace in its
-     requests. An admin key or the login of a Claude plan is refused. The monthly
-     [API credit](../adr/0003-hosting-options.md#plans-that-include-api-credit) of some Claude plans can
-     pay for this key.
-5. **A model name**, `<hermes-model>`, that this key may use. For Azure OpenAI, it is the name of your
-   deployment. The install needs a name even without Hermes. It checks only the form of the name, so a
-   model that the key cannot use fails later, when Hermes answers.
-
-   **Providers retire models.** OpenAI shut down `gpt-5-mini`, the example in releases up to v0.11.0, on
-   11 December 2026. Before you install, look for the name in your provider's list:
-   [OpenAI](https://developers.openai.com/api/docs/deprecations),
-   [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) or
-   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). OpenAI lists only models that it
-   retires, so it is good if yours is not in the list. If the date has passed or is near, take the replacement that the
-   list names, but for Azure OpenAI only a name that starts with `gpt-5`. Compare the prices first. To change the model
-   later, see [Change a host setting later](first-deploy.md#change-a-host-setting-later).
-
-### Local tools
-
-Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). Install:
-
-| Tool | Version | Used for |
-| --- | --- | --- |
-| Bash | any current | `sf-bootstrap.sh` |
-| Python | 3.11 or later, with PyYAML | bootstrap and the handoff tool |
-| Azure CLI (`az`) | current, from [Microsoft's package](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-linux) | your Owner login |
-| GitHub CLI (`gh`) | 2.81 or later, from [GitHub's own package](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). The `gh` in Ubuntu's packages is too old | your own login, and the check of the release in A1 |
-| Terraform | 1.17.2 exactly, from [HashiCorp](https://developer.hashicorp.com/terraform/install). `terraform version` shows it | trust stack |
-| age (`age`, `age-keygen`) | current | backup key. `age-key` always makes a classic X25519 key, because the host's age cannot use the post-quantum keys that age 1.4 makes by default |
-| curl, git, sha256sum, perl, jq | any current | checks in this guide |
-| Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
-| OpenSSH client (`ssh`, `ssh-keygen`) | any current | `tailscale ssh` starts `ssh`, on the same computer; `ssh-keygen` makes the key in A12 |
-
-Then sign in:
-
-```sh
-az login
-gh auth login --hostname github.com --git-protocol https --scopes workflow,admin:org
-gh auth setup-git
-git config --global user.name "<your name>"
-git config --global user.email "<your e-mail address>"
-```
-
-Every commit shows this name and address. To keep your address private, use the one that ends with
-`@users.noreply.github.com`: GitHub shows it under
-[Settings, Emails](https://github.com/settings/emails).
-
-Both scopes are required. With `workflow`, the bootstrap and your own pushes can write files under
-`.github/workflows/`. With `admin:org`, the bootstrap can see the organization's plan and its Actions
-policy (step A3) and its rulesets (step A11). If you are signed in already, add them with
-`gh auth refresh --hostname github.com --scopes workflow,admin:org`. `gh auth setup-git` lets
-`git push` use this login.
-
-Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists both
-`workflow` and `admin:org` under the token scopes. `gh release verify --help` prints a help text that
-starts with `Verify that a GitHub Release`; if it does not, `gh` is too old. The bootstrap refuses any
-GitHub write when the signed-in user is not the operator.
+## How the setup works
 
 ### The private instance repository
 
@@ -405,7 +420,7 @@ which.
    Expected: the absolute path, starting with `/`. If you open a new shell later, set `B` and
    `SF_INSTANCE_DIR` again before the next bootstrap command.
 
-#### Check before you create anything
+### Check before you create anything
 
 You now have every value for one command that looks for the usual problems. Run it before A3, because A3 creates the
 first thing. It only reads: it creates, registers and writes nothing, and it has no `--apply`. Releases up to v0.11.0
@@ -416,12 +431,12 @@ You need these numbers too. You write the same ones in [A5](#a5-fill-in-the-inst
 
 | Option | What it is |
 | --- | --- |
-| `--hours` | How many hours a day the server will run: at most 14, or 24 for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). For 24, take the three amounts from [Cost](cost.md#budget-for-a-server-that-runs-24-hours-a-day). The check then counts with `"override_cost": true`, which that page tells you to set |
+| `--hours` | How many hours a day the server will run: at most 14, or 24 for a server with [`always_on`](always-on.md). For 24, take the three amounts from [Budget for a server that runs 24 hours a day](cost.md#budget-for-a-server-that-runs-24-hours-a-day). The check then counts with `"override_cost": true`, which that page tells you to set |
 | `--currency` | The billing currency of the target subscription, for example `GBP`. The three amounts below are in this currency |
 | `--monthly-credit`, `--headroom` | `monthly_credit` and `headroom` in A5 |
-| `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Cost](cost.md#check-your-budget-before-the-first-month) says how to choose it |
+| `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Choose your budget](cost.md#check-your-budget-before-the-first-month) says how to choose it |
 | `--vm-size` | Only if you do not want `Standard_B4as_v2`, the size for both apps |
-| `--override-cost` | Only if you will write `"override_cost": true` in the host file in A12, for example because your credit is small. It has no value. `headroom` then does not lower the budget of the server: see [Cost](cost.md#check-your-budget-before-the-first-month). It is not the input `override_cost` of a `ph-deploy` run |
+| `--override-cost` | Only if you will write `"override_cost": true` in the host file in A12, for example because your credit is small. It has no value. `headroom` then does not lower the budget of the server: see [Choose your budget](cost.md#check-your-budget-before-the-first-month). It is not the input `override_cost` of a `ph-deploy` run |
 | `--no-budget-webhook` | Only if you will [install without the budget webhook](#install-without-the-budget-webhook). It has no value. The command then says which protection is missing, and refuses `--hours 24` |
 
 ```sh
@@ -446,7 +461,7 @@ The check cannot see everything. It does not look at your Entra role, at Tailsca
 Actions policy of the organization (the dry run in A3 does that). The budget line knows only the price of the server, not its disks and not
 what else the subscription pays for. An `OK` is true only for now: somebody can take a name one minute later. If one
 subscription is both vault and target and has a spending limit, read [A8](#a8-create-the-vault-and-identities-trust) about
-`--accept-vault-risk` first. This command has offline tests only: it was not tried with a real subscription.
+`--accept-vault-risk` first.
 
 ### A3. Create the instance repository (`init`)
 
@@ -649,8 +664,7 @@ With one subscription for both, also a `NOTICE` and `vault_mode = "same-subscrip
 - `config/instance.tfvars.json has the key "<key>" twice. ...`: keep the one with your values.
 
 Releases up to v0.11.0 do not have this command. Then, or if you do not want to use it, do steps 1 and 2 of
-[Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand). The command has offline tests only:
-nobody has used it for a real install yet.
+[Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand).
 
 What each value means:
 
@@ -700,7 +714,7 @@ What each value means:
   They follow the same rules as `hermes_model`. **Releases up to v0.10.1 do not know these two keys.** They
   ignore them and install Hermes for OpenAI. Never write the API key in this file.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. The ops refs come later
-  (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
+  (step B6). The `ph-teardown` refs are here so that you can [remove the server](teardown.md) later.
 
 ### A6. Probe the workflow refs (`oidc-probe`)
 
@@ -750,66 +764,9 @@ rm "$SF_INSTANCE_DIR/cost-query.json"
 "$B" settings --apply
 ```
 
+If a new release came out since A3, you can still [change to it](#change-to-a-later-release-before-a8) here, before A8.
+
 With a typing mistake in the file, `trust` refuses `cost-query.json is not valid JSON: line <n>, column <n>. ...`.
-
-#### Change to a later release before A8
-
-Use this only when a new release is published after A3, and before you run `trust` with `--apply` in A8. If you have not done
-[A4](#a4-make-the-instance-directory-a-working-copy) yet, do it first: item 3 needs the working copy. Azure and Tailscale
-trust nothing yet, so there is nothing to undo there. Leave the pull requests that you merged as they are.
-After A8 this is not enough: use the steps in [When the run stops](first-deploy.md#b4-when-the-run-stops) or, for a finished install,
-[Install a later release](upgrade.md). Nobody has done this on a real instance yet.
-
-`init` with a new `--release-sha` does **not** change the ten callers that are on `main`. It prints a `NOTICE` that names them.
-So move them first.
-
-1. In the public checkout, get the new release, as in A1:
-
-   ```sh
-   git fetch --tags
-   git checkout <new-tag>
-   git rev-parse '<new-tag>^{commit}'
-   gh release verify <new-tag> --repo <source-repo>
-   ```
-
-   The third command prints `<new-sha>`. Stop if the last command shows another SHA or fails. If the Actions policy of `<org>` allows only
-   selected actions, allow `<source-repo>/.github/workflows/*@<new-sha>` too.
-2. Look at the changes of the template: `git diff <release-tag> <new-tag> -- templates/instance`. If a file outside `schemas/` changed,
-   make the same change in item 3, but keep each `uses:` line until the command there changes it.
-3. Change the files in one pull request:
-
-   ```sh
-   cp templates/instance/schemas/*.json <instance-dir>/schemas/
-   cd <instance-dir>
-   git fetch origin
-   git switch --no-track -c chore/release-<new-tag> origin/main
-   for f in .github/workflows/ph-*.yml; do
-     sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-[a-z-]+\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<new-sha> # <new-tag>|' "$f"
-     rm "$f.bak"
-   done
-   sed -i.bak 's|#<release-tag>"|#<new-tag>"|' renovate.json && rm renovate.json.bak
-   git add .github/workflows renovate.json schemas
-   git diff --cached --stat
-   ```
-
-   Expected: ten `ph-*.yml` files and `renovate.json`, with one changed line each, and perhaps files in `schemas/`. If you changed another
-   file because of item 2, add it by its name: `git add <file>`. Do not use `git add -A` here, and do not add `config/instance.tfvars.json`:
-   your values of A5 are not ready for `main`.
-4. Commit and push:
-
-   ```sh
-   git commit -m "chore: move to <new-tag>"
-   git push origin chore/release-<new-tag>
-   gh pr create --repo <org>/<instance-repo> --base main --head chore/release-<new-tag> --fill
-   ```
-
-   Expected: `ph-plan` is green and says `nothing planned: main names no target yet`. [Review and merge](#review-and-merge). The merge starts a
-   run of `ph-deploy` that stops with `default-target-missing`: close its issue. Then run `git switch main && git pull`.
-5. Do all of [A3](#a3-create-the-instance-repository-init) again with `<new-sha>`. This time `init` opens one pull request, which changes only
-   `sf-bootstrap-probe.yml`. There must be no `NOTICE` that names callers.
-6. If `config/instance.tfvars.json` has the key `workflow_refs`, delete that key with its whole value, and nothing else. Then run the
-   `settings` command of [A5](#a5-fill-in-the-instance-configuration) again, first dry, then with `--apply`. Expected: six `SET` lines with `@<new-sha>`.
-7. Go on with [A6](#a6-probe-the-workflow-refs-oidc-probe). From now on, `<release-tag>` and `<release-sha>` mean the new release on every page.
 
 ### A8. Create the vault and identities (`trust`)
 
@@ -870,152 +827,7 @@ So move them first.
 3. Check the new files: `config/targets/<target>.json` (status `active`) and
    `config/receipts/trust-deallocator-roles.json`.
 
-#### When `trust` stops
-
-Find the text of the last line here. Running the same command again is safe: it goes on where it can.
-
-- `Azure cannot give you the name <name>: it is already taken. ...`: somebody else in Azure has this name. Change it
-  in `config/instance.tfvars.json`: `state_account_name` for the state account, `prefix` for a name that contains
-  the prefix. Write the new value in your list of [values](#values-you-will-use) too, because later steps use it.
-  If an earlier `trust --apply` already created the state account, a new prefix also needs a new
-  `state_account_name`. Then run the dry run again.
-- `The region <region> has no paired region, ...`: choose another region ([Choose the region](#choose-the-region)). Write it
-  as `location` in `config/instance.tfvars.json` and in your list of [values](#values-you-will-use), and use it for
-  `--location`. This run has created nothing.
-
-  Did you run `trust --apply` in this region before, with a release up to v0.11.0? Then that run created the group
-  `rg-<prefix>-vault` in the old region, and a later run would use it. Before you run again, look into the group:
-
-  ```sh
-  az resource list --resource-group rg-<prefix>-vault --subscription <vault-subscription-id> --query "[].id" -o tsv
-  ```
-
-  If this prints `ResourceGroupNotFound`, there is nothing to delete. If it prints nothing, the group is empty. Delete it:
-
-  ```sh
-  az group delete --name rg-<prefix>-vault --subscription <vault-subscription-id>
-  ```
-
-  If it prints a resource, do not delete the group. Stop and report the line. This was not tried on a real subscription.
-- `Azure does not list the region <region> ...`: compare `location` in `config/instance.tfvars.json` with the column
-  **Programmatic name** of the list of regions.
-- `Azure did not give its list of regions, ...`: Azure did not answer. This run has created nothing. Run the same command
-  again. This check has offline tests only: it was not tried with a real subscription.
-- `A new Azure role does not work yet`: wait a few minutes and run the same command again. The run removed its
-  temporary roles, so the next run waits again. To let it wait longer, add `--attempts 100 --retry-delay 15`
-  (25 minutes).
-- `EncryptionAtHost registration has not completed`: run the same command again later. Azure continues the
-  registration by itself.
-- `Unfinished assignment ledger: run cleanup --apply before resuming`, or `Unrestored storage locks: run cleanup
-  --apply before resuming`: an earlier run was cut off and could not clean up. Run `"$B" cleanup --apply`. It
-  removes the temporary roles and puts back the storage locks of that run. Then run the same command again.
-- `The Terraform state tfstate/<name> is locked ...`: see
-  [When a Terraform state is locked](#when-a-terraform-state-is-locked).
-- `Terraform could not save the state of the <stack> stack. The file <path> is the only copy of what Terraform has
-  just created. ...`: **stop.** Do not delete, share or commit that file: without it, nobody can manage
-  what Terraform has just created. Report the text of the message, but not the file. Every bootstrap command except
-  `cleanup` now refuses with `The recovery folder of the private directory holds an errored.tfstate file: ...`. That
-  is intended, until a person who knows Terraform has recovered the state.
-- `az operation failed (diagnostics withheld; may contain secrets)`, or the same with `terraform`: before this
-  text, bootstrap removes its temporary roles. So ignore the lines with `az role assignment delete` and `az role assignment list`
-  at the end. The last line before them that starts with `READ` or `APPLY` shows the command that failed. Run the same bootstrap command once more. If it
-  stops at the same line, report that line. If it starts with `READ az`, you can run that `az` command
-  yourself to see Azure's error. Never run an `APPLY` line by hand.
-- `Verified cost forecast and monthly_credit required for cost headroom: ...`: see
-  [When Azure has no cost forecast yet](#when-azure-has-no-cost-forecast-yet).
-
-#### When a Terraform state is locked
-
-While Terraform works, it locks its state, so that no second run changes the same things. A run that was killed, for
-example because the computer lost power, leaves the lock behind. The lock never ends by itself. The next run
-refuses `The Terraform state tfstate/<name> is locked (lock ID <id>). Another run uses it now, or an earlier run was
-cut off. ...`.
-
-**First be sure that nothing uses the state.** If you remove the lock of a run that still works, two runs can
-damage the state.
-
-1. No other bootstrap command runs, on any computer.
-2. No workflow of the instance repository runs:
-
-   ```sh
-   gh run list --repo <org>/<instance-repo> --status in_progress
-   gh run list --repo <org>/<instance-repo> --status queued
-   ```
-
-   Expected from both: `no runs found`. If a command lists a run, wait until that run has finished, and run both
-   commands again. `ph-host-monitor` starts every 15 minutes and is short.
-
-   Also do not approve a run that waits for a review until you have finished here.
-3. Give yourself a role that may change the lock:
-
-   ```sh
-   az account set --subscription <vault-subscription-id>
-   ME="$(az ad signed-in-user show --query id -o tsv)"
-   SCOPE="/subscriptions/<vault-subscription-id>/resourceGroups/rg-<prefix>-vault"
-   az role assignment create --assignee-object-id "$ME" --assignee-principal-type User \
-     --role "Storage Blob Data Contributor" --scope "$SCOPE"
-   ```
-
-   The role is on the resource group, because Azure does not let you remove a role from the storage account
-   while the account has its delete lock.
-4. Remove the lock. `<state-file>` is the name after `tfstate/` in the message, for example `trust.tfstate`:
-
-   ```sh
-   az storage blob lease break --account-name <state-account> --container-name tfstate \
-     --blob-name <state-file> --auth-mode login
-   ```
-
-   Expected: `0`. A new role can need up to 10 minutes. Until then the command says that you do not have the
-   required permissions: wait and run it again. If it says that there is no lease on the blob, the lock
-   is gone already: go on.
-5. Remove the role again:
-
-   ```sh
-   az role assignment delete --assignee "$ME" --role "Storage Blob Data Contributor" --scope "$SCOPE"
-   ```
-
-6. Run the same bootstrap command again. The killed run may have created something that the state does not know. If
-   the command now stops with `terraform operation failed`, stop and report it.
-
-#### When Azure has no cost forecast yet
-
-`trust` ends with `Verified cost forecast and monthly_credit required for cost headroom: ...`. This is the
-last check. With `--apply`, everything else is finished and saved by then.
-
-- `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
-  same command again.
-- `... Azure is busy`: wait a few minutes and run the same command again. The rest of `trust` is finished, also here.
-- `... Azure refused the forecast request`: this is not the normal answer of the first week. Check
-  `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
-  that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it with the
-  code of Azure in the line, for example `(403, AuthorizationFailed)`.
-- `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
-  check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
-  again.
-- `... Azure gave no forecast`, and the target subscription is new or has no costs yet: this is normal.
-  Microsoft
-  [says](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes)
-  to wait 48 hours for a newly created subscription, and one week from the first charges for a forecast.
-  In an empty subscription no charges start before the host exists, so waiting alone does not help. Do
-  step 3 above, then go on with [A9](#a9-create-the-backup-key-age-key). Every later `trust` run, also
-  the one in [First deployment B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), ends with
-  the same refusal until Azure has a forecast.
-
-Without a forecast, the first deployment stops too, with `cost-authz`. You then have two choices:
-
-- **Wait**, if the subscription already has costs from other resources: a week after the first of them.
-- **Deploy with the existing override.** First look at the costs of this subscription in the Azure portal
-  (**Cost Management**, **Cost analysis**) and be sure that the monthly credit is enough for the host. Then
-  add `-f override_cost=true` to the `gh workflow run ph-deploy.yml` command in
-  [First deployment](first-deploy.md#b2-dispatch-and-approve). It switches off only the cost check of that
-  one run, also if Azure has a forecast by then and it is too high. The log of the run says what was skipped.
-  It gives you no credit and removes no spending limit, and the host costs money from then on.
-  Use it for each `ph-deploy` run until Azure has a forecast, and not after that.
-
-Until Azure has a forecast, the daily checks cannot read one either. They fail and keep the issue
-`cost-forecast: <target>` open with `Azure has no cost forecast for this subscription. ...`. That is expected in
-the first week or so after the host starts. If it stays longer, report it. In the first 48 hours of a new
-subscription the issue can also say `Forecast malformed or unavailable`. After that, report this text.
+If the command ends with another line than this step expects, look for it in [When `trust` stops](#when-trust-stops).
 
 ### A9. Create the backup key (`age-key`)
 
@@ -1185,7 +997,17 @@ keeps its public part in `config/age-pending.json`. Choose one way:
 Every workflow's Azure login refuses with `merge-gate-missing` until a valid
 `config/receipts/rulesets.json` is on `main`, and only `rulesets --apply` writes that receipt.
 
-**Who runs it.** `rulesets` writes five rulesets with your own `gh` login (bootstrap refuses any
+First choose your way. The commands are different:
+
+| Who can approve your pull requests? | Do you own `<source-repo>`? | Do this |
+| --- | --- | --- |
+| Nobody: you work alone | Yes or no | [If you work alone](#if-you-work-alone) |
+| A second person | No, which is the normal case, or it is a fork | [If you do not own the source](#if-you-do-not-own-the-source) |
+| A second person | Yes, and it is not a fork | [If you own the source](#if-you-own-the-source) |
+
+After that, everybody does [Finish the last init](#finish-the-last-init).
+
+`rulesets` writes five rulesets with your own `gh` login (bootstrap refuses any
 GitHub write when the signed-in user is not `operator_login`):
 
 | Ruleset | Written to | You need |
@@ -1205,13 +1027,14 @@ logins in use ([Who approves a review](#who-approves-a-review)):
 - With a second person, it contains a login that is not `<operator-login>`, and that login has the
   Write role on the instance repository. The ruleset has no bypass, so afterwards you cannot merge your
   own pull requests alone.
-- If you work alone, it is exactly `<operator-login>`, and you use the commands under "If you work
-  alone" below.
+- If you work alone, it is exactly `<operator-login>`, and you use the commands under [If you work alone](#if-you-work-alone).
 
 To change the logins, run the A3 `init ... --apply` command again with all logins in `--reviewer`, and
 merge its pull request before you go on here.
 
-**If you work alone**, use these commands, also when you own `<source-repo>`:
+#### If you work alone
+
+Use these commands, also when you own `<source-repo>`:
 
 ```sh
 "$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source --solo-operator
@@ -1223,7 +1046,7 @@ merge its pull request before you go on here.
 Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...` and
 `SOLO OPERATOR: <operator-login> can merge pull requests in <org>/<instance-repo> without an approval; nobody else can`.
 Then `--check` prints `instance-repo: match` and `solo-operator: match`. The last `init` ends with the
-"Merge bootstrap pull request" refusal: that is step 1 of the list below.
+"Merge bootstrap pull request" refusal: that is step 1 of [Finish the last init](#finish-the-last-init).
 
 - Bootstrap records the choice in `bootstrap.json` and in `config/receipts/rulesets.json`. Later runs
   need no flag, and `rulesets --check` reports `drift` if somebody adds, removes or changes the bypass.
@@ -1232,19 +1055,20 @@ Then `--check` prints `instance-repo: match` and `solo-operator: match`. The las
 - Bootstrap refuses the option without `--external-source`. The organization-wide merge gate asks for
   an approval too, and nobody can bypass that gate. If you own `<source-repo>`, protect it by hand: see
   the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#applying-the-public-repository-payloads-by-hand).
-- The two notes under the next heading, on the merge mode and on the source's owner, are true for you
+- The two notes under [If you do not own the source](#if-you-do-not-own-the-source), on the merge mode and on the source's owner, are true for you
   too.
 
-Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Then go on at [Finish the last init](#finish-the-last-init) and leave out `--machine-user <machine-user>`.
 Step 7 applies to you only in the case its last paragraph names.
 
 **If you see** `rulesets --solo-operator --apply` fail while it writes the ruleset, that is, after a line
 that starts with `APPLY gh api --method`: stop and report it, and do not add a bypass by hand. No live
 install has used this option yet.
 
-**If you do not own `<source-repo>`** (you install from the public repository of another
-organization, which is the normal case), or it is a fork, and a second person reviews, use
-`--external-source`. The merge gate accepts only `agenticcodingops/software-factory`: with a fork as its
+#### If you do not own the source
+
+This is for you if you install from the public repository of another organization, which is the normal case, or from a fork, and a second
+person reviews. Use `--external-source`. The merge gate accepts only `agenticcodingops/software-factory`: with a fork as its
 source it would refuse every pull request of the instance, and nobody can bypass it.
 
 ```sh
@@ -1268,10 +1092,12 @@ from owning the source:
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
 
-Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Then go on at [Finish the last init](#finish-the-last-init) and leave out `--machine-user <machine-user>`.
 Step 7 applies to you only in the case its last paragraph names.
 
-**If you own `<source-repo>`**, it is not a fork, and a second person reviews, follow the
+#### If you own the source
+
+This is for you if you own `<source-repo>`, it is not a fork, and a second person reviews. Follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 
@@ -1304,6 +1130,8 @@ Expected: `rulesets --check` reports five `match` lines. Without `--release-team
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
 and refuses `Rulesets check did not match all five payloads; pass --release-team SLUG to check public-release-tags`,
 although the receipt was written and `init` still runs in operator-only merge mode.
+
+#### Finish the last init
 
 The last `init` does more than publish the receipt. Every `init --apply` without `--probe-run`
 that gets past its pull request dispatches a new reviewer probe and rewrites
@@ -1372,30 +1200,6 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 If step 5 says `Harmless probe did not wait for both reviewer gates`, do what A3 step 7 says.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.
 
-#### When a second person joins
-
-Do this only if you used `--solo-operator` and somebody else can now review. Keep the order: the first
-pull request makes the new person a code owner, and you still need the bypass to merge it.
-
-1. Give the new person the **Write** role on the instance repository. It must not be `<machine-user>`.
-2. Run `"$B" init --reviewer <operator-login>,<other-login> --apply`.
-   Expected: a `NOTICE the operator can still merge without an approval: ...` line, then the "Merge
-   bootstrap pull request" refusal. [Review and merge](#review-and-merge) it as a person who works alone.
-3. Turn the option off, and check it:
-
-   ```sh
-   "$B" rulesets --no-solo-operator --apply
-   "$B" rulesets --check
-   ```
-
-   Expected: one `instance-repo: match` line and no `solo-operator` line.
-4. Run `"$B" init --apply` and follow the list in [A11](#a11-rulesets-and-the-merge-gate-rulesets)
-   again from step 1. From now on the other person approves your pull requests and every `production` or
-   `restore` run that you started.
-5. Commit `bootstrap.json` and `config/receipts/` as in [A12](#a12-commit-the-instance-configuration),
-   steps 4 to 6, on a new branch, for example `chore/second-reviewer`. Until this is merged, `main` still
-   records you as the only reviewer, and a later `init` from a fresh copy would use that.
-
 ### A12. Commit the instance configuration
 
 1. Check the Terraform backends in `<instance-dir>/bootstrap.json`. `trust` wrote all three (A8);
@@ -1425,7 +1229,7 @@ pull request makes the new person a code owner, and you still need the bypass to
 
    They also name the file and the setting that is wrong, for example `backends.tailnet.key in bootstrap.json`.
    They name two settings if their values must be the same but are different. Releases up to v0.11.0 name only
-   `backends.<name>`. The new text has offline tests only.
+   `backends.<name>`.
 
    The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
    above, and never change a key after its first use: `trust` keeps an entry that exists. The host entry naming the target subscription works with state in the vault
@@ -1456,7 +1260,7 @@ pull request makes the new person a code owner, and you still need the bypass to
    ```
 
    Then run the first command again. Expected: `Nothing to write: ...` and no `FILL IN` line. `REFUSED` means the same as in
-   [A5](#a5-fill-in-the-instance-configuration). The command has offline tests only. Releases up to v0.11.0 do not have it.
+   [A5](#a5-fill-in-the-instance-configuration). Releases up to v0.11.0 do not have it.
    Then, or if you do not want to use it, copy the whole file from step 3 of
    [Settings by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand).
 
@@ -1467,14 +1271,14 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
      `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
      leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
-   - `headroom`: the credit that must stay free. `ph-deploy` refuses when the cost forecast of the whole
+   - `headroom`: the credit that must stay unused. `ph-deploy` refuses when the cost forecast of the whole
      subscription leaves less than this. It also limits the budget, so give it the same value as
      `pilot_monthly_cap`. Use the same `headroom` in `config/instance.tfvars.json`.
    - `monthly_credit`: the most that the whole subscription may cost in a month, this server included. Use
      the same value as in `config/instance.tfvars.json` ([A5](#a5-fill-in-the-instance-configuration)).
    - The example values are in pounds. They give a budget of 80, which lasts a full month with both apps and 8 hours
      of use a day. In another currency, or for more hours, choose your own values: read
-     [Check your budget](cost.md#check-your-budget-before-the-first-month) first. With a budget that is too low, Azure
+     [Choose your budget](cost.md#check-your-budget-before-the-first-month) first. With a budget that is too low, Azure
      stops the server before the end of the month, and sends a mail to
      `operator_email`.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
@@ -1494,7 +1298,7 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `always_on` is optional, and this example leaves it out. With `"always_on": true` the server runs 24 hours a day.
      This is not supported yet, because nobody has run it on a real server. Finish the install with the normal daily stop first:
      `ph-deploy` refuses a first install with this setting. Then
-     read [Run the server 24 hours a day](first-deploy.md#run-the-server-24-hours-a-day). The setting works only in this
+     read [Run it 24 hours a day](always-on.md). The setting works only in this
      file, not in `config/instance.tfvars.json`.
    - `apps` is optional. Without it you get both apps. For one app, add `"apps": ["paperclip"]` or
      `"apps": ["hermes"]` to this file. The `apps` key in `config/instance.tfvars.json` does not
@@ -1582,55 +1386,6 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
   unless you meant it. In this guide only a fix from
   [B4](first-deploy.md#b4-when-the-run-stops) can do this, when it changes nothing but the host file.
 
-#### Install without the budget webhook
-
-Only for releases after v0.11.0. The budget webhook lets an Azure budget stop the server. It is the only part that needs the
-Entra role Application Administrator. Keep it if you can get the role, also if a colleague runs `alert-app.py` for you.
-
-**What is missing without it:**
-
-- No Azure budget stops the server. The budgets only send their mails to `operator_email`.
-- A stop because of cost then depends on GitHub Actions alone: `ph-ops` and `ph-cost-guard`. If GitHub Actions does not run,
-  nothing stops the server because of its cost. Azure still stops it every day at `shutdown_time`.
-- [`always_on`](first-deploy.md#run-the-server-24-hours-a-day) is not possible: `ph-plan` and `ph-deploy` refuse it with
-  `always_on needs the budget webhook`.
-
-**For a new server**, add this line to `config/host-<target>.tfvars.json`, without quotes around `false`. Leave out the line
-`alert_application`, and do not run `alert-app.py`:
-
-```json
-"budget_webhook": false,
-```
-
-Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops the server, ...`.
-
-**To turn it off on a server that exists**, or on again later:
-
-1. If the server has `always_on`, turn that off first, and let `ph-deploy` finish. Then Azure stops the server every day before
-   the webhook goes. Do not make both changes at once.
-
-   **Not during an upgrade.** If the server had v0.11.0 or older, first finish the upgrade to a later release, with
-   [step 7](upgrade.md#7-finalize). Then add only the line `budget_webhook`, and keep the line `alert_application`. v0.11.0 and older
-   releases need it for a rollback, and for [a server that you make from one of their backups](restore.md#cases-1-and-2-make-a-replacement-server).
-   If your pull request removes it, `ph-plan` warns you.
-
-   Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
-   ([A12](#a12-commit-the-instance-configuration), item 2) and replace `alert_application` with the line that it prints. Do
-   not keep an old value: it can name an app that somebody deleted, and no check finds that.
-2. Read the output of `ph-plan`. When you turn the webhook off, exactly three lines that start with `module.guardrails` end
-   with `delete`: `module.deallocator...`, `azurerm_role_assignment.deallocator` and `module.action_group["deallocate"]...`.
-   The two budgets have `update`, because their mails lose one receiver. If anything else has `delete`, do not merge, and
-   report it.
-3. Merge it, and let `ph-deploy` run to its end with `host` in `stacks`. You do not need `override_replace`. The server, its
-   disk and the mails stay.
-4. Do not [park or destroy](teardown.md) the server between the merge and the end of that run: `ph-teardown` refuses a plan
-   that also has this change. Do not change the setting while the server is parked.
-5. Keep the Entra app `sf-<prefix>-budget-webhook`. It has no credential, and all servers of this instance in the same tenant
-   share it. If you delete it while another server uses it, no Azure budget stops that server, and no check reports it.
-   Delete it only when you [remove everything](remove-everything.md#6-the-app-registration-for-the-budget-alert).
-
-This has offline tests only: nobody has done it on a real server.
-
 ### A13. Tailnet baseline and hardening
 
 1. Import the live baseline. Follow
@@ -1664,7 +1419,7 @@ This has offline tests only: nobody has done it on a real server.
      people in your tailnet connected with each other, and does not cover the server:
      `{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}`. Devices with a tag, subnet
      routes and exit nodes that you use need their own rules. The first deploy also locks the policy editor in
-     the admin console; if you lock yourself out, see [Break glass](break-glass.md);
+     the admin console; if you lock yourself out, see [You are locked out](break-glass.md);
    - add no grant whose source is `tag:pcpilot`;
    - remove `funnel` from `nodeAttrs`, if it is there. Tailscale adds it when somebody turns on
      [Funnel](https://tailscale.com/docs/features/tailscale-funnel). policy-lint always refuses it, and
@@ -1732,4 +1487,286 @@ This has offline tests only: nobody has done it on a real server.
    here. Release v0.8.0 and earlier have no `tailnet_operator_login` and cannot pass this step:
    install a later one.
 
-Next: [the first deploy](first-deploy.md).
+The preparation is done. Go on with [Create the server](first-deploy.md).
+
+## Only when you need it
+
+These parts are not steps of a normal install. The steps above send you here when one of them applies.
+
+### Install without the budget webhook
+
+Only for releases after v0.11.0. The budget webhook lets an Azure budget stop the server. It is the only part that needs the
+Entra role Application Administrator. Keep it if you can get the role, also if a colleague runs `alert-app.py` for you.
+
+**What is missing without it:**
+
+- No Azure budget stops the server. The budgets only send their mails to `operator_email`.
+- A stop because of cost then depends on GitHub Actions alone: `ph-ops` and `ph-cost-guard`. If GitHub Actions does not run,
+  nothing stops the server because of its cost. Azure still stops it every day at `shutdown_time`.
+- [`always_on`](always-on.md) is not possible: `ph-plan` and `ph-deploy` refuse it with
+  `always_on needs the budget webhook`.
+
+**For a new server**, add this line to `config/host-<target>.tfvars.json`, without quotes around `false`. Leave out the line
+`alert_application`, and do not run `alert-app.py`:
+
+```json
+"budget_webhook": false,
+```
+
+Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops the server, ...`.
+
+**To turn it off on a server that exists**, or on again later:
+
+1. If the server has `always_on`, turn that off first, and let `ph-deploy` finish. Then Azure stops the server every day before
+   the webhook goes. Do not make both changes at once.
+
+   **Not during an upgrade.** If the server had v0.11.0 or older, first finish the upgrade to a later release, with
+   [step 7](upgrade.md#7-finalize). Then add only the line `budget_webhook`, and keep the line `alert_application`. v0.11.0 and older
+   releases need it for a rollback, and for [a server that you make from one of their backups](restore.md#cases-1-and-2-make-a-replacement-server).
+   If your pull request removes it, `ph-plan` warns you.
+
+   Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
+   ([A12](#a12-commit-the-instance-configuration), item 2) and replace `alert_application` with the line that it prints. Do
+   not keep an old value: it can name an app that somebody deleted, and no check finds that.
+2. Read the output of `ph-plan`. When you turn the webhook off, exactly three lines that start with `module.guardrails` end
+   with `delete`: `module.deallocator...`, `azurerm_role_assignment.deallocator` and `module.action_group["deallocate"]...`.
+   The two budgets have `update`, because their mails lose one receiver. If anything else has `delete`, do not merge, and
+   report it.
+3. Merge it, and let `ph-deploy` run to its end with `host` in `stacks`. You do not need `override_replace`. The server, its
+   disk and the mails stay.
+4. Do not [park or destroy](teardown.md) the server between the merge and the end of that run: `ph-teardown` refuses a plan
+   that also has this change. Do not change the setting while the server is parked.
+5. Keep the Entra app `sf-<prefix>-budget-webhook`. It has no credential, and all servers of this instance in the same tenant
+   share it. If you delete it while another server uses it, no Azure budget stops that server, and no check reports it.
+   Delete it only when you [remove everything](remove-everything.md#6-the-app-registration-for-the-budget-alert).
+
+### When `trust` stops
+
+Find the text of the last line here. Running the same command again is safe: it goes on where it can.
+
+- `Azure cannot give you the name <name>: it is already taken. ...`: somebody else in Azure has this name. Change it
+  in `config/instance.tfvars.json`: `state_account_name` for the state account, `prefix` for a name that contains
+  the prefix. Write the new value in your list of [values](#values-you-will-use) too, because later steps use it.
+  If an earlier `trust --apply` already created the state account, a new prefix also needs a new
+  `state_account_name`. Then run the dry run again.
+- `The region <region> has no paired region, ...`: choose another region ([Choose the region](#choose-the-region)). Write it
+  as `location` in `config/instance.tfvars.json` and in your list of [values](#values-you-will-use), and use it for
+  `--location`. This run has created nothing.
+
+  Did you run `trust --apply` in this region before, with a release up to v0.11.0? Then that run created the group
+  `rg-<prefix>-vault` in the old region, and a later run would use it. Before you run again, look into the group:
+
+  ```sh
+  az resource list --resource-group rg-<prefix>-vault --subscription <vault-subscription-id> --query "[].id" -o tsv
+  ```
+
+  If this prints `ResourceGroupNotFound`, there is nothing to delete. If it prints nothing, the group is empty. Delete it:
+
+  ```sh
+  az group delete --name rg-<prefix>-vault --subscription <vault-subscription-id>
+  ```
+
+  If it prints a resource, do not delete the group. Stop and report the line.
+- `Azure does not list the region <region> ...`: compare `location` in `config/instance.tfvars.json` with the column
+  **Programmatic name** of the list of regions.
+- `Azure did not give its list of regions, ...`: Azure did not answer. This run has created nothing. Run the same command
+  again.
+- `A new Azure role does not work yet`: wait a few minutes and run the same command again. The run removed its
+  temporary roles, so the next run waits again. To let it wait longer, add `--attempts 100 --retry-delay 15`
+  (25 minutes).
+- `EncryptionAtHost registration has not completed`: run the same command again later. Azure continues the
+  registration by itself.
+- `Unfinished assignment ledger: run cleanup --apply before resuming`, or `Unrestored storage locks: run cleanup
+  --apply before resuming`: an earlier run was cut off and could not clean up. Run `"$B" cleanup --apply`. It
+  removes the temporary roles and puts back the storage locks of that run. Then run the same command again.
+- `The Terraform state tfstate/<name> is locked ...`: see
+  [When a Terraform state is locked](#when-a-terraform-state-is-locked).
+- `Terraform could not save the state of the <stack> stack. The file <path> is the only copy of what Terraform has
+  just created. ...`: **stop.** Do not delete, share or commit that file: without it, nobody can manage
+  what Terraform has just created. Report the text of the message, but not the file. Every bootstrap command except
+  `cleanup` now refuses with `The recovery folder of the private directory holds an errored.tfstate file: ...`. That
+  is intended, until a person who knows Terraform has recovered the state.
+- `az operation failed (diagnostics withheld; may contain secrets)`, or the same with `terraform`: before this
+  text, bootstrap removes its temporary roles. So ignore the lines with `az role assignment delete` and `az role assignment list`
+  at the end. The last line before them that starts with `READ` or `APPLY` shows the command that failed. Run the same bootstrap command once more. If it
+  stops at the same line, report that line. If it starts with `READ az`, you can run that `az` command
+  yourself to see Azure's error. Never run an `APPLY` line by hand.
+- `Verified cost forecast and monthly_credit required for cost headroom: ...`: see
+  [When Azure has no cost forecast yet](#when-azure-has-no-cost-forecast-yet).
+
+### When a Terraform state is locked
+
+While Terraform works, it locks its state, so that no second run changes the same things. A run that was killed, for
+example because the computer lost power, leaves the lock behind. The lock never ends by itself. The next run
+refuses `The Terraform state tfstate/<name> is locked (lock ID <id>). Another run uses it now, or an earlier run was
+cut off. ...`.
+
+**First be sure that nothing uses the state.** If you remove the lock of a run that still works, two runs can
+damage the state.
+
+1. No other bootstrap command runs, on any computer.
+2. No workflow of the instance repository runs:
+
+   ```sh
+   gh run list --repo <org>/<instance-repo> --status in_progress
+   gh run list --repo <org>/<instance-repo> --status queued
+   ```
+
+   Expected from both: `no runs found`. If a command lists a run, wait until that run has finished, and run both
+   commands again. `ph-host-monitor` starts every 15 minutes and is short.
+
+   Also do not approve a run that waits for a review until you have finished here.
+3. Give yourself a role that may change the lock:
+
+   ```sh
+   az account set --subscription <vault-subscription-id>
+   ME="$(az ad signed-in-user show --query id -o tsv)"
+   SCOPE="/subscriptions/<vault-subscription-id>/resourceGroups/rg-<prefix>-vault"
+   az role assignment create --assignee-object-id "$ME" --assignee-principal-type User \
+     --role "Storage Blob Data Contributor" --scope "$SCOPE"
+   ```
+
+   The role is on the resource group, because Azure does not let you remove a role from the storage account
+   while the account has its delete lock.
+4. Remove the lock. `<state-file>` is the name after `tfstate/` in the message, for example `trust.tfstate`:
+
+   ```sh
+   az storage blob lease break --account-name <state-account> --container-name tfstate \
+     --blob-name <state-file> --auth-mode login
+   ```
+
+   Expected: `0`. A new role can need up to 10 minutes. Until then the command says that you do not have the
+   required permissions: wait and run it again. If it says that there is no lease on the blob, the lock
+   is gone already: go on.
+5. Remove the role again:
+
+   ```sh
+   az role assignment delete --assignee "$ME" --role "Storage Blob Data Contributor" --scope "$SCOPE"
+   ```
+
+6. Run the same bootstrap command again. The killed run may have created something that the state does not know. If
+   the command now stops with `terraform operation failed`, stop and report it.
+
+### When Azure has no cost forecast yet
+
+`trust` ends with `Verified cost forecast and monthly_credit required for cost headroom: ...`. This is the
+last check. With `--apply`, everything else is finished and saved by then.
+
+- `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
+  same command again.
+- `... Azure is busy`: wait a few minutes and run the same command again. The rest of `trust` is finished, also here.
+- `... Azure refused the forecast request`: this is not the normal answer of the first week. Check
+  `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
+  that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it with the
+  code of Azure in the line, for example `(403, AuthorizationFailed)`.
+- `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
+  check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
+  again.
+- `... Azure gave no forecast`, and the target subscription is new or has no costs yet: this is normal.
+  Microsoft
+  [says](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes)
+  to wait 48 hours for a newly created subscription, and one week from the first charges for a forecast.
+  In an empty subscription no charges start before the host exists, so waiting alone does not help. Do step 3 of [A8](#a8-create-the-vault-and-identities-trust), then go on with [A9](#a9-create-the-backup-key-age-key). Every later `trust` run, also
+  the one in [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), ends with
+  the same refusal until Azure has a forecast.
+
+Without a forecast, the first deployment stops too, with `cost-authz`. You then have two choices:
+
+- **Wait**, if the subscription already has costs from other resources: a week after the first of them.
+- **Deploy with the existing override.** First look at the costs of this subscription in the Azure portal
+  (**Cost Management**, **Cost analysis**) and be sure that the monthly credit is enough for the host. Then
+  add `-f override_cost=true` to the `gh workflow run ph-deploy.yml` command in
+  [B2](first-deploy.md#b2-dispatch-and-approve). It switches off only the cost check of that
+  one run, also if Azure has a forecast by then and it is too high. The log of the run says what was skipped.
+  It gives you no credit and removes no spending limit, and the host costs money from then on.
+  Use it for each `ph-deploy` run until Azure has a forecast, and not after that.
+
+Until Azure has a forecast, the daily checks cannot read one either. They fail and keep the issue
+`cost-forecast: <target>` open with `Azure has no cost forecast for this subscription. ...`. That is expected in
+the first week or so after the host starts. If it stays longer, report it. In the first 48 hours of a new
+subscription the issue can also say `Forecast malformed or unavailable`. After that, report this text.
+
+### Change to a later release before A8
+
+Use this only when a new release is published after A3, and before you run `trust` with `--apply` in A8. If you have not done
+[A4](#a4-make-the-instance-directory-a-working-copy) yet, do it first: item 3 needs the working copy. Azure and Tailscale
+trust nothing yet, so there is nothing to undo there. Leave the pull requests that you merged as they are.
+After A8 this is not enough: use the steps in [When the run stops](first-deploy.md#b4-when-the-run-stops) or, for a finished install,
+[Install a later release](upgrade.md).
+
+`init` with a new `--release-sha` does **not** change the ten callers that are on `main`. It prints a `NOTICE` that names them.
+So move them first.
+
+1. In the public checkout, get the new release, as in A1:
+
+   ```sh
+   git fetch --tags
+   git checkout <new-tag>
+   git rev-parse '<new-tag>^{commit}'
+   gh release verify <new-tag> --repo <source-repo>
+   ```
+
+   The third command prints `<new-sha>`. Stop if the last command shows another SHA or fails. If the Actions policy of `<org>` allows only
+   selected actions, allow `<source-repo>/.github/workflows/*@<new-sha>` too.
+2. Look at the changes of the template: `git diff <release-tag> <new-tag> -- templates/instance`. If a file outside `schemas/` changed,
+   make the same change in item 3, but keep each `uses:` line until the command there changes it.
+3. Change the files in one pull request:
+
+   ```sh
+   cp templates/instance/schemas/*.json <instance-dir>/schemas/
+   cd <instance-dir>
+   git fetch origin
+   git switch --no-track -c chore/release-<new-tag> origin/main
+   for f in .github/workflows/ph-*.yml; do
+     sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-[a-z-]+\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<new-sha> # <new-tag>|' "$f"
+     rm "$f.bak"
+   done
+   sed -i.bak 's|#<release-tag>"|#<new-tag>"|' renovate.json && rm renovate.json.bak
+   git add .github/workflows renovate.json schemas
+   git diff --cached --stat
+   ```
+
+   Expected: ten `ph-*.yml` files and `renovate.json`, with one changed line each, and perhaps files in `schemas/`. If you changed another
+   file because of item 2, add it by its name: `git add <file>`. Do not use `git add -A` here, and do not add `config/instance.tfvars.json`:
+   your values of A5 are not ready for `main`.
+4. Commit and push:
+
+   ```sh
+   git commit -m "chore: move to <new-tag>"
+   git push origin chore/release-<new-tag>
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/release-<new-tag> --fill
+   ```
+
+   Expected: `ph-plan` is green and says `nothing planned: main names no target yet`. [Review and merge](#review-and-merge). The merge starts a
+   run of `ph-deploy` that stops with `default-target-missing`: close its issue. Then run `git switch main && git pull`.
+5. Do all of [A3](#a3-create-the-instance-repository-init) again with `<new-sha>`. This time `init` opens one pull request, which changes only
+   `sf-bootstrap-probe.yml`. There must be no `NOTICE` that names callers.
+6. If `config/instance.tfvars.json` has the key `workflow_refs`, delete that key with its whole value, and nothing else. Then run the
+   `settings` command of [A5](#a5-fill-in-the-instance-configuration) again, first dry, then with `--apply`. Expected: six `SET` lines with `@<new-sha>`.
+7. Go on with [A6](#a6-probe-the-workflow-refs-oidc-probe). From now on, `<release-tag>` and `<release-sha>` mean the new release on every page.
+
+### When a second person joins
+
+Do this only if you used `--solo-operator` and somebody else can now review. Keep the order: the first
+pull request makes the new person a code owner, and you still need the bypass to merge it.
+
+1. Give the new person the **Write** role on the instance repository. It must not be `<machine-user>`.
+2. Run `"$B" init --reviewer <operator-login>,<other-login> --apply`.
+   Expected: a `NOTICE the operator can still merge without an approval: ...` line, then the "Merge
+   bootstrap pull request" refusal. [Review and merge](#review-and-merge) it as a person who works alone.
+3. Turn the option off, and check it:
+
+   ```sh
+   "$B" rulesets --no-solo-operator --apply
+   "$B" rulesets --check
+   ```
+
+   Expected: one `instance-repo: match` line and no `solo-operator` line.
+4. Run `"$B" init --apply` and follow the list in [A11](#a11-rulesets-and-the-merge-gate-rulesets)
+   again from step 1. From now on the other person approves your pull requests and every `production` or
+   `restore` run that you started.
+5. Commit `bootstrap.json` and `config/receipts/` as in [A12](#a12-commit-the-instance-configuration),
+   steps 4 to 6, on a new branch, for example `chore/second-reviewer`. Until this is merged, `main` still
+   records you as the only reviewer, and a later `init` from a fresh copy would use that.
+
+**Next:** when all steps from A1 to A13 are done, [Create the server](first-deploy.md)

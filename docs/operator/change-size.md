@@ -1,8 +1,4 @@
-# Change the size of the server
-
-**Before you begin:** the install is finished, also [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) and B7.
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use); `<host-dns-name>` and `<vm-id>` are in
-[Words that all pages use](README.md#words-that-all-pages-use).
+# Change the server size
 
 Make the server bigger for busy days and smaller for quiet days. One `ph-deploy` run does it, with your approval. Your data stays.
 
@@ -21,16 +17,18 @@ Nobody has measured yet how much the apps need. You can also use other sizes of 
 [Easv5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/memory-optimized/easv5-series), for example
 `Standard_D8as_v5`. All other sizes are refused, because the server needs an x64 processor, a SCSI data disk and at least 8 GiB.
 
-**The apps are away while it runs.** The run first takes a backup, which stops the apps for a short time. Then it turns the server off,
+The apps are away while the run works. It first takes a backup, which stops the apps for a short time. Then it turns the server off,
 changes the size and starts it again. Nobody has measured how long this takes. After the start, the run waits up to about 20 minutes for a
 healthy server. If the new size does not work, it goes back to the old size, and this takes the same time again.
 
 Before you begin:
 
-- The install, or the last upgrade, must be finished, also its [finalize](upgrade.md#7-finalize). Do an upgrade and a size change in two runs.
+- Finish the install up to [C1](live-checks.md#c1-finalize-the-first-install), or finish the last upgrade, also its
+  [finalize](upgrade.md#7-finalize). Do an upgrade and a size change in two runs.
 - Your `ph-deploy` workflow file must know the input `vm_size`. If you installed with v0.10.1 or earlier, do
   [Add the input to an existing installation](#add-the-input-to-an-existing-installation) once.
 - If the server is off, start it with [`ph-power`](start-and-stop.md#start-it). Otherwise the run turns it off again at its end.
+- The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use) and [Words that all pages use](README.md#words-that-all-pages-use).
 
 ## 1. Check the Azure quota
 
@@ -41,12 +39,11 @@ az vm list-usage --location <region> --subscription <target-subscription-id> -o 
 az vm list-skus --location <region> --size Standard_B8as_v2 --subscription <target-subscription-id> -o table
 ```
 
-In the first list, look at two rows: `Total Regional vCPUs`, and the family of the new size, for example `BASv2`. Subtract `CurrentValue`
-from `Limit`. This is what is free. Your server counts already,
+In the first list, look at two rows: `Total Regional vCPUs`, and the family of the new size, for example `BASv2`. Subtract `CurrentValue` from `Limit`. The result is the number of vCPUs that are available. Your server counts already,
 [also when it is off](https://learn.microsoft.com/en-us/azure/virtual-machines/quotas):
 
-- **In the same family**, both rows need the difference. From `Standard_B4as_v2` (4) to `Standard_B8as_v2` (8), 4 must be free.
-- **In another family**, the row of that family needs all vCPUs of the new size. `Total Regional vCPUs` needs the difference.
+- In the same family, both rows need the difference. From `Standard_B4as_v2` (4) to `Standard_B8as_v2` (8), 4 must be available.
+- In another family, the row of that family needs all vCPUs of the new size. `Total Regional vCPUs` needs the difference.
 
 The second command must show the size with `None` under **Restrictions**, or only with `type: Zone`. If the quota is too low,
 [ask Azure for more](https://learn.microsoft.com/en-us/azure/quotas/per-vm-quota-requests) first.
@@ -81,7 +78,7 @@ because the next run waits behind it.
 1. Check the [budget for a bigger server](cost.md#budget-for-a-bigger-server). If it is too low, Azure or a workflow stops the server
    before the end of the month.
 2. Check that it is more than 150 minutes before `shutdown_time`, and that nobody works with the apps.
-3. Dispatch, with the new size:
+3. Start the workflow, with the new size:
 
    ```sh
    gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f vm_size=Standard_B8as_v2
@@ -113,9 +110,9 @@ because the next run waits behind it.
    tailscale ssh admin@<host-dns-name> nproc
    ```
 
-**To go back**, do the same with `-f vm_size=Standard_B4as_v2`. Nothing does this for you on a timer.
+To go back, do the same with `-f vm_size=Standard_B4as_v2`. Nothing does this for you on a timer.
 
-**Later runs keep the size** while it is in `allowed_vm_sizes`. They say
+Later runs keep the size while it is in `allowed_vm_sizes`. They say
 `VM size: Standard_B8as_v2 is kept, because the server has it now and allowed_vm_sizes lists it; ...`. If you take the size out of the list,
 the next approved `ph-deploy` run changes the server back to `vm_size`, or to the default for your apps, and `ph-plan` says so before.
 
@@ -138,7 +135,7 @@ The run also opens the issue `deploy-failed: <target>` with the same text. The t
 
 | The text says | What to do |
 | --- | --- |
-| `The host runs on the old size ...` | The apps work as before. If you changed `vm_size` on `main`, set it back in a pull request: otherwise each later `ph-deploy` run tries again. Check the quota as in step 1. If it is enough, Azure has no free capacity for this size now: try again on another day, or use another size |
+| `The host runs on the old size ...` | The apps work as before. If you changed `vm_size` on `main`, set it back in a pull request: otherwise each later `ph-deploy` run tries again. Check the quota as in step 1. If it is enough, Azure has no capacity left for this size now: try again on another day, or use another size |
 | `the host was not healthy before the size change, so this run did not change the size ...` | You asked for an upgrade and a new size in one run. Do the upgrade first: dispatch without `vm_size`. If you changed `vm_size` on `main`, set it back to the size in the text first. Change the size when the upgrade is finished |
 | `The host runs on the old size ..., but it is not healthy` | Run `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl health`, and report what it says |
 | **`THE HOST IS OFF`** or `THE HOST DOES NOT RUN` | **The apps are away until you act.** Check the quota, then start the server with [`ph-power`](start-and-stop.md#start-it). The text has the exact command, and the size that Azure shows now. If it does not start, dispatch `ph-deploy` with another size, as in step 3, for example the one that worked before. Without `allowed_vm_sizes`, change `vm_size` on `main` instead. The run turns the server off again at its end, because it was off: then start it with `ph-power` |
@@ -204,4 +201,4 @@ an input that the installed release does not know. This is also why the input mu
    Expected: only the line with `uses:` differs. Then [review and merge](first-install.md#review-and-merge), and close the issue. The merge starts a
    `ph-deploy` run that stops with `default-target-missing`: close its alert issue too.
 
-**Next:** [What the server costs](cost.md) · [Operator pages](README.md)
+**Next:** check the [budget for a bigger server](cost.md#budget-for-a-bigger-server).

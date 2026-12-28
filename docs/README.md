@@ -15,20 +15,25 @@ product. The second part is for people who change this repository.
 | What it is, and what you need for it | [README](../README.md) |
 | Which problem it solves, and for whom | [Overview](site/overview.md) |
 | What it does not do yet, and which risks stay | [Limits](site/limits.md) |
-| What it costs in Azure | [Cost](operator/cost.md) |
+| What it costs in Azure | [Choose your budget](operator/cost.md) |
 | Who can see your data, and which AI provider allows what | [Company data and AI providers](site/company-data.md) |
 | How the parts work together, and where a person must approve | [How it works](site/how-it-works.md) |
-| What it protects against, and what not | [Threat model](threat-model.md) |
+| What it protects against, and what not | [Security around the agents](threat-model.md) |
 | What was tested, with dates and links | [Evidence](site/evidence.md) |
 
 ### Install it
 
 Start with [First step: get the release](../README.md#first-step-get-the-release) in the README. Then use these pages in this order:
 
-1. [Cost: check your budget](operator/cost.md#check-your-budget-before-the-first-month)
-2. [First install](operator/first-install.md): accounts, tools, and the setup of GitHub, Azure and Tailscale
-3. [First deploy](operator/first-deploy.md): create the server and sign in
-4. [Live checks](operator/live-checks.md) and [alert drills](operator/alert-drills.md): prove that it works, before you put real data on it
+1. [Choose your budget](operator/cost.md): the preparation asks for these numbers
+2. [Prepare a first install](operator/first-install.md): accounts, tools, and the setup of GitHub, Azure and Tailscale
+3. [Create the server](operator/first-deploy.md), and sign in
+4. [Start and stop the server](operator/start-and-stop.md): from now on it stops every day
+5. [Prove that it works](operator/live-checks.md), before you put real data on it
+6. [Prove that the alerts work](operator/alert-drills.md)
+7. [Prepare for a lost login](operator/break-glass.md#prepare-now-before-you-need-this-page)
+
+[See all the steps](operator/README.md) has a picture of them, and the words that these pages use.
 
 If you want to check the kit archive of a release yourself, see [Verify a kit archive](ci.md#verify-a-kit-archive).
 
@@ -38,17 +43,17 @@ If you want to check the kit archive of a release yourself, see [Verify a kit ar
 | --- | --- |
 | Start or stop the server | [Start and stop the server](operator/start-and-stop.md) |
 | Change the time zone, the stop time, or the model or provider of Hermes | [Change a setting](operator/change-settings.md) |
-| Make the server bigger or smaller | [Change the size](operator/change-size.md) |
-| Run the server 24 hours a day (not supported yet) | [Always on](operator/always-on.md) |
-| Know what the server updates by itself, and when it reboots | [Updates and reboots](operator/automatic-updates.md) |
+| Make the server bigger or smaller | [Change the server size](operator/change-size.md) |
+| Run the server 24 hours a day (not supported yet) | [Run it 24 hours a day](operator/always-on.md) |
+| Know what the server updates by itself, and when it reboots | [Updates and restarts](operator/automatic-updates.md) |
 | Renew the GitHub token or the expiry date | [Renew what expires](operator/renewals.md) |
-| Find the page for any other event | [Operator pages](operator/README.md#later) |
-| Fix a problem, or understand a message | [When something goes wrong](operator/troubleshooting.md) |
-| Understand an issue that a workflow opened | [Alert issues](operator/alerts.md) |
+| Find the page for any other event | [See all the steps](operator/README.md#later) |
+| Fix a problem, or understand a message | [Fix a server problem](operator/troubleshooting.md) |
+| Understand an issue that a workflow opened | [Understand an alert](operator/alerts.md) |
 | Install a later release | [Install a later release](operator/upgrade.md) |
-| Get data or a server back | [Restore](operator/restore.md) |
-| Get in again after a lost login | [Break glass](operator/break-glass.md) |
-| Remove the server | [Teardown](operator/teardown.md) |
+| Get data or a server back | [Get a working server back](operator/restore.md) |
+| Get in again after a lost login | [You are locked out](operator/break-glass.md) |
+| Remove the server | [Remove the server](operator/teardown.md) |
 | Remove everything, also the backups | [Remove everything](operator/remove-everything.md) |
 
 ### Use only the checks for pull requests
@@ -58,10 +63,10 @@ sets up most of them together. No other repository has used it yet.
 
 | The check fails when | Read |
 | --- | --- |
-| a test suite ran no tests, or too few | [Test count guard](test-count-guard.md) |
+| a test suite ran no tests, or too few | [Fail when tests did not run](test-count-guard.md) |
 | no changed test fails on the old code | [Red then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) |
-| a required job was skipped or is missing | [sf-required](../gates/required/README.md) |
-| the tests do not notice a fault in changed Python, JavaScript or TypeScript code | [Diff mutation](../ci/diff-mutation.md) |
+| a required job was skipped or is missing | [One required status](../gates/required/README.md) |
+| the tests do not notice a fault in changed Python, JavaScript or TypeScript code | [Measure the tests of a change](../ci/diff-mutation.md) |
 | a new deployment does not work: it also rolls it back once | [Post-deploy verification](post-deploy.md) |
 
 The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change is, by the paths that it touches.
@@ -76,7 +81,7 @@ The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change
 | [Setup](site/setup.md) | Prepare a computer to run the checks and the container tests |
 | [CI, local checks and releases](ci.md) | Each check, how a release is made, and the settings of this repository |
 | [Gate result](gate-result.md) | Read the suite counts and verify which CI run produced them |
-| [Before a flag is turned on](operator/before-flags.md) | The live checks that a switched-off feature still needs |
+| [Features that are switched off](operator/before-flags.md) | The live checks that a switched-off feature still needs |
 
 ### Decisions
 

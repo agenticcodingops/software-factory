@@ -1,11 +1,40 @@
 # Risk map
 
-A risk map is a JSON file, committed in a repository, that gives each path a risk tier from T0 to T3. The checker
-[risk_map.py](risk_map.py) reads the paths that a change touches, and prints the tier of the change and the test
+Use a risk map to decide which tests a change needs. It is a JSON file, committed in a repository, that gives each path a risk tier from T0
+to T3. The checker [risk_map.py](risk_map.py) reads the paths that a change touches, and prints the tier of the change and the test
 evidence it owes. [ADR 0002](../docs/adr/0002-change-risk-tiers.md) defines the tiers and the evidence.
 [risk-map.json](../risk-map.json) is the map of this repository.
 
 The checker only reports. It blocks no merge, and it does not check that the evidence exists.
+
+## Example
+
+This map gives documentation the lowest tier, tests the next one and source code a higher one:
+
+```json
+{
+  "version": 1,
+  "tiers": {
+    "T0": {"description": "Documentation", "evidence": ["required-aggregate"]},
+    "T1": {"description": "Tests", "evidence": ["required-aggregate", "zero-test-guard"]},
+    "T2": {
+      "description": "Source code",
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"]
+    },
+    "T3": {
+      "description": "Deployment and security",
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"]
+    }
+  },
+  "rules": [
+    {"paths": ["docs/**"], "tier": "T0"},
+    {"paths": ["tests/**"], "tier": "T1"},
+    {"paths": ["src/**"], "tier": "T2", "evidence": ["property-tests"]}
+  ]
+}
+```
+
+With it, a change of `docs/guide.md` and `src/price.py` is T2, because the highest tier wins.
 
 ## Map format
 
@@ -22,7 +51,9 @@ Python standard library, and also rejects expired waivers and duplicates. An unk
 | `waivers` | Optional. `paths`, `evidence`, `reason` and `expires` (`YYYY-MM-DD`): evidence that fits these paths but is not owed until that date. |
 | `$schema` | Optional. The path of the schema, for editors. |
 
-- The evidence ids are the eleven of ADR 0002, Decision 3. Any other id is an error, so there is no list of ids to keep.
+- The evidence ids are the eleven of ADR 0002, Decision 3: `required-aggregate`, `zero-test-guard`, `red-green`, `diff-mutation`,
+  `property-tests`, `contract-tests`, `iac-plan`, `artifact-verify`, `post-deploy-smoke`, `review-coverage` and `gate-self-test`. Any
+  other id is an error.
 - A `reason` is one line of at least 20 characters.
 - A waiver counts up to and including its `expires` date in UTC. After that the map is invalid, and the checker fails.
 - `refactor_allowed` and `dependency_files` are for checks that come later. This checker only repeats them in its result.
@@ -133,3 +164,5 @@ NO RULE docs/images/a.png: add "docs/images/a.png" or "docs/images/*" to "paths"
 Take the tier from [ADR 0002](../docs/adr/0002-change-risk-tiers.md). A new file inside a folder that has a rule needs no
 change here, but check that the tier of the folder fits it. Do not add a rule for `**`: it would give every unknown path
 a tier, and nothing would be `NO RULE`. Remove a glob together with the last file it matches.
+
+**Next:** [Fail when tests did not run](../docs/test-count-guard.md)

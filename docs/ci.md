@@ -169,7 +169,7 @@ for it. Retried tests and todo tests need it too. It does not switch off the oth
 
 The script reads JUnit XML and the reports of `bats --tap`, and runs `unittest` itself. Each Terraform stack is a suite of its own.
 It does not cover the `kit-e2e` and `kit-bootstrap` jobs, the archive test of the release workflow or `ci/renovate/check.cjs`.
-Other repositories can use the same rules through an action: see [Test count guard](test-count-guard.md).
+Other repositories can use the same rules through an action: see [Fail when tests did not run](test-count-guard.md).
 
 ### Red-green check
 

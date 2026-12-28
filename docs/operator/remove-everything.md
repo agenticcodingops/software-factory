@@ -4,9 +4,9 @@ Use this page when you have tried the product and want nothing of it left: no se
 access for the workflows. **Nobody has done this on a real server yet.** The steps come from the code of this
 repository and from the documentation of Microsoft, GitHub and Tailscale.
 
-To stop paying for the server but keep the backups, do only [Teardown](teardown.md).
+To stop paying for the server but keep the backups, do only [Remove the server](teardown.md).
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use). The page is for one vault,
+The words in `<...>` are your own values: see [Values you will use](first-install.md#values-you-will-use). The page is for one vault,
 with the vault and the servers in one Microsoft Entra tenant, as in the first install. If you moved the vault, or if
 you use two tenants, stop and report.
 
@@ -34,7 +34,7 @@ a little. The delete locks of the storage accounts go only in part 3, when no ba
 | What stays | How long | Cost |
 | --- | --- | --- |
 | Backups and records in `<prefix>backups` | 30 days after the last one was written. Nobody should delete them earlier. Then 7 to 10 days until Azure has really deleted them, if the rule of part 2 works ([open question](#open-question-will-the-rule-delete-the-files)) | about £0.03 for each GB a month ([below](#how-much-the-backups-cost)) |
-| Terraform state, `<prefix>staging`, key vault | until part 3 | almost nothing. The whole vault is under £3 a month ([Cost](cost.md#what-still-costs-money-while-the-vm-is-off)) |
+| Terraform state, `<prefix>staging`, key vault | until part 3 | almost nothing. The whole vault is under £3 a month ([what still costs money](cost.md#what-still-costs-money-while-the-vm-is-off)) |
 | The deleted key vault, and its name `kv-<prefix>` | 90 days after you delete it. Purge protection is on, so [nobody can shorten this, also not Microsoft](https://learn.microsoft.com/en-us/azure/key-vault/general/key-vault-recovery#what-are-soft-delete-and-purge-protection). Until then you cannot use this name again | [no bill](https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview#billing-implications) |
 | The deleted app registration | [30 days](https://learn.microsoft.com/en-us/entra/identity-platform/howto-restore-app). You can restore it in this time | nothing |
 | The deleted instance repository | an organization owner can restore it [for 90 days](https://docs.github.com/en/repositories/creating-and-managing-repositories/restoring-a-deleted-repository) | nothing |
@@ -719,4 +719,4 @@ workflow can work with this target again.
 > **Report back:** the step where something was different, the command and its message. Remove your IDs first
 > ([how](README.md#how-to-report)). A report that everything worked helps too: this page is untested.
 
-[Operator pages](README.md) · [All documentation](../README.md)
+This is the end. If you want to try it again later, begin with [See all the steps](README.md).

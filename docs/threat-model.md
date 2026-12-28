@@ -1,6 +1,6 @@
-# Threat model
+# Security around the agents
 
-This page lists what can go wrong at each trust boundary, what the project does against it, and which test proves that.
+This page is the threat model of the project. It lists what can go wrong at each trust boundary, what the project does against it, and which test proves that.
 The design is in [ADR 0001][adr]. To report a hole that is not on this page, use the private way in [SECURITY.md][security].
 
 ## For a first reader
@@ -27,30 +27,26 @@ Paperclip and Hermes: programs that let AI agents work. The operator opens them 
 
 **What is not defended against:**
 
-- **A misled agent.** It can use everything that its container holds, and send it anywhere: outbound traffic to the
-  internet is open. The GitHub token is for one repository, and the model key has a spend limit where the provider has one.
-- **A misled coding agent in Paperclip reaches more.** It runs in the Paperclip container, not in the sandbox. There it can
-  also read Paperclip's master key, its signing secrets and the AI sign-ins (Claude, ChatGPT), which have no spend cap
-  ([kit README][kit-signin], [ADR 0001][adr]).
-- **Code in the sandbox that talks to Hermes.** It reaches the API and the dashboard of Hermes without Caddy. Treat the
-  code of the pilot as trusted ([kit README][kit-readme]).
-- **Root on the server.** It reads all secrets there. It can also add a forged backup, because backups are encrypted and
-  not signed ([kit README][kit-readme]). It cannot open old backups. If it
-  writes over one, Azure keeps the old version until that is 30 days old.
-- **The operator.** Nothing here stops somebody with the operator's accounts or device. With `--solo-operator`, no second
-  person looks at a change. Many approvals can also make a person careless.
-- **Another person with write rights on the server in Azure.** The rules for the server's tags assume that only the
-  identities of the design have them.
-- **A bad release that was reviewed and approved.** It gets root. The ops workflows run unattended with the approved release.
-- **An upstream that publishes a malicious version.** A pin proves which bytes run, not that they are good. Docker and
-  Tailscale on the server also update by themselves.
-- **Loss of the `age` key.** Then nobody can read the backups.
+| Danger | What can happen, and what limits it |
+| --- | --- |
+| A misled agent | It can use everything that its container holds, and send it anywhere: outbound traffic to the internet is open. The GitHub token is for one repository, and the model key has a spend limit where the provider has one. |
+| A misled coding agent in Paperclip reaches more | It runs in the Paperclip container, not in the sandbox. There it can also read Paperclip's master key, its signing secrets and the AI sign-ins (Claude, ChatGPT), which have no spend cap ([kit README][kit-signin], [ADR 0001][adr]). |
+| Code in the sandbox that talks to Hermes | It reaches the API and the dashboard of Hermes without Caddy. Treat the code of the pilot as trusted ([kit README][kit-readme]). |
+| Root on the server | It reads all secrets there. It can also add a forged backup, because backups are encrypted and not signed ([kit README][kit-readme]). It cannot open old backups. If it writes over one, Azure keeps the old version until that is 30 days old. |
+| The operator | Nothing here stops somebody with the operator's accounts or device. With `--solo-operator`, no second person looks at a change. Many approvals can also make a person careless. |
+| Another person with write rights on the server in Azure | The rules for the server's tags assume that only the identities of the design have them. |
+| A bad release that was reviewed and approved | It gets root. The ops workflows run unattended with the approved release. |
+| An upstream that publishes a malicious version | A pin proves which bytes run, not that they are good. Docker and Tailscale on the server also update by themselves. |
+| Loss of the `age` key | Then nobody can read the backups. |
 
 The full lists are in [ADR 0001, Risks][adr-risks] and in [Limits][limits].
 
+If you want to install the product, you can stop here and go on with [Choose your budget](operator/cost.md). The rest of this page is for
+reviewers and maintainers.
+
 ## How to read the tables
 
-The letter after each threat is its STRIDE class: **S** spoofing (a false identity), **T** tampering (a changed thing),
+STRIDE is a list of six kinds of threats. The letter after each threat is its class: **S** spoofing (a false identity), **T** tampering (a changed thing),
 **R** repudiation (nobody can prove who did it), **I** information disclosure, **D** denial of service, **E** elevation of
 privilege (more rights than allowed).
 
@@ -70,7 +66,7 @@ Change the row in the same pull request when you change a control or rename its 
 
 ## 1. OIDC federation and its claims
 
-GitHub gives each job a signed token. Azure exchanges it for an identity only if the subject in the token is on the list.
+OIDC is a way to sign in without a stored password. GitHub gives each job a signed token. Azure exchanges it for an identity only if the subject in the token is on the list.
 
 | Threat | Control | Test |
 |---|---|---|
@@ -261,6 +257,8 @@ App is on the internet. With [`budget_webhook: false`][no-webhook] there is no L
 | A call with a valid token or the signed address stops the server without a reason (T, D) | Only a check of the form: the call must name a budget of this server, and the amounts in it must reach the limit for a stop. The Logic App takes these amounts from the call and does not check the real cost, so a caller who knows the names can stop the server at any time. The stop deletes nothing, but it takes no backup | [test_terraform_contract.py][contract]: `test_budget_payload_thresholds_respect_maintenance`. **Live: open** |
 | Somebody uses the identity of the Logic App for something else (E) | It can only read and switch off servers, in the resource group of this server. `trust` refuses a role in the host file that has other rights | [bootstrap.bats][bats]: `trust refuses a host deallocator role that is not an SF VM Deallocator custom role`. **Live: open** |
 | The cost goes on while GitHub Actions does not run (D) | The budgets call the Logic App. Without it they only send mails, and only the daily stop of Azure is left. So `always_on`, which has no daily stop, is then refused | (plan) [host.tftest.hcl][host] and [host-no-webhook.tftest.hcl][hostnowebhook]: `billing_month_and_override_budget`; [test_always_on.py][alwayson]: `test_the_settings_that_it_needs`. **Live: open**, no budget has stopped a real server yet |
+
+**Next:** [See all the steps](operator/README.md)
 
 [actions]: ../hosting/paperclip-hermes/tools/tests/test_actions_policies.py
 [adr]: adr/0001-azure-deployment.md
