@@ -157,12 +157,31 @@ function probe(text, wanted) {
         from: first.start, to: node.property.end, name: node.property.name, dot: first.type.label === '.' ? first.start : null });
     }
   };
+  const fieldUnit = (node, body) => {
+    const { key, value, loc } = node;
+    // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
+    // A parent class can return the same object twice, and a second private field on it is an error. So there the value counts.
+    // A TypeScript field without a value can be only a type, and a value would change that.
+    if (node.static || !owners.get(body)?.superClass || (ts && !value)) {
+      unit(node, node.static ? 'static field' : 'field');
+    } else if (!value) {
+      const at = node.computed ? tree.tokens.find(token => token.type.label === ']' && token.start >= key.end).end : key.end;
+      units.push({ line: loc.start.line, kind: 'value', at, from: node.start, to: node.end });
+    } else if (!/^(Function|ArrowFunction|Class)Expression$/.test(inner(value).type)) {
+      unit(value, 'expression', value.start, value.end, loc.start.line);
+    } else {
+      const name = key.type === 'PrivateName' ? `#${key.id.name}` : key.name ?? key.value;
+      units.push({ line: loc.start.line, kind: node.computed ? 'never' : 'named', at: value.start, end: value.end, from: node.start, to: node.end, name: String(name) });
+    }
+  };
+  const owners = new Map(); // the class of each class body
   const lists = { Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' };
   const values = { CallExpression: 'arguments', OptionalCallExpression: 'arguments', NewExpression: 'arguments', ArrayExpression: 'elements',
     AssignmentExpression: 'right', VariableDeclarator: 'init', ReturnStatement: 'argument', BinaryExpression: 'right',
     SequenceExpression: 'expressions', TemplateLiteral: 'expressions', SpreadElement: 'argument', ThrowStatement: 'argument', AwaitExpression: 'argument' };
   (function walk(node, parent) {
     if (specialKind(node)) return;
+    if (node.type === 'ClassBody') owners.set(node, parent);
     const isFunction = /Function|ObjectMethod|Class(Private)?Method/.test(node.type) && node.body;
     if (isFunction) {
       if (node.body.type === 'BlockStatement') entry(node.body, node);
@@ -176,9 +195,14 @@ function probe(text, wanted) {
     }
     if (node.type === 'CatchClause') entry(node.body, node);
     if (/^(Optional(Member|Call)|Call|New)Expression$/.test(node.type) || (node.type === 'MemberExpression' &&
-      node.property.type !== 'PrivateName' && node.object.type !== 'Super' && !/^(module|exports)$/.test(node.object.name))) optional(node);
-    // Nothing outside the class can see a private field, so one before this field can count when an object gets its fields.
-    if (/^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract) unit(node, node.static ? 'static field' : 'field');
+      node.object.type !== 'Super' && !/^(module|exports)$/.test(node.object.name))) optional(node);
+    const isField = /^Class(Private|Accessor)?Property$/.test(node.type) && !node.abstract;
+    if (isField) fieldUnit(node, parent);
+    // A computed key runs with the object or the class, not with the method.
+    if ((isFunction || isField) && node.computed) {
+      const line = node.key.loc.start.line;
+      unit(node.key, 'expression', node.key.start, node.key.end, node.key.start <= firstWord[line] && firstWord[line] < node.key.end ? line : 0);
+    }
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
     // The variables of `for (... of ...)` get a value for each item, so the lines in them count in the body.
     if (/^For(In|Of)Statement$/.test(node.type)) {
@@ -241,18 +265,22 @@ function probe(text, wanted) {
   const edits = [];
   let field = '#__sfField';
   while (text.includes(field)) field += '_';
+  // The consumer code can have its own variable with this name. An indirect eval does not see it.
+  const world = /\bglobalThis\b(?!\s*[.[?])/.test(text) ? '(0,eval)("globalThis")' : 'globalThis';
   for (const { id, kind, at, end, name, dot } of chosen.values()) {
     const mark = JSON.stringify(`${input.number}:${id}\n`);
     // counters.cjs gives the first way. The second one is for a process that a test starts with other Node options. With Node's
     // permission model it cannot write, and the line counts as not run.
-    const count = `(globalThis.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=(globalThis.__sfCount??` +
-      `(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(${mark})??1`;
+    const count = `(${world}.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=(${world}.__sfCount??` +
+      `(line=>{const p=${world}.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(${mark})??1`;
     if (kind === 'statement') edits.push([at, 1, 0, `;${count};`]);
     else if (kind === 'branch') edits.push([at, 1, -end, `{${count};`], [end, 0, -at, '}']);
     else if (kind === 'property') {
       if (dot !== null) edits.push([dot, 1, 0, '', 1]);
       edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
     } else if (kind.endsWith('field')) edits.push([at, 1, -end, `${kind.slice(0, -5)}${field}${id}=(${count},void 0);`]);
+    else if (kind === 'value') edits.push([at, 1, 0, `=(${count},void 0);`]);
+    else if (kind === 'named') edits.push([at, 1, -end, `(${count},{[${JSON.stringify(name)}]:`], [end, 0, -at, `}[${JSON.stringify(name)}])`]);
     else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
     else if (kind === 'entry') edits.push([at, 1, -end, `...(${count},null),`]);
     else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);

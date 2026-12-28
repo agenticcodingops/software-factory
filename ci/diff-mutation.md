@@ -140,7 +140,7 @@ Imports and type-only declarations without mutants are listed. A change with onl
 For other changed code, a line without its own mutant is listed at T2. At T3 the gate puts counters into such lines and runs the tests
 once more. Each part that begins on the line and can be skipped must have run, in any test process and in any copy of the module.
 Otherwise the line fails. Such parts are a statement, an arm of `? :`, the right side of `||`, `&&`, `??` and of `??=`, a default value,
-a class field, the variables, condition and update of a loop, the body of a function, and a line
+a class field, a computed name of a method, the variables, condition and update of a loop, the body of a function, and a line
 that begins inside an expression after a part that can throw. So a line after a call that throws counts as not run, and so does the first line of a
 function that no test calls. `(ran)` still does not mean that a test checks the result of the line.
 A changed line where a multiline mutant starts counts as touched. Its span alone gives no credit to a different line.
@@ -202,7 +202,7 @@ The gate checks keys anchored on added or removed lines and keys for deleted fil
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
 throw when it recognizes a mutant. A test that compares the source text of a function
 or the value of `NODE_OPTIONS` fails with the counters. A process that a test starts with Node's `--permission` cannot count, so lines
-that run only there are `(not run)`. A line that begins with a private name in an optional chain, such as `.#key` after `a?.b`, is always
+that run only there are `(not run)`. A line that begins with a private name, such as `.#key` after `need()` is always
 `(not run)`: put it on the line before.
 StrykerJS reads each file as a module. A CommonJS file with a `return` outside of a function or an old octal number such as `0644` cannot
 be read: write that line in another way, or exclude the file.

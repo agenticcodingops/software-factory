@@ -74,3 +74,31 @@ export function entry(order, keys) {
     ]: () => 1n,
   };
 }
+
+const shared = {};
+class Same {
+  constructor() {
+    return shared;
+  }
+}
+
+export function method(globalThis, keys) {
+  return {
+    [
+      keys.secret
+    ]() {},
+  };
+}
+
+export class Shared extends Same {
+  secret;
+}
+
+export class Hidden {
+  #pin = 1;
+  #secret = 2;
+  read(order) {
+    return need(order)
+      .#secret;
+  }
+}
