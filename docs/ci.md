@@ -437,7 +437,9 @@ that runs Release Please. The workflow fails visibly if it is missing. Never put
 Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-hermes/rulesets/README.md).
 The files in this repository change no setting. An operator applies them with `sf-bootstrap.sh rulesets --apply`,
 or by hand with the commands on that page. Four of the five payloads are committed as `disabled` templates with values
-to fill in, for example a repository ID. The bootstrap fills them in and turns them on. The one for the instance merge gate pins the commit of a release
+to fill in, for example a repository ID. The bootstrap fills them in and turns them on.
+Without a release team (`--release-team <slug>`) it skips the one that protects the release tags, prints `SKIPPED public-release-tags`, and the tags are
+not protected. The one for the instance merge gate pins the commit of a release
 that contains [sf-merge-gate.yml](../.github/workflows/sf-merge-gate.yml).
 
 ### Require green checks before a merge

@@ -72,7 +72,7 @@ issue](#checks-in-the-status-issue).
 | `stop-failed`, from `ph-teardown` | Azure did not confirm that the server is off. Nothing was deleted. **The server can be on, and you pay for it** | read the lines after it: the run can try once more. Then dispatch the teardown again |
 | `VM size: stop-failed ...` or `VM size: start-failed ...`, from `ph-deploy` | Azure did not confirm the stop or the start during a size change | the run ends with `resize-failed`: [the steps](first-deploy.md#if-the-run-stops-with-resize-failed) |
 | `host-status-unavailable`, from `ph-teardown` | the run could not read the state of the server. Nothing was planned or deleted | dispatch again once. If it comes back, report it |
-| `urgent-marker-unavailable`, from `ph-teardown` | the run could not open its warning issue on GitHub. Nothing was changed | dispatch again |
+| `urgent-marker-unavailable`, from `ph-teardown` | the run could not open its warning issue on GitHub. Nothing was deleted, but the run turned the server off before that, normally after a final backup: **the applications can be away** | dispatch the teardown again |
 | `fingerprint-missing`, from `ph-rotate-age` | `age_recipient` or `age_fingerprint` is missing in `config/instance.tfvars.json` on `main` | [A9](first-install.md#a9-create-the-backup-key-age-key) writes both, and [A12](first-install.md#a12-commit-the-instance-configuration) brings them to `main` |
 | `unexpected-failure` or `workflow request failed` | an error that the code does not know. Its text is left out on purpose, because it could contain a secret | after `ph-teardown` or `ph-restore`, change nothing and report it with the lines before it. After any other workflow, dispatch again once |
 
