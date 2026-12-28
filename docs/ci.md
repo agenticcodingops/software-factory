@@ -442,8 +442,9 @@ Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-
 The files in this repository change no setting. An operator applies them with `sf-bootstrap.sh rulesets --apply`,
 or by hand with the commands on that page. Four of the five payloads are committed as `disabled` templates with values
 to fill in, for example a repository ID. The bootstrap fills them in and turns them on.
-Without a release team (`--release-team <slug>`) it skips the one that protects the release tags, prints `SKIPPED public-release-tags`, and the tags are
-not protected. The one for the instance merge gate pins the commit of a release
+Without a release team (`--release-team <slug>`) it skips the one that protects the release tags, prints `SKIPPED public-release-tags`, and
+that payload does not protect the tags. This repository uses the smaller rule in
+[Block moving and deleting release tags](#block-moving-and-deleting-release-tags) instead. The one for the instance merge gate pins the commit of a release
 that contains [sf-merge-gate.yml](../.github/workflows/sf-merge-gate.yml).
 
 ### Require green checks before a merge
@@ -563,7 +564,7 @@ To find the number again later:
 
 - Release Please 17.3.0 only creates the tag, and goes on when the tag exists already. It force-updates only its own branch.
 - `release.yml` reads tags, replaces the two files of a draft with `--clobber`, and publishes the draft. No step deletes a
-  release or a tag. A draft that a run left behind keeps its tag, and a later run finishes the same draft.
+  release or a tag. A draft that a run left behind keeps its tag, and publishing the draft later uses the same tag.
 - Renovate and the other workflows write no `v*` tag.
 
 By hand, three things fail while the rule is on: `git push --force` of a `v*` tag, `git push --delete` of one, and
@@ -585,8 +586,7 @@ compares them with what this repository expects. It changes no rule. You can als
 | `main` requires a pull request, and cannot be deleted or force-pushed | The ruleset `Branch Protection`, under **Settings > Rules > Rulesets** |
 | `v*` tags cannot be moved or deleted | [Block moving and deleting release tags](#block-moving-and-deleting-release-tags) |
 
-When a rule is missing, the run is red and one issue with the label `ops-alert` opens. It names each missing rule and the section
-to follow. Later runs update the same issue, and the next good run closes it. After you turn a rule on, start the
+When a rule is missing, the run is red and one issue with the label `ops-alert` opens. It names each missing rule and where to turn it on. Later runs update the same issue, and the next good run closes it. After you turn a rule on, start the
 workflow by hand to close the issue at once. **Until an administrator turns the rule for tags on, the job reports it every week.**
 
 An answer of GitHub that is refused, missing or not understood is not a good result. The same issue then says `could not be read`
