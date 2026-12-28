@@ -899,7 +899,7 @@ class RestorePhaseTests(RestoreTestCase):
                 line = "upgrade deferred: demo restored at " + kit + "; the re-authorizing ph-deploy run upgrades it"
                 self.assertEqual(line in self.summary(), deferred)
                 self.assertEqual("deferred" in text, deferred)
-        with self.subTest("flag True: the move restore keeps its text and key"):
+        with self.subTest("flag True: the move restore keeps its text; its key is the VM's too"):
             self.fresh()
             self.restore_ready()
             self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", True))
@@ -909,9 +909,9 @@ class RestorePhaseTests(RestoreTestCase):
             def entry():
                 restore.guarded(restore.RestoreJob(w.TARGET, "restore"), lambda job: restore._restore(job, next_step=step))
             self.assertIsNone(self.run_deploy(entry), self.stdout)
-            self.assertEqual(self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]["text"],
+            self.assertEqual(self.alerts[("restore-pending", w.TARGET, "restore-" + self.vm["vmId"])]["text"],
                              "fixture pending text. Fixture deferred line.")
-            self.assertNotIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
+            self.assertNotIn(("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT), self.alerts)
             self.assertNotIn("/data/retained-", self.summary())  # a move restores onto a new data disk
 
     def test_restore_fetch_unavailable(self):

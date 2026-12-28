@@ -89,7 +89,7 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
 | `restore-failed` | a restore run stopped. The applications stay stopped | [Restore](restore.md), and report it | By hand |
-| `restore-pending` | a restored server waits for the next step | do what the text says | By hand |
+| `restore-pending` | a restored server waits for the next step | do what the text says | Yes, when a later run approves the restored server. This release cannot do that, so by hand. Always by hand when the text is about a cutover, or when that server was removed or built again |
 | `host-first-backup-failed` | a restored server has no first backup yet | report it | By hand |
 | `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Teardown](teardown.md) | By hand |
 | `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |

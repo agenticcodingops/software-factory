@@ -878,8 +878,8 @@ def _after_import(job, opts, vm, kit, next_step):
         deferred = next_step["deferred"] if next_step else later.format(t=t, kit=kit)
         job.line(deferred)
         text += " " + deferred[0].upper() + deferred[1:] + "."
-    # Keyed by VM for ph-restore, so a re-authorization that is enabled later still resolves it (issue 123).
-    job.alert("restore-pending", text, key="restore-" + vm["vmId"] if next_step is None else "-".join(job.stamp()))
+    # Keyed by VM, so ph-deploy's re-authorization and ph-move's authorize resolve it, also when it is enabled later (issue 123).
+    job.alert("restore-pending", text, key="restore-" + vm["vmId"])
     if next_step is None:  # a move restores onto a new data disk
         job.line(RETAINED)
     job.line("restore complete: " + t + "; restore-pending raised")
