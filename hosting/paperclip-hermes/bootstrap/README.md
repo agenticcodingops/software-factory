@@ -499,6 +499,7 @@ role. A failed point does not stop the other points. The exit code is 1 if a poi
 | Paired region, names | as in `trust` | Owner |
 | Budget | [Azure Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices), with the limits that `ph-plan` uses. With 24 hours it counts with `override_cost` true, as [the cost page](../../../docs/operator/cost.md#budget-for-a-server-that-runs-24-hours-a-day) says | everybody, no login |
 
+`--override-cost` counts the budget as `override_cost` in the host file does: `pilot_monthly_cap` alone. `--hours 24` always does.
 `--no-budget-webhook` adds a `NOTICE` that says which protection is missing. `trust` prints the same line for each active
 target whose host file has `budget_webhook` false. The bootstrap itself creates nothing in Entra for the webhook: that is
 `tools/alert-app.py`.
