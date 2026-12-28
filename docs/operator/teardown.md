@@ -1,7 +1,7 @@
 # Teardown: removing the host
 
 Use this when you want to stop paying for the host. Placeholders are the ones in
-[Values you will use](first-install.md#values-you-will-use).
+[Values you will use](first-install.md#values-you-will-use) and in [Words that all pages use](README.md#words-that-all-pages-use).
 
 To use a backup after the host is gone, see [Restore](restore.md). Do it soon: a backup
 can be [gone 45 days after it was made](restore.md#find-and-download-the-backup).

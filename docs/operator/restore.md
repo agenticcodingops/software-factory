@@ -14,8 +14,8 @@ Stop and report when a step behaves differently.
 ([#123](before-flags.md#123-staged_fetch)). `sf-bootstrap.sh restore-assist` serves only that workflow, so
 you do not need it here.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the top of
-[Live checks](live-checks.md). This page adds:
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use). This page adds:
 
 - `<key-file>`: the file with your backup key, from step
   [A9](first-install.md#a9-create-the-backup-key-age-key). You also need its passphrase.

@@ -3,8 +3,8 @@
 Use this page when you cannot reach the server, or when you lost a login. Work from top to bottom and stop at
 the first thing that helps. **Nobody has run these steps on a real server yet.**
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the top of
-[Live checks](live-checks.md).
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use).
 
 **You have time.** The workflows reach the server through Azure, not through your tailnet. So the backups, the
 daily stop and `ph-power` go on while you are locked out. A server with

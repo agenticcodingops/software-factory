@@ -4,7 +4,7 @@ Use this page to move a running server to a later release. Placeholders are the 
 [Values you will use](first-install.md#values-you-will-use). Three more:
 
 - `<new-tag>` and `<new-sha>`: the release you want to install. `<release-tag>` and `<release-sha>` are the one you have now.
-- `<vm-id>` and `<host-dns-name>`: as at the top of [Live checks](live-checks.md).
+- `<vm-id>` and `<host-dns-name>`: see [Words that all pages use](README.md#words-that-all-pages-use).
 
 **Nobody has done an upgrade on a real server yet.** This page comes from the code and its tests. When a step behaves
 differently, stop and report it. [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback) is

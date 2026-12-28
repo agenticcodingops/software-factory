@@ -11,7 +11,8 @@ refusal, and you do the manual alternative.
 | `deploy.REAUTHORIZE_RESTORED` (`deploy.py`) | #124 | a rebuilt and restored VM gets no `sf-approved-sha`; `ph-deploy` refuses `restore-required` |
 | `teardown.DEVICE_DELETE` (`teardown.py`) | #125 | teardown leaves the tailnet device to you (`operator-pending`) |
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use).
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use).
 
 ## #123: `STAGED_FETCH`
 

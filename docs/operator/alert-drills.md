@@ -6,8 +6,8 @@ target, check the issue that each one opens, and then clear it.
 **Not yet run live.** This page was written from the code and its offline tests. Nobody has run it
 against real Azure. If a step behaves differently, stop and report what you saw.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the
-top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just started.
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use). `<run-id>` is the ID of the run you just started.
 
 ## Before you start
 
