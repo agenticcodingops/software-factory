@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 720" width="760" height="720" role="img" aria-labelledby="title desc" font-family="&quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="22" fill="#E6E6E6">
+  <title id="title">The first install, step by step</title>
+  <desc id="desc">Seven steps from top to bottom. 1, on your computer: prepare with steps A1 to A13. 2, on GitHub: approve run 1. It ends red, and this is expected. 3, on the server: enter two secrets. 4, on GitHub: approve run 2. It ends green. 5, in your browser: sign in. 6, on GitHub: allow the ops workflows within 24 hours after run 2. 7: do the live checks, and only then use real data.</desc>
+  <rect width="760" height="720" fill="#1F1F1F"/>
+  <rect x="28.5" y="22.5" width="703" height="72" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="46" y="66" font-size="24" font-weight="600" fill="#2BC2A9">1</text>
+  <text x="76" y="66" fill="#B4B4B4">Your computer</text>
+  <text x="290" y="66" font-size="24" font-weight="600" fill="#E6E6E6">Prepare: steps A1 to A13</text>
+  <path d="M380 96v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="118.5" width="703" height="72" rx="6" fill="#262626" stroke="#E0A84B"/>
+  <text x="46" y="162" font-size="24" font-weight="600" fill="#2BC2A9">2</text>
+  <text x="76" y="162" fill="#B4B4B4">GitHub</text>
+  <text x="290" y="149" font-size="24" font-weight="600" fill="#E0A84B">Approve run 1</text>
+  <text x="290" y="177" fill="#B4B4B4">It ends red: this is expected</text>
+  <path d="M380 192v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="214.5" width="703" height="72" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="46" y="258" font-size="24" font-weight="600" fill="#2BC2A9">3</text>
+  <text x="76" y="258" fill="#B4B4B4">The server</text>
+  <text x="290" y="258" font-size="24" font-weight="600" fill="#E6E6E6">Enter two secrets</text>
+  <path d="M380 288v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="310.5" width="703" height="72" rx="6" fill="#262626" stroke="#E0A84B"/>
+  <text x="46" y="354" font-size="24" font-weight="600" fill="#2BC2A9">4</text>
+  <text x="76" y="354" fill="#B4B4B4">GitHub</text>
+  <text x="290" y="341" font-size="24" font-weight="600" fill="#E0A84B">Approve run 2</text>
+  <text x="290" y="369" fill="#B4B4B4">It ends green</text>
+  <path d="M380 384v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="406.5" width="703" height="72" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="46" y="450" font-size="24" font-weight="600" fill="#2BC2A9">5</text>
+  <text x="76" y="450" fill="#B4B4B4">Your browser</text>
+  <text x="290" y="450" font-size="24" font-weight="600" fill="#E6E6E6">Sign in</text>
+  <path d="M380 480v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="502.5" width="703" height="72" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="46" y="546" font-size="24" font-weight="600" fill="#2BC2A9">6</text>
+  <text x="76" y="546" fill="#B4B4B4">GitHub</text>
+  <text x="290" y="533" font-size="24" font-weight="600" fill="#E6E6E6">Allow the ops workflows</text>
+  <text x="290" y="561" fill="#B4B4B4">Within 24 hours after run 2</text>
+  <path d="M380 576v20m-7-8 7 8 7-8" fill="none" stroke="#2BC2A9" stroke-width="3"/>
+  <rect x="28.5" y="598.5" width="703" height="72" rx="6" fill="#262626" stroke="#3C3C3C"/>
+  <text x="46" y="642" font-size="24" font-weight="600" fill="#2BC2A9">7</text>
+  <text x="76" y="642" fill="#B4B4B4">Server and GitHub</text>
+  <text x="290" y="629" font-size="24" font-weight="600" fill="#E6E6E6">Do the live checks</text>
+  <text x="290" y="657" fill="#B4B4B4">Only then use real data</text>
+  <text x="28" y="703" fill="#B4B4B4">Pilot: nobody has done this on a real Azure server yet</text>
+</svg>

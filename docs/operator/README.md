@@ -7,15 +7,7 @@ behaves differently, stop and report it.
 
 This is where you work, and where you wait. The table below has the pages.
 
-```mermaid
-flowchart TD
-    A["Your computer: prepare, steps A1 to A13"] --> B["GitHub: approve run 1"]
-    B -->|"ends red: expected"| C["The server: enter two secrets"]
-    C --> D["GitHub: approve run 2"]
-    D -->|"ends green"| E["Your browser: sign in"]
-    E --> F["GitHub: allow the ops workflows, within 24 hours"]
-    F --> G["Live checks, then real data"]
-```
+![Seven steps from top to bottom. 1, on your computer: prepare with steps A1 to A13. 2, on GitHub: approve run 1. It ends red, and this is expected. 3, on the server: enter two secrets. 4, on GitHub: approve run 2. It ends green. 5, in your browser: sign in. 6, on GitHub: allow the ops workflows within 24 hours after run 2. 7: do the live checks, and only then use real data.](../images/first-install.svg)
 
 | Step | Page |
 | --- | --- |
