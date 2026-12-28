@@ -34,6 +34,7 @@ import unittest
 import xml.etree.ElementTree as ElementTree
 
 COUNTS = Path(__file__).with_name("test-counts.json")
+COUNT_DIR = None
 PROGRAM = "python3 -m unittest"
 # The slowest file takes about 5 minutes alone on a CI runner. The limit stops a file that hangs, and shows its log,
 # before the 45 minutes of the CI job are over, also when the file started late. A busy laptop can be much slower, and
@@ -60,7 +61,7 @@ def broken_rules(tests, floor, must_run, source):
     return problems, not_run
 
 
-def check(suite, tests):
+def check(suite, tests, *, successful=True, failed=0):
     """Print the counts of (test id, ran) pairs. Return 1 if they break the rules of the suite, else 0."""
     rules = json.loads(COUNTS.read_text(encoding="utf-8"))[suite]
     ran = sum(did_run for _, did_run in tests)
@@ -68,6 +69,14 @@ def check(suite, tests):
     problems, _ = broken_rules(tests, rules["floor"], rules["must_run"], f"ci/{COUNTS.name}")
     for problem in problems:
         print(f"{suite}: {problem}", file=sys.stderr)
+    if COUNT_DIR:
+        directory = Path(COUNT_DIR)
+        directory.mkdir(exist_ok=True)
+        write_report(directory / (suite + ".json"), {
+            "name": suite, "total": len(tests), "skipped": len(tests) - ran,
+            "passed": ran - failed if failed is not None else None, "failed": failed,
+            "verdict": "pass" if successful and not problems else "fail",
+        })
     return int(bool(problems))
 
 
@@ -133,7 +142,7 @@ def discover(suite, arguments, report=None):
     if report:
         write_report(report, tests)
     else:
-        failed = check(suite, tests)
+        failed = check(suite, tests, successful=result.wasSuccessful(), failed=0 if result.wasSuccessful() else None)
     return failed or int(not result.wasSuccessful())
 
 
@@ -189,7 +198,8 @@ def discover_in_parallel(suite, arguments, jobs):
                   file=sys.stderr)
     for output in failures:
         print(output.split("\n", 1)[0], file=sys.stderr)
-    return check(suite, tests) or int(bool(failures or lost or extra))
+    successful = not (failures or lost or extra)
+    return check(suite, tests, successful=successful, failed=0 if successful else None) or int(not successful)
 
 
 class NoDoctype(ElementTree.TreeBuilder):
@@ -525,8 +535,10 @@ def main(suite, source, *arguments):
         problems.append(f"{failed} tests failed")
     for problem in problems:
         print(f"{suite}: {problem}", file=sys.stderr)
-    return check(suite, [(name, outcome != "skipped") for name, outcome in tests]) or int(bool(problems))
+    return check(suite, [(name, outcome != "skipped") for name, outcome in tests],
+                 successful=not problems, failed=failed) or int(bool(problems))
 
 
 if __name__ == "__main__":
+    COUNT_DIR = os.environ.pop("SF_COUNT_DIR", None)
     raise SystemExit(guard(sys.argv[1:]) if sys.argv[1:2] and sys.argv[1].startswith("-") else main(*sys.argv[1:]))

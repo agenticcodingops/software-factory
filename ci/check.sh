@@ -13,6 +13,13 @@ if [[ ${1:-} == --vulnerabilities && $# == 1 ]]; then
   python3 -m ci.count_tests ci-tests discover -s ci/tests -v
   exec python3 -m ci.scan_vulnerabilities
 fi
+if [[ ${1:-} == --gate-result && $# == 1 ]]; then
+  input=$(mktemp)
+  trap 'rm -f -- "$input"' EXIT
+  python3 -m ci.gate_evidence "$input"
+  python3 hosting/paperclip-hermes/tools/gate-result.py write --input "$input" "$RUNNER_TEMP/gate-result.json"
+  exit
+fi
 if [[ ${1:-} == --mutation && $# == 1 ]]; then
   exec python3 ci/check-mutation.py
 fi
@@ -33,8 +40,10 @@ if (( jobs > 1 )); then
 fi
 # ci/count_tests.py fails a suite that ran too few tests. Its rules are in ci/test-counts.json.
 bats_suite() {
+  local count_dir=${SF_COUNT_DIR:-}
+  local -x SF_COUNT_DIR=
   bats --tap "${bats_jobs[@]}" "$2" | tee "$reports/$1.tap"
-  python3 -m ci.count_tests "$1" "$reports/$1.tap"
+  SF_COUNT_DIR=$count_dir python3 -m ci.count_tests "$1" "$reports/$1.tap"
 }
 
 # CI runs the repository checks and the bootstrap Bats suite as two parallel jobs (#101).
@@ -46,7 +55,7 @@ elif [[ ${1:-} == --bootstrap-tests && $# == 1 ]]; then
   bats_suite bats-bootstrap hosting/paperclip-hermes/bootstrap/tests
   exit
 elif (( $# != 0 )); then
-  echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--kit-e2e-scope|--mutation]' >&2
+  echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--kit-e2e-scope|--mutation|--gate-result]' >&2
   exit 2
 fi
 
@@ -70,7 +79,7 @@ kit_path="${kit_python%/*}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sb
 kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"
   -m pytest -q -p no:cacheprovider --junitxml="$reports/kit.xml" hosting/paperclip-hermes/kit/tests)
 if [[ $(id -u) == 0 ]]; then
-  "${kit_tests[@]}"
+  SF_COUNT_DIR= "${kit_tests[@]}"
 else
   # Shell wrappers in the tests must find the Python with coverage installed.
   sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" \
