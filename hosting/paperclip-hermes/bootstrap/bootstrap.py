@@ -80,6 +80,8 @@ OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                   'pull-requests': 'read',
                   'statuses': 'read'}}
 VAULT_PLANE_CALLERS = ("ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml")
+# GitHub lists a dispatched run within minutes. After this time a round without its run was interrupted before the dispatch.
+BARRIER_RUN_WAIT = 3600  # seconds
 VAULT_RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply")
 # ph-selftest test 2 writes selftest/<target>-<run>-<attempt>.bin in the backups container (sfwf/selftest.py); no lifecycle
 # rule deletes it and WORM keeps it. It is no backup or receipt: the vault move neither copies nor requires it.
@@ -2541,9 +2543,10 @@ class Bootstrap:
                             "Host RG creation readback failed")
         # The barrier apply deletes the ops/mint writer grants on the backup account and its backups container. The
         # account's CanNotDelete lock blocks deleting those RBAC assignments, so lift it for this apply only, with
-        # locks.json as the recovery ledger, and restore and read it back even if the apply fails.
+        # locks.json as the recovery ledger, and restore and read it back even if the apply fails. A later apply finds
+        # no such grant and keeps the lock. If a grant is there that the read did not show, Azure refuses its delete.
         writer_scopes = []
-        if not backup_writers_enabled(tfvars):
+        if not backup_writers_enabled(tfvars) and self.writer_grants_present(migration["source"]):
             backup_account = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{prefix}backups"
             writer_scopes = [backup_account, backup_account + "/blobServices/default/containers/backups"]
             if self.a.apply:
@@ -4155,9 +4158,9 @@ class Bootstrap:
                 self.save("config/receipts/vault-move.json", receipt)
                 return
             barrier["evidence"].append({"round": len(rounds), "kind": rounds[-1]["kind"], "verdict": verdict, "runs": rounds[-1]["evidence"]})
-            allowed = rounds[-1].get("allowed", False)
-            if verdict != "denied" and barrier["stage"] == "probe-after-revoke" and allowed:
-                barrier["stage"] = "revoke"  # a key was issued in between; saved with the verdict so a restart revokes
+            if verdict != "denied" and barrier["stage"] == "probe-after-revoke":
+                # A key may have been issued in between: also a failed run, or one with no readable result, can have got one.
+                barrier["stage"] = "revoke"  # saved with the verdict so a restart revokes
             self.save("config/receipts/vault-move.json", receipt)
             if verdict != "denied" and barrier["stage"] != "revoke":
                 progress("NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round")
@@ -4253,6 +4256,9 @@ class Bootstrap:
                 not_denied(workflow, "-", "-", "-", "-", "untrusted run metadata (live probe P15)")
                 continue
             matches = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == current["caller_sha"]]
+            if not matches and (_utcnow() - self.iso(current["dispatched_at"])).total_seconds() >= BARRIER_RUN_WAIT:
+                not_denied(workflow, "-", "-", "-", "-", "no run found")
+                continue
             if not matches:
                 pending = True
                 progress(f"NOT DENIED {workflow} run - attempt - - -: pending")
@@ -4326,11 +4332,11 @@ class Bootstrap:
                 found = [r for r in records if r.get("identity") == identity and r.get("target") == target]
                 if len(found) != 1:
                     not_denied(workflow, run_id, attempt, identity, target, "missing probe record" if not found else "more than one probe record")
-        if pending and not reasons:
-            return None
+        if pending:
+            return None  # also with a reason: a run that still waits could get a key after the next revocation
         current["records"] = records_all
         current["evidence"] = evidence
-        current["verdict"] = "not-denied" if reasons or pending else "denied"
+        current["verdict"] = "not-denied" if reasons else "denied"
         return current["verdict"]
 
     def backups_switched_check(self, src, receipt):

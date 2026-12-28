@@ -703,6 +703,9 @@ The data phases use private `migration.json`:
 `key_vault_id`, `key_vault_name`, and `backends` for `trust`, `host` (or a separate `host-NAME` for each target), and `tailnet`. Multiple registered targets require every named host backend. Each backend runs in an isolated private Terraform directory.
 Each backend supplies `storage_account_name`, `resource_group_name`,
 `subscription_id`, `tenant_id`, `key`. Credential/backend override fields are refused.
+A host backend has the `subscription_id` and the `tenant_id` of its target, as in
+`config/targets/<t>.json`, also in `destination`. With other values, switch refuses
+`vault-move-host-backend` before it pushes.
 
 Pause state-changing workflows and acquire an instance migration blob lease first.
 Bootstrap requires the remote lease to be locked and renews that exact lease ID;
@@ -888,15 +891,19 @@ it with `delegation_probe=true`).
   `NEXT approve the ph-vault-move barrier-check run and the ph-backup-verify run,
   then rerun sf-bootstrap.sh vault-move --phase barrier --apply`.
 - The next run finds each run by event, branch `main`, creation time and the
-  recorded caller SHA. A run still pending leaves the round open. A round is denied
+  recorded caller SHA. A run still pending leaves the round open, whatever the other run says:
+  approve it, or reject it to end it. When a run cannot be
+  found one hour after the dispatch, the round is not denied. A round is denied
   only when exactly one run of each file ran at the expected SHA and every
   `SF_BARRIER_PROBE` record reads `denied` for a source client ID. A rejected
   dispatch, two matching runs, a missing or invalid record, or an `allowed` record
-  make it not denied and print `NEXT rerun sf-bootstrap.sh vault-move --phase
-  barrier --apply for a new probe round`.
+  make it not denied. After such a `probe-before-revoke` round it prints `NEXT rerun
+  sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round`.
 - After a denied `probe-before-revoke` round it revokes the delegation keys of the
-  source backup account only, then probes again. If a key was issued in between
-  (an `allowed` record after revocation) it revokes again.
+  source backup account only, then probes again. After a `probe-after-revoke` round
+  that is not denied, the same run revokes again, dispatches a new round and prints the
+  `NEXT approve ...` line, because a key may have been issued in between. This is also so
+  when a run failed and its records do not count.
 - After a denied `probe-after-revoke` round it lists the source; no object may be
   newer than the final revocation. It records that revocation time as
   `barrier_at` and prints `BARRIER COMPLETE`.

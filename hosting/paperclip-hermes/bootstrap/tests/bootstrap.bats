@@ -4965,6 +4965,25 @@ assert lines[apply[0]].endswith(' -refresh=false') or ' -refresh=false ' in line
 PY
 }
 
+@test 'source barrier trust keeps the backup account lock when no writer grant is left' {
+  vault_world fencing
+  run trust
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'lift the backup account CanNotDelete lock'* ]]
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match '^az lock delete ' "$CALLS"
+  refute_match 'refresh=false' "$CALLS"
+  grep -E '^terraform .* apply ' "$CALLS"
+  [ ! -e "$SF_INSTANCE_DIR/locks.json" ]
+  assert_clean
+  # The dry run still names the lock while a grant is there.
+  vault_edit "cloud['writer_grants'] = True"
+  run trust
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'lift the backup account CanNotDelete lock'* ]]
+}
+
 @test 'trust and barrier refuse a backup_writers_enabled that is not a JSON boolean' {
   vault_world fencing
   vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"
@@ -5017,6 +5036,43 @@ assert runs == [('ph-vault-move.yml', 500, 1), ('ph-backup-verify.yml', 501, 1),
 assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidence']"
 }
 
+@test 'a barrier round without a run is replaced after one hour, not at the evidence limit' {
+  vault_world fencing
+  # The process stopped between the save of the round and the dispatch of both runs.
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_edit "cloud['hidden_runs'] = ['500', '501']"
+  SF_FAKE_NOW=2026-11-30T12:59:59Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run - attempt - - -: pending'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert len(b['rounds']) == 1 and b['rounds'][0]['verdict'] is None, b"
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run - attempt - - -: no run found'* ]]
+  [[ "$output" == *'NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][0]['verdict'] == 'not-denied' and b['stage'] == 'probe-before-revoke', b"
+  barrier_sequence 2026-11-30T14:00:00Z 2026-11-30T15:00:00Z 2026-11-30T16:00:00Z
+}
+
+@test 'a barrier round stays open while one of its runs still waits' {
+  vault_world fencing
+  # The process stopped between the two dispatches: run 500 waits for approval, and 501 does not exist.
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_edit "cloud['hidden_runs'] = ['501']; cloud['waiting_runs'] = ['500']"
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run 500 attempt 1 - -: pending'* ]]
+  [[ "$output" == *'NOT DENIED ph-backup-verify.yml run - attempt - - -: no run found'* ]]
+  [[ "$output" != *'for a new probe round'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert len(b['rounds']) == 1 and b['rounds'][0]['verdict'] is None, b"
+  # The operator rejects or approves it, and the round can close.
+  vault_edit "cloud['waiting_runs'] = []"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][0]['verdict'] == 'not-denied', b"
+}
+
 @test 'barrier repeats probing while a run reports allowed and fails at 24 h' {
   vault_world fencing
   SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
@@ -5049,6 +5105,28 @@ assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidenc
   [ "$status" -eq 0 ]
   [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T14:00:00+00:00'* ]]
   vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert [r['revoked_at'] for r in b['revocations']] == ['2026-11-30T13:00:00+00:00', '2026-11-30T14:00:00+00:00'], b"
+}
+
+@test 'a round after the revocation that proves nothing triggers another revocation' {
+  # A failed run is refused before its records are read, so an allowed record in it is never seen.
+  for setting in RUN_CONCLUSION=failure RUN_CONCLUSION=cancelled PROBE_MODE=missing; do
+    rm -rf "$SF_INSTANCE_DIR"
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    vault_world fencing
+    : > "$CALLS"
+    SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+    SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    export PROBE_RESULT=allowed "${setting?}"
+    SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    [[ "$output" == *'NOT DENIED ph-vault-move.yml run 502 attempt 1 '* ]] || { echo "$setting: $output"; false; }
+    [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ] || { echo "$setting"; false; }
+    unset PROBE_RESULT "${setting%%=*}"
+    SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T14:00:00+00:00'* ]] || { echo "$setting: $output"; false; }
+  done
 }
 
 @test 'an allowed post-revoke verdict is saved with the revoke stage, so a restart revokes again' {

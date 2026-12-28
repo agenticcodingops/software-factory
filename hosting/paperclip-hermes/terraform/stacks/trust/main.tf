@@ -74,6 +74,7 @@ output "trust_audit_inputs" {
     operator_object_id        = var.operator_object_id
     state_account_name        = var.state_account_name
     custody                   = var.custody
+    backup_writers_enabled    = var.backup_writers_enabled
     targets                   = var.targets
     host_deallocator_role_ids = var.host_deallocator_role_ids
   }
