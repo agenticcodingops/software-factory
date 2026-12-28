@@ -166,6 +166,25 @@ class TrustGrantRuleTests(unittest.TestCase):
         with self.subTest(address=address, unknown=unknown, **values):
             self.assertEqual(inspector.trust_grant_findings(plan), [f"{address}: trust grant {reason}" for reason in reasons])
 
+    def test_the_barrier_plan_has_no_writer_grant(self):
+        # Issue 93: backup_writers_enabled=false takes the backup writers and the delegation keys from ops and mint.
+        writers = [role_address(identity, key) for identity in ("mint", "ops") for key in ("backup_write", "delegation")]
+        for value in (False, "false", None):
+            with self.subTest(value=value):
+                plan = trust_plan(backup_writers_enabled=value)
+                self.assertCountEqual(inspector.trust_grant_findings(plan), [f"{address}: trust grant {KEY}" for address in writers])
+                for address in writers:
+                    change = find(plan, address)["change"]
+                    change.update(actions=["delete"], before=change["after"], after=None)
+                self.assertEqual(inspector.trust_grant_findings(plan), [])
+        self.assertEqual(inspector.trust_grant_findings(trust_plan(backup_writers_enabled=True)), [])
+
+    def test_the_stack_gives_the_writer_setting_to_the_audit(self):
+        for name, file in (("trust_audit_inputs", "main.tf"), ("trust_audit_vault_inputs", "variables.tf")):
+            with self.subTest(name):
+                output = (TERRAFORM / "stacks/trust" / file).read_text().split(f'output "{name}" {{', 1)[1].split("\n}\n", 1)[0]
+                self.assertRegex(output, r"(?m)^    backup_writers_enabled +=\s*var\.backup_writers_enabled$")
+
     def test_every_field_of_a_grant_is_checked(self):
         for address in (self.BUILTIN, self.CUSTOM, 'module.trust.azurerm_role_assignment.operator["staging"]'):
             for field, reason in (("principal_id", PRINCIPAL), ("scope", SCOPE)):

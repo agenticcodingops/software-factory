@@ -49,8 +49,10 @@ revision and its scripts against the version you trust. This repository runs cod
 The workflow path alone cannot authenticate that code.
 
 The advisory red-green job can fail while the required `checks` job passes. Require the latest
-`checks` job to have completed successfully. Use its own attempt number. Rerunning red-green
-alone can increase the run attempt without producing a new gate result.
+`checks` job to have completed successfully. Use the attempt in which it really ran. Rerunning red-green
+alone increases the run attempt without producing a new gate result. The API then lists the old `checks` job
+again, with the new attempt number and the old start time. So the command takes the newest start time, and the
+first attempt that has it.
 
 ```sh
 set -eu
@@ -65,7 +67,8 @@ gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" --arg repo "$rep
   .repository.full_name == $repo and .head_sha == $sha and .event == "pull_request"
   and .path == ".github/workflows/ci.yml" and .status == "completed"'
 attempt=$(gh api --paginate --slurp "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100" |
-  jq -er '[.[].jobs[] | select(.name == "checks")] | max_by(.run_attempt)
+  jq -er '[.[].jobs[] | select(.name == "checks")] | (map(.started_at) | max) as $start
+    | map(select(.started_at == $start)) | min_by(.run_attempt)
     | select(.status == "completed" and .conclusion == "success") | .run_attempt')
 gh api --paginate "repos/$repo/actions/runs/$run/artifacts" \
   --jq '.artifacts[] | [.name,.expired,.digest] | @tsv'

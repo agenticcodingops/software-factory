@@ -327,6 +327,48 @@ class FenceTests(VaultMoveTestCase):
             self.assertNotIn(("sfctl", "set-backup-credential"), self.commands())
             self.assertFalse([e for e in self.log if e[0] == "write"], self.log)
 
+    def test_cleanup_leaves_a_replacement_vm_alone(self):
+        # Issue 93: the clean-up finds the VM by the target, so it stopped a VM that replaced the fenced one during the run.
+        def other_vm():
+            self.vm = dict(self.vm, vmId=v.w.NEW_GUID)
+
+        def no_vm():
+            self.vm_present = False
+
+        def awaiting_restore():
+            self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
+            other_vm()
+
+        def after_delivery(command):
+            return lambda *args, **kwargs: (command(*args, **kwargs), other_vm())[0]
+        for name, hook, reason in (("before the delivery", {"health": other_vm}, "vm-identity-changed"),
+                                   ("removed", {"health": no_vm}, "vm-identity-changed"),
+                                   ("a new host that awaits a restore", {"start": awaiting_restore}, "host-uninitialized"),
+                                   ("before the stop", None, "vm-identity-changed")):
+            with self.subTest(name):
+                self.setup_world()
+                self.use_phase("fence")
+                self.power = "deallocated"
+                if hook:
+                    self.hooks.update(hook)
+                    self.refused(self.fence(), reason)
+                else:
+                    with mock.patch.object(deploy, "sas_receipt", after_delivery(deploy.sas_receipt)):
+                        self.refused(self.fence(), reason)
+                self.assertNotIn("deallocate", self.names())
+                self.assertFalse([c for c in self.commands() if c[0] == "backup.sh"])
+                self.assertEqual(len([e for e in self.log if e[0] == "tags"]), 1, self.log)  # the start of the maintenance only
+                self.assertIn("the VM of this run was replaced or removed", self.stdout)
+                self.assertNotIn("FENCE MANIFEST", self.stdout)
+        with self.subTest("another tag on the same VM still restores the power"):
+            self.setup_world()
+            self.use_phase("fence")
+            self.power = "deallocated"
+            self.hooks.update(health=lambda: self.tags.update({"sf-delivery-recipient": "other"}))
+            self.refused(self.fence(), "vm-identity-changed")
+            self.assertEqual(self.power, "deallocated")
+            self.assert_lapse()
+
 
 # ---------------------------------------------------------------- B.6: barrier-check
 
@@ -809,6 +851,26 @@ class SwitchTests(VaultMoveTestCase):
             result, files = self.push()
             self.refused(result, "vault-move-receipt-invalid")
             self.assertIsNone(files)
+
+    def test_switch_push_refuses_a_host_backend_outside_the_target(self):
+        # Issue 93: plan.backend_settings refuses such a backend, so after the merge every ph-plan and ph-deploy would stop.
+        self.target_tenant = v.VAULT_TENANT
+        for change in ({"subscription_id": v.guid(20)}, {"tenant_id": v.guid(30)}, {"subscription_id": "not-a-guid"}):
+            with self.subTest(change):
+                receipt = v.move_receipt()
+                receipt["states"]["host"]["backend"].update(change)
+                self.commit("config/receipts/vault-move.json", receipt)
+                result, files = self.push()
+                self.refused(result, "vault-move-host-backend")
+                self.assertIsNone(files)
+                self.assertIn("config/targets/" + TARGET + ".json", str(result))
+        with self.subTest("the tools accept the backend that the switch publishes"):
+            self.moved()
+            result, files = self.push()
+            self.assertNotIsInstance(result, Exception, self.stdout)
+            backends = json.loads(files["bootstrap.json"])["backends"]
+            with mock.patch.object(deploy.plan, "instance_setting", return_value=backends):
+                self.assertEqual(deploy.plan.backend_settings("host-" + TARGET, TARGET, "target"), v.backend("host"))
 
     def test_switch_push_moves_custody_key_versions(self):
         # Review 4829541673: after the switch the destination restore identity cannot read the source Key Vault, so
