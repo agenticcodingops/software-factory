@@ -110,3 +110,7 @@ Review coverage for T2 and T3 is separate evidence. Review edits to the caller i
 - No adapter supports the language: run its native suite and check the map's extension rules.
 - A dependency changed: check its rule, its entry in `dependency_files` and its exclusion. Quote the affected suite counts.
 - A file has no rule: classify it. An exclusion works only for a matched path and must be on the default branch first.
+
+## Not included
+
+The template does not write a [gate result](../../docs/gate-result.md). Only the CI of this repository writes that file today.
