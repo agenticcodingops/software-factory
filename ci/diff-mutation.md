@@ -125,6 +125,7 @@ mutmut mutates only some code. The gate asks mutmut itself what it can mutate, a
 | The same, when mutmut skips the code that changed, such as `isinstance()` | Listed | Fails |
 | The same, any other line: the tests run it, but nothing shows that they check it | Listed | Listed |
 | `isinstance()` or `len()` call [removed](#lines-that-no-mutant-checks) from a function that still exists | Listed | Fails |
+| Default of a parameter, or decorator inside a function, [removed](#lines-that-no-mutant-checks) | Listed | Fails |
 | Code outside a function: a constant, a class attribute, the parents of a class, a statement, the order of statements | Listed | Fails |
 | Method removed from a class that still exists | Listed | Fails |
 | Import, or the first line of a new class without a decorator | Listed | Listed |
@@ -138,7 +139,9 @@ mutmut mutates only some code. The gate asks mutmut itself what it can mutate, a
   line of the function, or the same line with another type in its `isinstance()`, has another key. For code that mutmut skips, the digest also
   has the statements that lost such code, so an entry for one replacement covers no other. An entry without a digest covers no line.
 - **The key for a removed call has a digest too,** of all statements of the function with an `isinstance()` or `len()` call, before and after the
-  change. So an entry covers that one removal, and the next one needs its own.
+  change. So an entry covers that one removal, and the next one needs its own. The key for a removed default has a digest of all defaults of
+  parameters with that name in that function, and the key for a removed decorator one of all decorators of functions or classes with that name,
+  before and after the change. So an entry for one of two wrappers with the same name does not cover the other.
 - Any other entry stays valid for every later change to that code, and nothing reports an entry that is no longer needed. Remove it when it has done
   its work, above all an entry for `<module>`.
 - A change with changed code but **no mutant at all** fails in both tiers, also when every part is only "listed". So does a tier with a
@@ -165,7 +168,18 @@ At T3, a line of the second case always fails. A line of the first case fails wh
 The gate names the function that lost the call. Only a call with the same name and the same first argument takes the place of another one,
 so a new `len(log)` does not hide that `isinstance(user, Account)` went. A removal includes fewer calls in place of more, such as one
 `isinstance()` with two types instead of two calls, and a call that went to another function. It does not include a call that only moved
-within the function, a change of layout, or a call that went together with the function around it.
+within the function, a change of layout, or a call that went together with the function around it. The gate also names a call that went in the same
+change as the decorator that kept mutmut out of the function.
+
+**A removed default or decorator** also fails at T3, because no mutant shows that it went. The gate names its function or class. A change of layout
+is no removal, and neither is a default or a decorator that went together with its parameter, its function or its class.
+
+- **A default of a parameter,** also of a lambda: `limit=None` that becomes `limit`, or a default that mutmut skips, such as `kinds=(Account, Owner)`,
+  that becomes a plain name, number or string that was a part of it, such as `kinds=Account`. Any other new default, such as `items=[]` that
+  becomes `items=None`, is no removal: the gate judges its line, as above.
+- **A decorator inside a function,** such as `@wraps(function)` above a wrapper. When mutmut still skips the function below it, the gate names that
+  whole function instead. For a class, a new or changed decorator, such as `@dataclass(frozen=True)` in place of `@dataclass`, is no removal: the
+  gate lists its line.
 
 **How the gate knows which lines run.** Before the mutants, it runs the selected tests once without a mutant, under the `coverage` package that
 mutmut brings. It ignores the coverage settings of the repository. It does this only for a T3 file with such a line. A line that it is
@@ -293,15 +307,19 @@ shop.price.x_refund__mutmut_1#c8467931
   follows a call that raised. On a line of its own, it does. A test in another process, such as `pytest -n` or a command that the test starts, runs
   no line for the gate, so its lines fail. The same can happen when another tracer takes over, such as `pytest --cov`.
 - **An entry for lines names no place.** It also covers the same statements when they come again, alone, in the same function.
-  An entry for a removed call covers the same removal again, when the call came back in the same statement.
+  An entry for a removed call covers the same removal again, when the call came back in the same statement. An entry for a removed default or
+  decorator does too, when the same one came back in the same place.
 - **A line counts as checked when a mutant changes anything in it,** except for the code that mutmut skips. So another name on such a line is
   not listed: `if user.admin and total > 5:` has mutants of `and`, `>` and `5`, but none of `user.admin`. A call, an assignment or a
   condition over several lines counts for all its lines. In `limited = isinstance(user, Account)`, only the call is compared, not `limited`.
-- **These changes in a function are never listed:** a removed line without an `isinstance()` or `len()` call, a removed default of a parameter, a
-  removed decorator inside a function, another order or name of the parameters, `else:` that becomes `finally:`, and a docstring or type hint
-  that the program reads.
+- **These changes in a function are never listed:** a removed line without an `isinstance()` or `len()` call, another order or name of the
+  parameters, `else:` that becomes `finally:`, and a docstring or type hint that the program reads.
+- **A removed decorator of a function at the top level, or in a class there, is not listed** when mutmut can mutate the function after the change.
+  Its mutants then say nothing about the decorator. Read such a change in the review.
+- **A removed default or decorator is not listed when its parameter, function or class gets another name** in the same change. Nothing then says
+  which new one takes its place.
 - **A removed call is not listed when the gate has nothing to compare with:** the file has a new name, Python cannot parse the version before the
-  change, or mutmut could not mutate the function then, for example because the same change also removes its decorator.
+  change, or mutmut could not mutate the function then for another reason than its decorator, for example because it was in an `if`.
 - **A change of layout can be listed.** When a line is split or joined, or gets brackets, next to a real change in the same function, and no
   mutant touches it, it counts as changed.
 - **Files outside the repository stay.** The gate does not clean `/tmp`, the home folder, a cache or a database between two runs. A test

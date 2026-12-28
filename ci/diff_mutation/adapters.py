@@ -38,6 +38,7 @@ class Inspection:
     code: dict = field(default_factory=dict)  # for each line, the code of its statement
     old_code: dict = field(default_factory=dict)  # the same before the change
     before: str = ""  # the text of the file before the change, or nothing when it cannot be read
+    losses: dict = field(default_factory=dict)  # for each changed unit, what it lost although no mutant shows it
     gaps: tuple = ()
     unchanged: str | None = None  # why there is nothing to judge; None when there is
 

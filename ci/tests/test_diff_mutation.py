@@ -663,6 +663,97 @@ class RemovedCallTests(unittest.TestCase):
         self.assertEqual(self.removed([("A", "f.g")], [("", "f.g")]), [])  # mutmut now skips all of f.g, and the gate names that
 
 
+class LossTests(unittest.TestCase):
+    """What a function lost although mutmut makes no mutant for it, from the code before and after a change."""
+
+    def losses(self, before, after):
+        found = mutmut_adapter.inspect("a.py", before.encode(), after.encode())
+        return [(" ".join(place), what) for unit in sorted(found.losses) for place, what, _ in found.losses[unit]]
+
+    def signature(self, before, after):
+        return [what.split()[3] for _, what in self.losses(f"def f({before}):\n    return 1\n", f"def f({after}):\n    return 2\n")]
+
+    def nested(self, before, after):
+        return self.losses(f"def f(a):\n    b = 1\n    {before}\n", f"def f(a):\n    b = 2\n    {after}\n")
+
+    def test_a_default_that_went_or_became_a_part_of_itself_is_named(self):
+        for before, after, names in (("a, b=None", "a, b", "b"), ("a, *, b=1, c=2", "a, *, b, c=2", "b"), ("a=1, /, b=2", "a, /, b", "ab"),
+                                     ("a=(A, B)", "a=A", "a"), ("a=-1", "a=1", "a"), ("a=x.y", "a=x", "a"), ("a=x.y", "a", "a"),
+                                     ("a=f(1, b='c')", "a='c'", "a"), ("*, a=(1, 2), b", "*, a, b=(1, 2)", "a")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.signature(before, after), list(names))
+
+    def test_a_default_that_stayed_is_not_named(self):
+        for before, after in (("a, b=(1, 2)", "a, b=(\n    1,  # one\n    2,\n)"), ("a=1", "a: int = (1)"), ("a='x'", 'a="x"'), ("a=1", "a=2"), ("a", "a=1"),
+                              ("a=1", "a=(1, 2)"), ("a=(1, 2)", "a=(1,)"), ("*, a=1, b=2", "*, b=2, a=1"), ("a, b=1", "a"), ("a, b=1", "a, **b")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.signature(before, after), [])  # mutmut_plan.py compares the parts of (1, 2)
+
+    def test_a_default_with_another_plain_value_is_not_named(self):
+        for before, after in (("[]", "None"), ("()", "None"), ("...", "None"), ("-1", "10"), ("-1", "0"), ("5 * 60", "300"), ("os.sep", "'/'"),
+                              ("(A, B)", "C"), ("x.y", "y"), ("(1, 2)", "12"), ("('ab', 1)", "'a'")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.signature(f"a={before}", f"a={after}"), [])  # the line of the new value shows the change
+
+    def test_a_default_belongs_to_the_function_or_the_lambda_around_it(self):
+        what = "the default of c was removed or lost a part"
+        for before, after, place in (("def g(c=1): pass", "def g(c): pass", "function f.g"), ("return lambda c=a: c", "return lambda c: c", "function f"),
+                                     ("class G:\n        h = lambda c=1: c", "class G:\n        h = lambda c: c", "class f.G"),
+                                     ("class G:\n        async def h(self, c=1): pass", "class G:\n        async def h(self, c): pass", "function f.G.h")):
+            with self.subTest(before=before):
+                self.assertEqual(self.nested(before, after), [(place, what)])
+        self.assertEqual(self.nested("return [lambda c=a: c, lambda c: 1]", "return [lambda c: 1, lambda c=a: c]"), [])
+        self.assertEqual(self.losses("class S:\n    def f(self, c=1): pass\n", "class S:\n    def f(self, c): pass\n"), [("function S.f", what)])
+
+    def test_a_decorator_that_went_from_a_definition_inside_a_function_is_named(self):
+        for before, after, place in (("@wraps(a)\n    def g(): pass", "def g(): pass", "function f.g"), ("@one\n    @two\n    class G: pass", "@two\n    class G: pass", "class f.G"),
+                                     ("@one\n    @two\n    class G: pass", "@one(1)\n    class G: pass", "class f.G"),
+                                     ("class G:\n        @staticmethod\n        def h(): pass", "class G:\n        def h(): pass", "function f.G.h"),
+                                     ("class G:\n        @one\n        def h(): pass", "class G:\n        @staticmethod\n        def h(): pass", "function f.G.h"),
+                                     ("class G:\n        @property\n        def h(): pass\n        @h.setter\n        def h(): pass",
+                                      "class G:\n        @property\n        def h(): pass\n        def h(): pass", "function f.G.h")):
+            with self.subTest(before=before):
+                self.assertEqual(self.nested(before, after), [(place, "a decorator was removed")])
+
+    def test_a_decorator_that_stayed_or_went_with_its_definition_is_not_named(self):
+        for before, after in (("@one(1, 2)\n    def g(): pass", "@one(  # note\n        1,\n        2,\n    )\n    def g(): pass"),
+                              ("@one\n    def g(): pass", "pass"), ("def g(): pass", "@one\n    def g(): pass"), ("@one\n    class G: pass", "@one\n    class G: a = 1"),
+                              # the gate lists the line of a new or changed decorator of a class
+                              ("@one\n    class G: pass", "@one(1)\n    class G: pass"), ("@one\n    class G: pass", "@two\n    @three\n    class G: pass"),
+                              # mutmut still skips all of g, and the gate names that
+                              ("@one\n    @two\n    def g(): pass", "@one\n    def g(): pass"), ("@one\n    def g(b=1): pass", "@two\n    def g(b): pass"),
+                              ("class G:\n        @property\n        def h(): pass\n        @h.setter\n        def h(): pass", "class G:\n        @property\n        def h(): pass")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.nested(before, after), [])
+
+    def test_a_call_that_went_with_the_decorator_that_kept_mutmut_out_is_named(self):
+        what = "an isinstance() or len() call was removed"
+        call = "isinstance(a, B)"
+        for before, after in ((f"{call} and b", "b"), (f"{call} and isinstance(a, C)", call), (call, "len(a)"), (f"g(len(a), {call})", "g(len(a), 1)")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.losses(f"@one\ndef f(a, b):\n    return {before}\n", f"def f(a, b):\n    return {after}\n"), [("function f", what)])
+        self.assertEqual(self.nested(f"@one\n    def g(): return {call}", "def g(): return 1"),
+                         [("function f.g", "a decorator was removed"), ("function f.g", what)])
+
+    def test_only_the_function_that_lost_a_call_is_named(self):
+        what = "an isinstance() or len() call was removed"
+        code = "{}def f():\n    def g(a): return {}\n    def h(a): return {}\n    return g, h\n"
+        for after, places in ((("isinstance(a, B)", "True"), ["function f.h"]), (("True", "isinstance(a, C)"), ["function f.g"]),
+                              (("True", "True"), ["function f.g", "function f.h"]), (("isinstance(a, C)", "isinstance(a, B)"), [])):
+            with self.subTest(after=after):
+                self.assertEqual(self.losses(code.format("@one\n", "isinstance(a, B)", "isinstance(a, C)"), code.format("", *after)),
+                                 [(place, what) for place in places])
+
+    def test_a_call_that_stayed_or_that_mutmut_shows_is_not_named(self):
+        call = "isinstance(a, B)"
+        for before, after in ((call, "isinstance(\n        a,\n        B,\n    )"), (call, "isinstance(a, C)"), (f"{call} and len(a)", f"len(a) and {call}"), ("b.len(a)", "1")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.losses(f"@one\ndef f(a, b):\n    return {before}\n", f"def f(a, b):\n    return {after}\n"), [])
+        for start in ("", "@staticmethod\n"):  # mutmut_plan.py compares the calls of a function that mutmut can mutate before and after
+            self.assertEqual(self.losses(f"{start}def f(a):\n    return {call}\n", "def f(a):\n    return 1\n"), [])
+        self.assertEqual(self.losses(f"@one\ndef f(a):\n    return {call}\n", "@two\ndef f(a):\n    return 1\n"), [])  # the gate names all of f
+
+
 class ReportTests(unittest.TestCase):
     def test_text_of_the_change_cannot_add_markup(self):
         self.assertEqual(report.cell("a|b <img> `c`\n::error::"), "<code>'a&#124;b &lt;img&gt; `c`\\n::error::'</code>")
