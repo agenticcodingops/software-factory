@@ -4,7 +4,7 @@ Use this page to move a running server to a later release. Placeholders are the 
 [Values you will use](first-install.md#values-you-will-use). Three more:
 
 - `<new-tag>` and `<new-sha>`: the release you want to install. `<release-tag>` and `<release-sha>` are the one you have now.
-- `<vm-id>` and `<host-dns-name>`: as at the top of [Live checks](live-checks.md).
+- `<vm-id>` and `<host-dns-name>`: see [Words that all pages use](README.md#words-that-all-pages-use).
 
 **Nobody has done an upgrade on a real server yet.** This page comes from the code and its tests. When a step behaves
 differently, stop and report it. [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback) is
@@ -18,19 +18,19 @@ no longer possible and `ph-ops` may only stop the server. The run of step 4 and 
 be approved more than 150 minutes before `shutdown_time`.
 
 **Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day (not
-with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day)).
+with [`always_on`](always-on.md)).
 
 **From step 4 until step 7 is done, the server makes no backup.** The last one is from just before the upgrade. A stop in that time opens
 the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while the server is on, and do no important work before step 7 is done.
 
 **Do not change the provider of Hermes between step 4 and step 7.** v0.10.1 and older releases know only OpenAI. If Hermes uses
 Azure OpenAI or Anthropic, the host refuses a rollback to them until you
-[go back to OpenAI](first-deploy.md#change-the-provider-of-hermes), steps 3 and 4. It refuses an upgrade to them too. Before
+[go back to OpenAI](change-settings.md#change-the-provider-of-hermes), steps 3 and 4. It refuses an upgrade to them too. Before
 such an upgrade, also do step 5: v0.10.1 and older releases do not remove the old key from the files of Hermes.
 
 **Does Hermes use `gpt-5-mini` from OpenAI?** This was the example up to v0.11.0. OpenAI shut the model down on
 11 December 2026, and an upgrade keeps your old setting. Change `hermes_model` before step 1, for example to `gpt-6.1-terra`:
-see [Change a host setting later](first-deploy.md#change-a-host-setting-later). Azure OpenAI still has `gpt-5-mini`.
+see [Change a host setting later](change-settings.md#change-a-host-setting-later). Azure OpenAI still has `gpt-5-mini`.
 
 **Do not turn off the [budget webhook](first-install.md#install-without-the-budget-webhook) before step 7 is done**, if you come from
 v0.11.0 or older. These releases do not know `budget_webhook`, and they need the line `alert_application` in
@@ -85,9 +85,9 @@ stored earlier because `ph-deploy` of a release older than v0.12.0 refuses a ser
 
    **One exception: a new input of `ph-deploy.yml`, such as `vm_size`.** Add it only after [step 7](#7-finalize). Until then, GitHub refuses every
    `ph-deploy` run whose file passes an input that the release in its `uses:` line does not know. The steps are in
-   [Add the input to an existing installation](first-deploy.md#add-the-input-to-an-existing-installation).
+   [Add the input to an existing installation](change-size.md#add-the-input-to-an-existing-installation).
 7. If you come from v0.10.1 or earlier, look at `vm_size` in `config/host-<target>.tfvars.json`. The new release refuses every size that is not in the
-   families Basv2, Dasv5 and Easv5 ([Change the size](first-deploy.md#change-the-size)). `null` and no `vm_size` are fine. If yours is another
+   families Basv2, Dasv5 and Easv5 ([Change the size](change-size.md)). `null` and no `vm_size` are fine. If yours is another
    size, stop here and report it: nobody has tried an upgrade that also changes the family.
    If somebody changed the size of the server in the Azure portal, set `vm_size` to that size first. Otherwise the run of the upgrade changes it back,
    and the server is off for some minutes. `ph-plan` shows this in a line that begins with `VM size:`.
@@ -185,7 +185,7 @@ the same release, but Azure refuses them at each release until you add them to `
 
 ## 4. Upgrade the server
 
-1. Start the server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. An upgrade also
+1. Start the server with [`ph-power`](start-and-stop.md#start-it) if it is off. An upgrade also
    works on a server that is off, but the run then turns it off again, and you cannot look at the applications in step 5.
 2. Check the [free space](live-checks.md#data-disk-free-space).
 3. Dispatch, and approve the `production` review:
@@ -297,7 +297,7 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
    `finalize_handoff: complete`. The issue `owner-trust-step: <target>` closes. For a refusal, see the table in
    [C5](live-checks.md#c5-finalize-the-upgrade).
 2. Read the tags again as in step 1. Expected: `sf-approved-sha` is `<new-sha>`, and there is no `sf-recovery-sha`.
-3. Make a new backup now: dispatch [`ph-power` with `action=start`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), also when the
+3. Make a new backup now: dispatch [`ph-power` with `action=start`](start-and-stop.md#start-it), also when the
    server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, the next `ph-ops` run closes it. If its text has no
    `Failed at` time (v0.11.0 or earlier wrote it), close it yourself after the green run. An issue `dead-man`
    closes after the next time a workflow stops the server.
@@ -310,9 +310,9 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 
 5. Only if the server was installed with v0.11.0 or earlier, and you have not run this command on a later release yet: run
    `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host` once. It gives the server its
-   [reboot time for security updates](first-deploy.md#the-server-can-reboot-at-night), and the check that no backup, restore or
+   [reboot time for security updates](automatic-updates.md#the-server-can-reboot-at-night), and the check that no backup, restore or
    upgrade runs at that time. It also turns on the [daily update of Docker and
-   Tailscale](first-deploy.md#docker-and-tailscale-update-by-themselves). An upgrade does not do this.
+   Tailscale](automatic-updates.md#docker-and-tailscale-update-by-themselves). An upgrade does not do this.
 
 With more than one target, do steps 4 to 7 for each target before step 8.
 
@@ -330,3 +330,5 @@ From now on, `<release-tag>` and `<release-sha>` mean the new release on every p
 
 > **Report back (upgrade)** ([without private names](README.md#how-to-report)): the date and time of both runs, their `mode:`, `tags:` and `journal:` lines, how long the upgrade run took, and every
 > step that behaved differently.
+
+[Operator pages](README.md) · [All documentation](../README.md)

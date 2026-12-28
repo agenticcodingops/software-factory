@@ -1,7 +1,7 @@
 # Teardown: removing the host
 
 Use this when you want to stop paying for the host. Placeholders are the ones in
-[Values you will use](first-install.md#values-you-will-use).
+[Values you will use](first-install.md#values-you-will-use) and in [Words that all pages use](README.md#words-that-all-pages-use).
 
 To use a backup after the host is gone, see [Restore](restore.md). Do it soon: a backup
 can be [gone 45 days after it was made](restore.md#find-and-download-the-backup).
@@ -327,3 +327,5 @@ The second half of that line names the path for a release with #123 and #124; in
 the `phase=restore` step refuses as described above. Write down the `final backup <backup-id>`
 line in case you destroy within 24 hours.
 Do not pass `confirm_destroy` or `backup_receipt` with `park`; it refuses them.
+
+[Operator pages](README.md) · [All documentation](../README.md)

@@ -319,7 +319,7 @@ If your earlier `ph-deploy` runs needed `-f override_cost=true`, add it to **eve
 Azure has a forecast. Without it a run stops with `cost-authz` ([B4](first-deploy.md#b4-when-the-run-stops)).
 
 Each run below that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
-that date. This is the [server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
+that date. This is the [server's expiry date](renewals.md#renew-the-servers-expiry-date).
 
 ### C1. Finalize the first install
 
@@ -579,8 +579,8 @@ apps are away. Tests in the repository can only imitate Azure.
 This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While the bigger size runs, the VM costs twice as much
 ([the price](cost.md#budget-for-a-bigger-server)).
 
-1. Do steps 1 and 2 of [Change the size](first-deploy.md#change-the-size): the quota, and the list `allowed_vm_sizes` with both sizes.
-2. Start the server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Then look at it:
+1. Do steps 1 and 2 of [Change the size](change-size.md): the quota, and the list `allowed_vm_sizes` with both sizes.
+2. Start the server with [`ph-power`](start-and-stop.md#start-it) if it is off. Then look at it:
 
    ```sh
    tailscale ssh admin@<host-dns-name> nproc
@@ -598,7 +598,7 @@ This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While th
    ```
 
    The first number is what the page answers normally. `000`, or a number that starts with `5`, means that the apps are away.
-4. Do [step 3](first-deploy.md#3-change-it) of the same page with `vm_size=Standard_B8as_v2`. Before you approve, write down the cost lines from the summary.
+4. Do [step 3](change-size.md#3-change-it) of the same page with `vm_size=Standard_B8as_v2`. Before you approve, write down the cost lines from the summary.
 
    Expected: the run is green, with these lines:
 
@@ -625,14 +625,14 @@ This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While th
 7. Do the commands of step 5 again. Expected: `4`, and `Standard_B4as_v2`. Then stop the second terminal with Ctrl+C.
 8. In `size-change.txt`, find the times when the apps were away. Each run can have two: a short one for the backup, and one for the size.
 
-If a run stops with `resize-failed`, do [what the text says](first-deploy.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
+If a run stops with `resize-failed`, do [what the text says](change-size.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
 
 > **Report back (size)** ([without private names](README.md#how-to-report)): the date and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
 > cost lines, and for how long the apps were away in each run.
 
 ## Miss one nightly backup on purpose
 
-**When.** Only for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day), after it has made its nightly backup by
+**When.** Only for a server with [`always_on`](always-on.md), after it has made its nightly backup by
 itself for some nights. Nobody has run this check yet.
 
 **What it proves.** When the nightly backup does not run, `ph-ops` sees it and takes the backup itself. There is no alert if the first
@@ -709,7 +709,7 @@ Do not start this check during an upgrade that is not finalized, a restore or a 
 | No new backup in the afternoon of the next day | Read the lines in the `ph-ops` section of the Status issue. `catch-up backup: skipped: an operation on the host is not finished`, or `catch-up backup: deferred: per-run budget`: the next run tries again. With any other text, do step 6 and report it |
 | The issue `backup-failed: <target>` | The backup by `ph-ops` failed. Do step 6, then what [Alert issues](alerts.md#do-something-soon) says |
 | The issue `dead-man: <target>` is still open in the afternoon of the next day | Do step 6. The next `ph-ops` run closes the issue when the backup is good. If not, report it |
-| No new backup some minutes after step 6, and the server did not restart | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) with `action=start`, which takes a backup and starts the apps, and report it |
+| No new backup some minutes after step 6, and the server did not restart | Run `tailscale ssh admin@<host-dns-name> -t sudo systemctl status paperclip-hermes-backup.service`. While it says `activating`, wait. Otherwise start [`ph-power`](start-and-stop.md#start-it) with `action=start`, which takes a backup and starts the apps, and report it |
 
 Do step 6 in every case. While the timer is off, no nightly backup runs, and `ph-ops` takes one only every 26 hours or later.
 
@@ -795,7 +795,7 @@ upgrade that is not finalized, a restore, a move or a teardown.
 
    **Releases up to v0.11.0 are weaker.** Test 1 always says `unavailable` there. Test 8 fails in the first 4 to 5 days after a deployment. The Status issue
    has only the part of the job that ended last. Test 6 tests nothing. Test 7 says `subscription budget accepts BillingMonth`, but it did not ask Azure.
-   Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](first-deploy.md#2-allow-the-sizes-once).
+   Test 7 also fails there on a healthy server if the host file has [`allowed_vm_sizes`](change-size.md#2-allow-the-sizes-once).
 5. Look at the protection of one real backup. Do items 1 to 3 of [Find and download the backup](restore.md#find-and-download-the-backup), then:
 
    ```sh
@@ -889,3 +889,5 @@ are not steps of this page, and when they are due. Nobody has run them.
 | Key-rotation restore, and restore with rebuild | `ph-restore phase=restore` after a change of the backup key, and on a rebuilt server | The workflow stops while `restore.STAGED_FETCH` is off (#123). Do not change the backup key (`age-key --rotate`) before that |
 | P13 | A vault move between two real subscriptions | Only before you move the vault. This guide has no such step |
 | P23 | The merge gate resists the machine user | Only if you gave `--machine-user` in [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets). Then do the test in the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md) before that account opens pull requests |
+
+[Operator pages](README.md) · [All documentation](../README.md)

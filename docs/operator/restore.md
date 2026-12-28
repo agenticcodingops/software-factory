@@ -14,8 +14,8 @@ Stop and report when a step behaves differently.
 ([#123](before-flags.md#123-staged_fetch)). `sf-bootstrap.sh restore-assist` serves only that workflow, so
 you do not need it here.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the top of
-[Live checks](live-checks.md). This page adds:
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use). This page adds:
 
 - `<key-file>`: the file with your backup key, from step
   [A9](first-install.md#a9-create-the-backup-key-age-key). You also need its passphrase.
@@ -26,7 +26,7 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 
 | What happened | Can this release do it? | What to do |
 | --- | --- | --- |
-| The VM is off | Yes | Nothing is lost. [Start it](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) with `ph-power` |
+| The VM is off | Yes | Nothing is lost. [Start it](start-and-stop.md#start-it) with `ph-power` |
 | An upgrade went wrong less than 24 hours ago | Yes | Roll back first: [C3](live-checks.md#c3-roll-back-inside-the-recovery-window). It does not need the backup key |
 | **Case 1.** The VM is gone, the data disk was kept | Only from a backup, on a **new** server | [Make a replacement server](#cases-1-and-2-make-a-replacement-server), then [restore](#restore-a-backup-on-a-running-server) |
 | **Case 2.** The VM and the data disk are gone | Only from a backup, on a **new** server | the same |
@@ -150,7 +150,7 @@ You install the release that **made the backup**. A kit only restores a backup o
    ([how](first-deploy.md#b4-when-the-run-stops)), and go on with step 3. Delete the `"ops"` entry (step 4) in the same
    pull request, before you run `trust`. Otherwise `trust` can refuse with `Stale ops SHAs`. If the release is v0.10.1 or earlier and your
    `.github/workflows/ph-deploy.yml` passes `vm_size`, remove both `vm_size` parts in that pull request too, or GitHub refuses the
-   first run. [Add them again](first-deploy.md#add-the-input-to-an-existing-installation) after the next finished upgrade.
+   first run. [Add them again](change-size.md#add-the-input-to-an-existing-installation) after the next finished upgrade.
 2. Make sure that the old server is off and stays off. **Two servers must never work on the same restored data:** the
    agents on both would do the same work, also when messaging is off. **On your computer:**
 
@@ -261,7 +261,7 @@ You install the release that **made the backup**. A kit only restores a backup o
    - in item 2, copy `config/host-<target>.tfvars.json` to `config/host-<new-target>.tfvars.json`, and
      change `name` and `resource_group_name`. Keep the other values, above all `apps`. If the file has `"always_on": true`,
      write `false` there in the new file. Otherwise the install stops with `always-on-too-early`.
-     [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished, with a new branch name in place of
+     [Switch it on](always-on.md#switch-it-on) again when the restore is finished, with a new branch name in place of
      `chore/always-on` if you used that name before. If `<release-tag>` is v0.11.0 or older and the file has `"budget_webhook": false`,
      delete that line in the new file: these releases always install the budget webhook. They also need a valid line
      `alert_application`, or the first deploy stops with `terraform-failed`. If the line is missing, take it from the git history of the old
@@ -397,7 +397,7 @@ server. Nobody has tried this on a real server.
      server, and with `--apply`. It prints four lines that start with `Preserving existing <old-target>/`, and it does not change the four workflows.
 
    Then run the last command of item 1 again. Expected: the four `ops` lines are there, with `@<now-sha>`.
-8. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
+8. **Only for the same release:** start the old server with [`ph-power`](start-and-stop.md#start-it), and wait
    until the run is green. Open Paperclip and Hermes, sign in, and look at your data. **Then you are finished.** Leave the new server off,
    locked and fenced. If you did item 7, no workflow watches the new server: only its lock and its status keep it off.
 9. **Only for an older release, and only if the four workflows in item 1 do not name `<old-sha>`,** because you moved them in an
@@ -479,7 +479,7 @@ server, take a backup by hand and restore that file on a new target:
 has measured how long; allow half a day, and begin early.
 
 **The backup also brings back the provider of Hermes and its key, from the time of the backup.** A backup from before a
-[change of provider](first-deploy.md#change-the-provider-of-hermes) returns the old provider. If you revoked that
+[change of provider](change-settings.md#change-the-provider-of-hermes) returns the old provider. If you revoked that
 key, Hermes does not answer until you set a new one in [step 7](#7-check-and-put-it-back-into-service).
 
 ### 1. Prepare
@@ -507,7 +507,7 @@ key, Hermes does not answer until you set a new one in [step 7](#7-check-and-put
    ([part 7](#7-check-and-put-it-back-into-service), item 5).
 
    Azure still turns the VM off at `shutdown_time`, and the nightly backup starts 45 minutes before that.
-   Be ready before then. **With [`always_on`](first-deploy.md#run-the-server-24-hours-a-day), Azure does not turn it off.** Only
+   Be ready before then. **With [`always_on`](always-on.md), Azure does not turn it off.** Only
    the Azure budget can still stop it, so do not leave the work half done. Dispatch no other workflow for this target until the end, except where this page
    says so.
 2. Start the server, also if it is on already, and wait until the run is green:
@@ -761,7 +761,7 @@ costs money day and night.
    `azure-openai-api-key` or `anthropic-api-key`. Take the one of the provider that the backup brought back.
    Hermes reads the new key when step 4 starts it again. If you use the coding
    agent in Paperclip, replace the token in its GitHub connection too
-   ([Renew the GitHub token](first-deploy.md#renew-the-github-token), step 3).
+   ([Renew the GitHub token](renewals.md#renew-the-github-token), step 3).
 4. Messaging is off after a restore, so that two servers never answer in the same chat. If the old server is
    gone, or is off and locked, or you restored on the same server, turn it on:
 
@@ -793,3 +793,5 @@ costs money day and night.
 > **Report back (restore)** ([without private names](README.md#how-to-report)): the case, the `name` and `kit` of the backup, the start and end time, the two
 > last lines of the restore, the results of item 1, the date and time of the `ph-power` run, and every step that
 > behaved differently.
+
+[Operator pages](README.md) · [All documentation](../README.md)

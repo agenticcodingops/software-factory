@@ -6,8 +6,8 @@ target, check the issue that each one opens, and then clear it.
 **Not yet run live.** This page was written from the code and its offline tests. Nobody has run it
 against real Azure. If a step behaves differently, stop and report what you saw.
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the
-top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just started.
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use). `<run-id>` is the ID of the run you just started.
 
 ## Before you start
 
@@ -109,7 +109,7 @@ if the only problem in the `ph-ops` section of `Status` is `Azure has no cost fo
 6. Clean up. As `<machine-user>`, create a new normal token that expires well after 7 days, for example in 30 days, and
    repeat steps 2 to 4 with it. If you use the coding agent in Paperclip, also replace the token in
    Paperclip's GitHub connection, as in
-   [Renew the GitHub token](first-deploy.md#renew-the-github-token). Expected: the issue is `closed`, with the text
+   [Renew the GitHub token](renewals.md#renew-the-github-token). Expected: the issue is `closed`, with the text
    `Resolved by the workflow's authoritative state check.`
 7. The running services keep the token they started with, and a closed alert does not prove that they
    use the new one. Run the `ph-power` start from [Before you start](#before-you-start), step 3, again.
@@ -276,3 +276,5 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
 
 > **Report back (D3)** ([without private names](README.md#how-to-report)): the date and time of the cancelled run, the monitor run and the new `ph-ops` run, the
 > title of the issue and its key, and whether a `stop-outstanding` issue appeared.
+
+[Operator pages](README.md) · [All documentation](../README.md)

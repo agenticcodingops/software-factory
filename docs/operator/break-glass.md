@@ -3,17 +3,17 @@
 Use this page when you cannot reach the server, or when you lost a login. Work from top to bottom and stop at
 the first thing that helps. **Nobody has run these steps on a real server yet.**
 
-Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and at the top of
-[Live checks](live-checks.md).
+Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use) and in
+[Words that all pages use](README.md#words-that-all-pages-use).
 
 **You have time.** The workflows reach the server through Azure, not through your tailnet. So the backups, the
 daily stop and `ph-power` go on while you are locked out. A server with
-[`always_on`](first-deploy.md#run-the-server-24-hours-a-day) has no daily stop: it runs on until you stop it with `ph-power`, or until its
+[`always_on`](always-on.md) has no daily stop: it runs on until you stop it with `ph-power`, or until its
 expiry date or a cost limit.
 
 ## First, look for a simple cause
 
-1. Is the VM on? Start it with `ph-power` ([command](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)).
+1. Is the VM on? Start it with `ph-power` ([command](start-and-stop.md#start-it)).
 2. On your computer, run `tailscale status`. It must show your computer with `<tailnet-login>`, and the server.
 3. Does Tailscale print a link when you connect? Open it and sign in. The server asks for a new sign-in after
    at most 12 hours. That is normal.
@@ -153,3 +153,5 @@ the instance repository, and reject every run that waits for approval.
 4. Check that the backup key file and its passphrase open
    ([A9](first-install.md#a9-create-the-backup-key-age-key)).
 5. Write down `<vm-id>`. With it, the run command above works from any computer with your Azure login.
+
+[Operator pages](README.md) · [All documentation](../README.md)

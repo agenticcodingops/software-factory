@@ -718,3 +718,5 @@ workflow can work with this target again.
 
 > **Report back:** the step where something was different, the command and its message. Remove your IDs first
 > ([how](README.md#how-to-report)). A report that everything worked helps too: this page is untested.
+
+[Operator pages](README.md) · [All documentation](../README.md)

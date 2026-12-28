@@ -49,14 +49,14 @@ log does not have the cause either. Use the name of the check.
 | --- | --- |
 | `REFUSED: ...` from `sf-bootstrap.sh` (`"$B"`) | The step of [First install](first-install.md) that you are in. For `trust`: [When `trust` stops](first-install.md#when-trust-stops). For `age-key`: the end of [A9](first-install.md#a9-create-the-backup-key-age-key) |
 | `ph-deploy` is red | [Reasons of a stopped run](first-deploy.md#reasons-of-a-stopped-run). At the end of the first run of an install, `operator-secrets-required` is expected |
-| `ph-deploy` is red with `resize-failed` | [If the run stops with `resize-failed`](first-deploy.md#if-the-run-stops-with-resize-failed). **The server can be off** |
+| `ph-deploy` is red with `resize-failed` | [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed). **The server can be off** |
 | `terraform-failed` | [Find the reason that Azure gave](first-deploy.md#find-the-reason-that-azure-gave) |
 | `ph-teardown` is red | [Destroy](teardown.md#destroy-the-host) or [park](teardown.md#park-instead-of-destroy), the table after the steps. With `NOTICE URGENT`: [After an unprotected-disk notice](teardown.md#after-an-unprotected-disk-notice), and nothing else before that |
 | `ph-selftest` is red | [Run the self-tests](live-checks.md#run-the-self-tests), the table at its end |
 | `ph-restore`, `ph-move` or `ph-vault-move` is red | Parts of these are [switched off](../site/limits.md#what-it-does-not-do-yet). To get data back: [Restore](restore.md) |
 | An issue with the label `ops-alert` | [Alert issues](alerts.md): what each one means, and whether it closes by itself |
 | A mail or an issue about cost | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
-| The server is off | [The issue `host-off`](cost.md#the-issue-host-off-target), then [start it again](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) (the end of B6) |
+| The server is off | [The issue `host-off`](cost.md#the-issue-host-off-target), then [start it again](start-and-stop.md#start-it) |
 | The server is on, but no page opens, or you cannot sign in | [Break glass](break-glass.md#first-look-for-a-simple-cause): begin with the simple causes |
 | The server or its data is gone or bad | [Restore](restore.md#which-case-is-yours) |
 | A reason that none of these pages has | [Other reasons](#other-reasons), below |
@@ -74,7 +74,7 @@ log does not have the cause either. Use the name of the check.
 | `target-not-active`, `target-fenced` | the `status` in `config/targets/<target>.json` does not allow this run | do what the text of the message says. A fenced server must stay off |
 | `invalid-request: no VM`, from `ph-power` | Azure has no VM for this target. It was never created, or a teardown removed it | nothing to start. To install: [First deploy](first-deploy.md) |
 | `stop-failed`, from `ph-teardown` | Azure did not confirm that the server is off. Nothing was deleted. **The server can be on, and you pay for it** | read the lines after it: the run can try once more. Then dispatch the teardown again |
-| `VM size: stop-failed ...` or `VM size: start-failed ...`, from `ph-deploy` | Azure did not confirm the stop or the start during a size change | the run ends with `resize-failed`: [the steps](first-deploy.md#if-the-run-stops-with-resize-failed) |
+| `VM size: stop-failed ...` or `VM size: start-failed ...`, from `ph-deploy` | Azure did not confirm the stop or the start during a size change | the run ends with `resize-failed`: [the steps](change-size.md#if-the-run-stops-with-resize-failed) |
 | `host-status-unavailable`, from `ph-teardown` | the run could not read the state of the server. Nothing was planned or deleted | dispatch again once. If it comes back, report it |
 | `urgent-marker-unavailable`, from `ph-teardown` | the run could not open its warning issue on GitHub. Nothing was deleted, but the server, if there still is one, is off: **the applications are away**. In v0.12.0 and older the message says `nothing was changed`, but the server is off there too | dispatch the teardown again |
 | `fingerprint-missing`, from `ph-rotate-age` | `age_recipient` or `age_fingerprint` is missing in `config/instance.tfvars.json` on `main` | [A9](first-install.md#a9-create-the-backup-key-age-key) writes both, and [A12](first-install.md#a12-commit-the-instance-configuration) brings them to `main` |
@@ -86,7 +86,7 @@ A check that failed stands in the `Status` issue as `<check>: failed: <cause>`, 
 
 | Check | What to do |
 | --- | --- |
-| `start` | Azure did not show the server as running within ten minutes. Start [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) again once. If it fails again, look for the [reason that Azure gave](first-deploy.md#find-the-reason-that-azure-gave) |
+| `start` | Azure did not show the server as running within ten minutes. Start [`ph-power`](start-and-stop.md#start-it) again once. If it fails again, look for the [reason that Azure gave](first-deploy.md#find-the-reason-that-azure-gave) |
 | `host services` | the server is on, but its applications did not start. Run the same `ph-power` command again: it also works on a running server. If it fails again, report it |
 | `stop` | the server may still be on. Do what [`stop-outstanding`](alerts.md) says |
 | `re-mint` | the server did not get a new credential for its backups. The next `ph-ops` run tries again. If it stays for a day, report it |
