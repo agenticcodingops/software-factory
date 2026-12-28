@@ -53,7 +53,8 @@ If you want to check the kit archive of a release yourself, see [Verify a kit ar
 
 ### Use only the checks for pull requests
 
-These work in any repository. You do not have to install the product.
+These work in any repository. You do not have to install the product. The [consumer template](../templates/consumer/README.md)
+sets up most of them together. No other repository has used it yet.
 
 | The check fails when | Read |
 | --- | --- |
@@ -61,6 +62,7 @@ These work in any repository. You do not have to install the product.
 | no changed test fails on the old code | [Red then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) |
 | a required job was skipped or is missing | [sf-required](../gates/required/README.md) |
 | the tests do not notice a fault in changed Python, JavaScript or TypeScript code | [Diff mutation](../ci/diff-mutation.md) |
+| a new deployment does not work: it also rolls it back once | [Post-deploy verification](post-deploy.md) |
 
 The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change is, by the paths that it touches.
 
@@ -74,7 +76,6 @@ The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change
 | [Setup](site/setup.md) | Prepare a computer to run the checks and the container tests |
 | [CI, local checks and releases](ci.md) | Each check, how a release is made, and the settings of this repository |
 | [Gate result](gate-result.md) | Read the suite counts and verify which CI run produced them |
-| [Post-deploy verification](post-deploy.md) | Verify the deployed digest and check the rollback result |
 | [Before a flag is turned on](operator/before-flags.md) | The live checks that a switched-off feature still needs |
 
 ### Decisions
@@ -93,7 +94,6 @@ The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change
 | [Bootstrap](../hosting/paperclip-hermes/bootstrap/README.md) | The script that connects GitHub, Azure and Tailscale |
 | [Workflow tools](../hosting/paperclip-hermes/tools/README.md) | The Python code behind every workflow |
 | [Terraform](../hosting/paperclip-hermes/terraform/README.md) and the [host agent](../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md) | The Azure and Tailscale resources, and the first start of a server |
-| [Consumer CI template](../templates/consumer/README.md) | Set up checks for an application repository |
 | [Instance template](../templates/instance/README.md) | The private repository that each user gets |
 | [Rulesets](../hosting/paperclip-hermes/rulesets/README.md) and [Actions policies](../hosting/paperclip-hermes/actions-policies/README.md) | GitHub settings that protect a branch and limit workflows |
 | [Renovate](../renovate/README.md) | Automatic updates of versions |

@@ -328,7 +328,8 @@ Its main files:
 
 `source_repo` and `release_sha` are recorded on the first `init`; later runs refuse a different
 `--source-repo`. The workflows read every file at the commit on `main`, never from your laptop,
-so a local change has no effect until it is merged.
+so a local change has no effect until it is merged. To change the release during the install, see
+[Change to a later release before A8](#change-to-a-later-release-before-a8).
 
 Bootstrap never runs Git. It reads and writes plain files in `<instance-dir>` (for example
 `bootstrap.json`, `config/instance.tfvars.json`, `config/receipts/*.json`), and it changes the
@@ -750,6 +751,65 @@ rm "$SF_INSTANCE_DIR/cost-query.json"
 ```
 
 With a typing mistake in the file, `trust` refuses `cost-query.json is not valid JSON: line <n>, column <n>. ...`.
+
+#### Change to a later release before A8
+
+Use this only when a new release is published after A3, and before you run `trust` with `--apply` in A8. If you have not done
+[A4](#a4-make-the-instance-directory-a-working-copy) yet, do it first: item 3 needs the working copy. Azure and Tailscale
+trust nothing yet, so there is nothing to undo there. Leave the pull requests that you merged as they are.
+After A8 this is not enough: use the steps in [When the run stops](first-deploy.md#b4-when-the-run-stops) or, for a finished install,
+[Install a later release](upgrade.md). Nobody has done this on a real instance yet.
+
+`init` with a new `--release-sha` does **not** change the ten callers that are on `main`. It prints a `NOTICE` that names them.
+So move them first.
+
+1. In the public checkout, get the new release, as in A1:
+
+   ```sh
+   git fetch --tags
+   git checkout <new-tag>
+   git rev-parse '<new-tag>^{commit}'
+   gh release verify <new-tag> --repo <source-repo>
+   ```
+
+   The third command prints `<new-sha>`. Stop if the last command shows another SHA or fails. If the Actions policy of `<org>` allows only
+   selected actions, allow `<source-repo>/.github/workflows/*@<new-sha>` too.
+2. Look at the changes of the template: `git diff <release-tag> <new-tag> -- templates/instance`. If a file outside `schemas/` changed,
+   make the same change in item 3, but keep each `uses:` line until the command there changes it.
+3. Change the files in one pull request:
+
+   ```sh
+   cp templates/instance/schemas/*.json <instance-dir>/schemas/
+   cd <instance-dir>
+   git fetch origin
+   git switch --no-track -c chore/release-<new-tag> origin/main
+   for f in .github/workflows/ph-*.yml; do
+     sed -i.bak -E 's|(uses: <source-repo>/\.github/workflows/ph-[a-z-]+\.yml)@[0-9a-f]{40} # v[0-9.]+$|\1@<new-sha> # <new-tag>|' "$f"
+     rm "$f.bak"
+   done
+   sed -i.bak 's|#<release-tag>"|#<new-tag>"|' renovate.json && rm renovate.json.bak
+   git add .github/workflows renovate.json schemas
+   git diff --cached --stat
+   ```
+
+   Expected: ten `ph-*.yml` files and `renovate.json`, with one changed line each, and perhaps files in `schemas/`. If you changed another
+   file because of item 2, add it by its name: `git add <file>`. Do not use `git add -A` here, and do not add `config/instance.tfvars.json`:
+   your values of A5 are not ready for `main`.
+4. Commit and push:
+
+   ```sh
+   git commit -m "chore: move to <new-tag>"
+   git push origin chore/release-<new-tag>
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/release-<new-tag> --fill
+   ```
+
+   Expected: `ph-plan` is green and says `nothing planned: main names no target yet`. [Review and merge](#review-and-merge). The merge starts a
+   run of `ph-deploy` that stops with `default-target-missing`: close its issue. Then run `git switch main && git pull`.
+5. Do all of [A3](#a3-create-the-instance-repository-init) again with `<new-sha>`. This time `init` opens one pull request, which changes only
+   `sf-bootstrap-probe.yml`. There must be no `NOTICE` that names callers.
+6. If `config/instance.tfvars.json` has the key `workflow_refs`, delete that key with its whole value, and nothing else. Then run the
+   `settings` command of [A5](#a5-fill-in-the-instance-configuration) again, first dry, then with `--apply`. Expected: six `SET` lines with `@<new-sha>`.
+7. Go on with [A6](#a6-probe-the-workflow-refs-oidc-probe). From now on, `<release-tag>` and `<release-sha>` mean the new release on every page.
 
 ### A8. Create the vault and identities (`trust`)
 

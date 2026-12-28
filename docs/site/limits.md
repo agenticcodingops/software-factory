@@ -116,7 +116,6 @@ All of these were open on 2026-12-28. The link shows the state now.
 | [284](https://github.com/agenticcodingops/software-factory/issues/284) | The restore of an old backup after a change of the backup key, and a vault move, must be proven on real Azure |
 | [248](https://github.com/agenticcodingops/software-factory/issues/248) | Find out if Azure really deletes a protected backup after 45 days |
 | [304](https://github.com/agenticcodingops/software-factory/issues/304) | With Azure OpenAI and a GPT-6 model, the tools of Hermes may not work |
-| [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |
 | [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: the rest of the documentation |
 | [12](https://github.com/agenticcodingops/software-factory/issues/12) | Tracking issue. WP10 and WP12 to WP16 are tracked outside this repository |
 

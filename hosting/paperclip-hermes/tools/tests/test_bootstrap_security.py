@@ -282,6 +282,9 @@ class BootstrapSecurityTests(unittest.TestCase):
                         return {}
                     if path.endswith('pending_deployments'):
                         return [{'environment': {'name': e}, 'reviewers': [{'id': 1}]} for e in ('production', 'restore')]
+                    if path.startswith('repos/sample/instance/contents/.github/workflows/ph-'):
+                        name = path.partition('/contents/')[2].partition('?')[0]
+                        return {'content': base64.b64encode(files[name].encode()).decode()}
                     self.fail(path)
                 with patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'put_file', side_effect=lambda p, c, **kw: files.update({p: c})), patch.object(self.app, 'publish_files'), patch.object(self.app, 'setting'), patch.object(self.app, 'check_environments'), patch.object(self.app, 'probe_metadata', return_value={'id': 1}), patch.object(self.app, 'release_for_sha', return_value='v1.0.0'), patch.object(self.app, 'template_reusables'):
                     self.app.init()

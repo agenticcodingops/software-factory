@@ -325,6 +325,8 @@ Do this on the same day or soon after. Until then Azure and Tailscale still trus
    `@<release-sha>`: under `plan`, `deploy`, `mint` and `ops`.
 2. Do items 3 to 6 of [step 2](#2-let-azure-and-tailscale-trust-the-new-release) again. Expected: `config/tailnet/federation.json` has only the four new entries.
 3. If you added an entry to the Actions policy in step 1, remove the old one now.
+4. The next time that you run `init`, for example to add a reviewer, add `--release-sha <new-sha>` once. `bootstrap.json` still names the
+   old release, and only `init` with this option changes it. Without it, `init` checks and probes the old release.
 
 From now on, `<release-tag>` and `<release-sha>` mean the new release on every page of this guide.
 

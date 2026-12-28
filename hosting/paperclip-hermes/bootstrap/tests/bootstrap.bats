@@ -1624,6 +1624,16 @@ PY
   grep -E -- '--method PUT repos/sample/instance/contents/\.github/workflows/ph-restore\.yml' "$CALLS"
   grep -E -- '--method PUT repos/sample/instance/contents/\.github/CODEOWNERS' "$CALLS"
   template_branch .github/workflows/ph-deploy.yml
+  # The caller of the other release is named, and only that one.
+  [[ "$output" == *"NOTICE init does not change these callers on main, and they do not call the release v1.0.0 ($(printf 'a%.0s' {1..40})): ph-deploy.yml. Azure"* ]]
+}
+
+@test 'init names no caller when all callers on main call the recorded release' {
+  forget_source
+  run reviewed_boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Reviewer gates verified'* ]]
+  [[ "$output" != *'init does not change these callers'* ]]
 }
 
 # The first template file init checks; the race adds it to main just after that check is served.

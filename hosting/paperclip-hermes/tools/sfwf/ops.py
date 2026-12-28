@@ -2212,8 +2212,9 @@ def projected_cost(run, start, end, credit, key="ops"):
     except NoForecast as exc:
         run.failed = True
         run.finding("cost-forecast", str(exc) + ". Evaluation failed closed.", key)
-    except Exception:
+    except Exception as exc:
         run.failed = True
+        run.lines.append("why the cost forecast failed: " + cause(exc))
         run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.", key)
     else:
         for kind in ("cost-forecast", "cost-authz"):
@@ -2314,7 +2315,8 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.finding("cost-authz", "Cost Management authorization failed; evaluation failed closed.")
             run.failed = True
             return
-        except Exception:
+        except Exception as exc:
+            run.lines.append("why the cost could not be read: " + cause(exc))
             run.finding("cost-forecast", "Cost response malformed or unavailable; evaluation failed closed.")
             run.failed = True
             return

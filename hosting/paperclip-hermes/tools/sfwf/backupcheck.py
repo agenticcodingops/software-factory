@@ -205,8 +205,9 @@ def verify(target=None, *, clock=None):
                     finding("Invalid age ciphertext header.", key)
             try:
                 blob_check()
-            except Exception:
+            except Exception as exc:
                 passed.discard(key)
+                run.lines.append("why a backup file could not be checked: " + ops.cause(exc))
                 finding("Blob metadata or header verification could not be completed.", "transport")
         # Restrict daily coverage to the backup lifecycle window.
         oldest_day = (run.now()-timedelta(days=45)).date()
@@ -255,8 +256,9 @@ def verify(target=None, *, clock=None):
             # One validated vault session for the whole metadata/header loop.
             with ops.vault_session(target):
                 check()
-        except Exception:
+        except Exception as exc:
             run.failed = True
+            run.lines.append("why the backup check failed: " + ops.cause(exc))
             run.finding("backup-verify-failed", "Receipt verification could not be completed.", "receipts")
     run.duty("backup verification", guarded_check)
     run.finish()
