@@ -4965,6 +4965,25 @@ assert lines[apply[0]].endswith(' -refresh=false') or ' -refresh=false ' in line
 PY
 }
 
+@test 'source barrier trust keeps the backup account lock when no writer grant is left' {
+  vault_world fencing
+  run trust
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'lift the backup account CanNotDelete lock'* ]]
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match '^az lock delete ' "$CALLS"
+  refute_match 'refresh=false' "$CALLS"
+  grep -E '^terraform .* apply ' "$CALLS"
+  [ ! -e "$SF_INSTANCE_DIR/locks.json" ]
+  assert_clean
+  # The dry run still names the lock while a grant is there.
+  vault_edit "cloud['writer_grants'] = True"
+  run trust
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'lift the backup account CanNotDelete lock'* ]]
+}
+
 @test 'trust and barrier refuse a backup_writers_enabled that is not a JSON boolean' {
   vault_world fencing
   vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"

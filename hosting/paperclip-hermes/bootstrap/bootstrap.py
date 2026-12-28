@@ -2541,9 +2541,10 @@ class Bootstrap:
                             "Host RG creation readback failed")
         # The barrier apply deletes the ops/mint writer grants on the backup account and its backups container. The
         # account's CanNotDelete lock blocks deleting those RBAC assignments, so lift it for this apply only, with
-        # locks.json as the recovery ledger, and restore and read it back even if the apply fails.
+        # locks.json as the recovery ledger, and restore and read it back even if the apply fails. A later apply finds
+        # no such grant and keeps the lock. If a grant is there that the read did not show, Azure refuses its delete.
         writer_scopes = []
-        if not backup_writers_enabled(tfvars):
+        if not backup_writers_enabled(tfvars) and self.writer_grants_present(migration["source"]):
             backup_account = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{prefix}backups"
             writer_scopes = [backup_account, backup_account + "/blobServices/default/containers/backups"]
             if self.a.apply:
