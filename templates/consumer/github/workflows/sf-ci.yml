@@ -85,6 +85,7 @@ jobs:
       pull-requests: write
     uses: agenticcodingops/auto-code-scanning/.github/workflows/reusable-scan.yml@{{ACS_RELEASE_SHA}} # {{ACS_RELEASE_VERSION}}
     with:
+      post-pr-comment: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       scanning-repo-ref: '{{ACS_RELEASE_SHA}}'
       cloud-provider: '{{CLOUD_PROVIDER}}'
       terraform-directory: '{{TERRAFORM_DIRECTORY}}'
@@ -114,6 +115,8 @@ jobs:
     with:
       base-sha: ${{ needs.risk.outputs.base }}
       head-sha: ${{ needs.risk.outputs.head }}
+      adapters: '[{"adapter":"pytest","globs":["**/test_*.py","**/*_test.py"]},{"adapter":"bats","globs":["**/*.bats"]}]'
+      setup: python -m pip install pytest==8.4.2
       fail-on-not-judged: true
 
   sf-required:

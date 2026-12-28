@@ -11,4 +11,5 @@ Quote the risk tier and link the CI run for the exact head SHA. Never write “t
 
 A path with no rule is T3. Report every path-specific item the base map requires.
 Link the reason from the gate for any evidence marked not applicable.
+For a text-only process change, cite the base map exclusion and the two gate verdicts.
 For a gate change, show a planted failure and the passing check after repair.

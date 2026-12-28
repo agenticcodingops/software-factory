@@ -177,6 +177,11 @@ class ConsumerTests(unittest.TestCase):
                          {"iac-ops", "iac-module", "cms", "cli", "api", "mobile", "workflow-kit", "process-docs"})
         paths = ["unmapped", ".github/workflows/test.yml", "gates/test", "AGENTS.md",
                  "infra/apply/main.tf", "deploy/live", "src/auth/api", "src/migrations/db"]
+        paths += [f"src/{folder}/example.py" for folder in (
+            "Auth", "Api/Migrations", "Authentication", "authentication", "Authorization", "authorization",
+            "Login", "login", "Secrets", "secrets",
+        )]
+        paths += ["src/AuthenticationService.cs", "src/login.ts", "src/secrets"]
         with tempfile.TemporaryDirectory() as folder:
             sample = Path(folder) / "paths"
             sample.write_text("\n".join(paths))
@@ -187,6 +192,89 @@ class ConsumerTests(unittest.TestCase):
                     rows = {row["path"]: row for row in json.loads(result)["paths"]}
                     self.assertTrue(rows["unmapped"]["no_rule"])
                     self.assertEqual([rows[key]["tier"] for key in paths], ["T3"] * len(paths))
+
+    def test_evidence_by_path(self):
+        policy = ["risk-map.json", "ci/test-suites.json", "ci/diff-mutation.toml", "scan-config.yaml",
+                  "ruleset.json", "CODEOWNERS", "ci/test.sh"]
+        common = [".gitignore", "LICENSE", "README.md"]
+        languages = ("cs", "ts", "tsx", "js", "jsx", "php", "swift", "kt", "go", "tf", "tfvars")
+        unsupported = [f"{folder}/example.{ext}" for folder in ("lib", "tests") for ext in languages]
+        paths = [*policy, *common, *unsupported, "src/author.py", "src/author/profile.ts", "src/value.py", "src/run.sh",
+                 "src/test_run.bats", "process/guide.md", "package-lock.json", "stacks/prod/main.tf"]
+        for path in (TEMPLATE / "risk-maps").glob("*.json"):
+            with self.subTest(map=path.stem):
+                result = subprocess.run([sys.executable, ROOT / "risk-map/risk_map.py", "--map", path,
+                                         "--paths-file", "/dev/stdin", "--json"], input="\n".join(paths),
+                                        capture_output=True, check=True, text=True)
+                rows = {row["path"]: row for row in json.loads(result.stdout)["paths"]}
+                gates = {"red-green", "diff-mutation"}
+                for name in [*policy, *common, *unsupported, "package-lock.json"]:
+                    self.assertFalse(rows[name]["no_rule"], name)
+                    self.assertFalse(gates.intersection(rows[name]["evidence"]), name)
+                self.assertTrue(rows["package-lock.json"]["dependency_file"])
+                for name in policy:
+                    self.assertEqual(rows[name]["tier"], "T3", name)
+                self.assertEqual(rows["src/author/profile.ts"]["tier"], "T2")
+                if path.stem in ("api", "cms", "cli", "workflow-kit", "mobile"):
+                    self.assertEqual(rows["src/author.py"]["tier"], "T2")
+                self.assertTrue(gates.issubset(rows["src/value.py"]["evidence"]))
+                for name in ("src/run.sh", "src/test_run.bats"):
+                    self.assertEqual(gates.intersection(rows[name]["evidence"]), {"red-green"})
+                if path.stem == "process-docs":
+                    self.assertFalse((gates | {"zero-test-guard"}).intersection(rows["process/guide.md"]["evidence"]))
+                if path.stem == "iac-ops":
+                    for name in ("stacks/prod/main.tf", "lib/example.tf", "lib/example.tfvars"):
+                        self.assertEqual(rows[name]["tier"], "T3")
+                        self.assertTrue({"iac-plan", "artifact-verify", "post-deploy-smoke"}.issubset(rows[name]["evidence"]))
+
+    def test_caller_inputs(self):
+        jobs = load(self.source)["jobs"]
+        red = jobs["red-green"]["with"]
+        self.assertEqual(red["fail-on-not-judged"], "true")
+        adapters = {item["adapter"]: item["globs"] for item in json.loads(red["adapters"])}
+        self.assertEqual(set(adapters["pytest"]), {"**/test_*.py", "**/*_test.py"})
+        self.assertEqual(adapters["bats"], ["**/*.bats"])
+        self.assertIn("pytest==", red["setup"])
+        self.assertEqual(jobs["iac"]["with"]["post-pr-comment"],
+                         "${{ github.event.pull_request.head.repo.full_name == github.repository }}")
+
+    def test_process_profile(self):
+        source = subprocess.check_output([sys.executable, TEMPLATE / "select_scanners.py", "process-docs"], text=True)
+        self.verify(render(source), self.ruleset)
+        self.assertEqual(set(load(render(source))["jobs"]), {"risk", "mutation", "red-green", "sf-required"})
+
+    def test_policy_only_verdicts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder) / "consumer"
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test", *args],
+                                               cwd=repo, text=True).strip()
+
+            git("init", "-q")
+            policy = repo / "risk-map.json"
+            shutil.copy(TEMPLATE / "risk-maps/api.json", policy)
+            git("add", "risk-map.json")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            data = json.loads(policy.read_text())
+            data["tiers"]["T0"]["description"] = "Plain text"
+            policy.write_text(json.dumps(data))
+            git("commit", "-qam", "change policy")
+            head = git("rev-parse", "HEAD")
+            red = Path(folder) / "red.json"
+            commands = [
+                ([TOOLS / "red-green.py", "--repo", repo, "--base-sha", base, "--head-sha", head,
+                  "--fail-on-not-judged", "true", "--output", red], red, "result", "not-applicable"),
+                ([ROOT / "ci/diff-mutation.py", "--repo", repo, "--base", base, "--head", head, "--output-dir", folder],
+                 Path(folder) / "diff-mutation-result.json", "verdict", "not_applicable"),
+            ]
+            for args, output, key, expected in commands:
+                with self.subTest(gate=args[0].name):
+                    result = subprocess.run([sys.executable, "-I", *args], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(json.loads(output.read_text())[key], expected)
 
     def lint(self, program, *options):
         if not shutil.which(program):

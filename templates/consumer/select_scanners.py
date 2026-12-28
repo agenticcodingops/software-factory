@@ -5,10 +5,17 @@ from pathlib import Path
 import re
 
 
+OMIT = {
+    "none": ("iac", "app"),
+    "iac": ("app",),
+    "app": ("iac",),
+    "both": (),
+    "process-docs": ("tests", "iac", "app"),
+}
+
+
 def select(workflow, profile):
-    for job in ("iac", "app"):
-        if profile in (job, "both"):
-            continue
+    for job in OMIT[profile]:
         workflow = re.sub(rf"^  {job}:\n.*?(?=^  [\w-]+:)", "", workflow, flags=re.M | re.S)
         workflow = workflow.replace(f'"{job}", ', "")
     if profile == "app":
@@ -18,7 +25,7 @@ def select(workflow, profile):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("none", "iac", "app", "both"))
+    parser.add_argument("profile", choices=OMIT)
     args = parser.parse_args()
     source = Path(__file__).parent / "github/workflows/sf-ci.yml"
     print(select(source.read_text(), args.profile), end="")
