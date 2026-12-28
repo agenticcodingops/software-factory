@@ -7,16 +7,15 @@ inbound traffic. Provisioning those resources belongs to the approved deployment
 workflows; all sign-ins stay with the operator. This kit creates no cloud,
 Tailscale or GitHub resource.
 
-This kit implements ADR 0001's host operations. Azure bootstrap, approval gates,
-OIDC credential minting, receipt reconciliation and deployment orchestration are
-separate work packages. Deployment remains unavailable until those gates and the
-container acceptance workflow pass. See the [deployment design](../../../docs/adr/0001-azure-deployment.md).
+**Status.** CI runs this kit in containers. The Azure deployment around it is a pilot: its workflows are in this repository, but they
+are tested only offline, and no install on a real Azure server is recorded. The [status table](../../../README.md#status) says which part is in which state.
 
-Use the approved `ph-deploy`, `ph-power`, `ph-ops` and `ph-restore` workflows for
-installation, upgrades, power and recovery. Their interfaces are specified in the
-ADR; WP3 does not supply those workflows. The host procedures below document
-preparation, verification and recovery for those operations; they are not a
-Portal deployment flow.
+**To install it on Azure, do not begin here.** Follow the [first install](../../../docs/operator/first-install.md), and later the
+[operator pages](../../../docs/operator/README.md). The workflows `ph-deploy` and `ph-power` do the installation, the upgrades,
+the start and the stop, and they call the commands of this kit.
+
+This page is the reference for the commands on the server. Use it when an operator page sends you here, or when you change the kit. The
+design is in [ADR 0001](../../../docs/adr/0001-azure-deployment.md).
 
 ## Connections and image pins
 
@@ -315,7 +314,7 @@ Your own limit stays after a reboot and an upgrade, and also when you later remo
 Use a root-owned Linux checkout at the installation path described above, outside
 the repository's normal working copy if that copy is shared with other users.
 All checkout parents must be root-owned and not writable by other users. Use
-`/data` for the dedicated disk: WP3 stores operation receipts under
+`/data` for the dedicated disk: the kit stores operation receipts under
 `/data/paperclip-hermes` and rollback points under `/data/rollback`.
 Do not put any secret into a command argument, issue, transcript or committed file.
 
@@ -1209,7 +1208,7 @@ has already landed.
 while encrypting and uploading. A failed backup restarts the old writers, except
 when it repeats a pre-stop or final backup that already stopped them. The
 workflow must persist the matching observed-stop receipt and enforce the
-15-minute window; WP3 does not perform ARM deallocation or receipt reconciliation.
+15-minute window. The kit does not turn the VM off in Azure, and it does not compare receipts.
 
 ### Install the host job
 
@@ -1674,11 +1673,11 @@ On a disposable Linux Docker host with enough disk/memory, run from this kit:
 ~~~sh
 shellcheck backup.sh restore.sh bootstrap.sh block-metadata.sh upgrade.sh health.sh join-tailnet.sh sfctl container/*.sh tests/e2e-backup-restore.sh
 python3 -B -m unittest discover -s tests
-# From the repository root, run the WP3 container acceptance suite:
+# From the repository root, run the container acceptance suite:
 (cd ../../.. && sudo env "PATH=$PATH" bash ci/kit-e2e.sh)
 ~~~
 
-The WP3 acceptance suite runs a real upgrade with forced candidate health failure
+The container acceptance suite runs a real upgrade with forced candidate health failure
 and data rollback, a failing dump that must leave the old stack healthy, and a
 backup under a previous fixture commit that is rejected by a different commit
 and then restored through the backup's own commit. It also checks Tini signal
@@ -1694,8 +1693,8 @@ in the ADR. The suite requires root and a disposable host with no live
 `paperclip-hermes` project; it creates and deletes that project and its volumes.
 
 The legacy `tests/e2e-backup-restore.sh` combined-profile drill needs its fixture
-migrated to WP3's separate application secret files before it can run again;
-its former direct invocation is not a passing WP3 acceptance command. Its
+migrated to the kit's separate application secret files before it can run again;
+its former direct invocation is not a passing acceptance command. Its
 remaining coverage must still be verified for the combined pilot: the drill
 creates throwaway credentials and an age key, backs up to a private
 local directory, removes the source project's containers to fence it, and
@@ -1707,7 +1706,7 @@ The dedicated test dashboard subnet is 172.29.245.0/24; use a disposable host
 where it is free. The test removes its two projects, volumes and temporary files
 on exit; KEEP_DRILL=1 retains them for inspection. Never run it against a live
 kit project or supply real credentials. These legacy checks describe the
-combined recovery acceptance target; the current Paperclip-only WP3 suite does
+combined recovery acceptance target; the current Paperclip-only suite does
 not establish the Hermes memory/session or named-profile checks.
 
 Pinned source contracts and limitations are recorded in
@@ -1724,6 +1723,10 @@ existing rollback path (including a symlink) is rejected before changing the
 journal; use a fresh ID for every upgrade attempt, including after a rollback.
 
 ### Pre-WP3 migration
+
+"WP3" is the change that gave the kit its locked upgrade and recovery commands
+([pull request 17](https://github.com/agenticcodingops/software-factory/pull/17)). Every release has
+it, from v0.1.0 on. This part is only for a server with an older kit, from before the first release.
 
 The previous commit must provide a working `kit-control.py recover-locked`.
 Upgrade checks that command in the immutable previous checkout before creating
