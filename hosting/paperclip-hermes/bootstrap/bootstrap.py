@@ -80,6 +80,8 @@ OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                   'pull-requests': 'read',
                   'statuses': 'read'}}
 VAULT_PLANE_CALLERS = ("ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml")
+# GitHub lists a dispatched run within minutes. After this time a round without its run was interrupted before the dispatch.
+BARRIER_RUN_WAIT = 3600  # seconds
 VAULT_RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply")
 # ph-selftest test 2 writes selftest/<target>-<run>-<attempt>.bin in the backups container (sfwf/selftest.py); no lifecycle
 # rule deletes it and WORM keeps it. It is no backup or receipt: the vault move neither copies nor requires it.
@@ -4254,6 +4256,9 @@ class Bootstrap:
                 not_denied(workflow, "-", "-", "-", "-", "untrusted run metadata (live probe P15)")
                 continue
             matches = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == current["caller_sha"]]
+            if not matches and (_utcnow() - self.iso(current["dispatched_at"])).total_seconds() >= BARRIER_RUN_WAIT:
+                not_denied(workflow, "-", "-", "-", "-", "no run found")
+                continue
             if not matches:
                 pending = True
                 progress(f"NOT DENIED {workflow} run - attempt - - -: pending")

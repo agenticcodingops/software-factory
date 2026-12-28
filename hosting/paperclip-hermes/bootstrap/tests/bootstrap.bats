@@ -5036,6 +5036,24 @@ assert runs == [('ph-vault-move.yml', 500, 1), ('ph-backup-verify.yml', 501, 1),
 assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidence']"
 }
 
+@test 'a barrier round without a run is replaced after one hour, not at the evidence limit' {
+  vault_world fencing
+  # The process stopped between the save of the round and the dispatch of both runs.
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_edit "cloud['hidden_runs'] = ['500', '501']"
+  SF_FAKE_NOW=2026-11-30T12:59:59Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run - attempt - - -: pending'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert len(b['rounds']) == 1 and b['rounds'][0]['verdict'] is None, b"
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run - attempt - - -: no run found'* ]]
+  [[ "$output" == *'NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][0]['verdict'] == 'not-denied' and b['stage'] == 'probe-before-revoke', b"
+  barrier_sequence 2026-11-30T14:00:00Z 2026-11-30T15:00:00Z 2026-11-30T16:00:00Z
+}
+
 @test 'barrier repeats probing while a run reports allowed and fails at 24 h' {
   vault_world fencing
   SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
