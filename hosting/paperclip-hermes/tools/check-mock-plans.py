@@ -248,6 +248,10 @@ def trust_grant_findings(plan):
                     home_sub = targets.get(inputs.get("role_home_target"), {}).get("subscription_resource_id")
                     grants["trust_read"] = ("Reader", f"{home_sub}/resourceGroups/rg-{prefix}-trust")
             expected = grants.get(key)
+            # Only the boolean true, the default, keeps the writers. A barrier plan may still delete them.
+            if (module_name == "identities" and identity in ("ops", "mint") and key in ("backup_write", "delegation")
+                    and inputs.get("backup_writers_enabled", True) is not True and (resource.get("change") or {}).get("actions") != ["delete"]):
+                expected = None
             identity_resource = by_address.get(f'module.trust.module.{module_name}["{identity}"].azurerm_user_assigned_identity.this', {})
             if identity_resource.get("type") == "azurerm_user_assigned_identity":
                 principal = planned_values(identity_resource).get("principal_id")
