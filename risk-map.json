@@ -140,6 +140,7 @@
         "gates/**",
         "risk-map/**",
         "risk-map.json",
+        "factory/schemas/gate-result.v1.json",
         "deny-list/**",
         "renovate/**",
         "renovate.json",
