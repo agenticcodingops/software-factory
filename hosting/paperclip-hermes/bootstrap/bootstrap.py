@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+from http import HTTPStatus
 import importlib.util
 import io
 import json
@@ -49,6 +50,9 @@ RETRY = (6, 5)
 ROLE_WAIT = (49, 15)
 # A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
 FEATURE_WAIT = (61, 15)
+# Two waits, 60 seconds for each read. Measured on 2026-12-27: after 4 cost requests in about 20 seconds, the limit "entity-requests" of the cost
+# API was empty, and Azure asked for a wait of up to 32 seconds. There are more limits, and `az rest` does not show the wait that Azure asks for.
+BUSY_WAIT = (3, 30)
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "budget_webhook", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Settings of the host file that only the workflows read. The private file keeps them, Terraform does not get them.
 HOST_SETTINGS = {"allowed_vm_sizes"}
@@ -158,6 +162,21 @@ class Refusal(Exception):
 
 class Unread(Refusal):
     """A read gave no answer, so nothing is known about what it asks."""
+
+
+class Busy(Unread):
+    """Azure answered 429: too many requests now. The same request can work a little later."""
+
+
+def azure_cause(error):
+    """The HTTP status and the error code in an error of `az rest`, for example "403, AuthorizationFailed".
+
+    Never more of the text than these two, because it may contain secrets. `az rest` prints "<reason phrase>(<body>)".
+    """
+    phrase = re.search(rb"^(?:ERROR: )?([A-Z][A-Za-z -]{1,40})\(", error, re.M)
+    status = [str(item.value) for item in HTTPStatus if phrase and item.phrase.encode() == phrase[1]]
+    code = re.search(rb'"code"\s*:\s*"([A-Za-z][A-Za-z0-9]{2,59}|[45][0-9]{2})"', error)
+    return ", ".join(dict.fromkeys(status + ([code[1].decode()] if code else []))) or "no error code"
 
 
 def require(test, message):
@@ -498,8 +517,11 @@ class Bootstrap:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False, empty_on=None):
-        """empty_on: a pattern in the error text of the command that means "there is nothing yet", not a failure."""
+    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False, empty_on=None, cause=False):
+        """empty_on: a pattern in the error text of the command that means "there is nothing yet", not a failure.
+
+        cause: the refusal has azure_cause as its text, and it is Busy for a 429.
+        """
         progress(("APPLY " if change else "READ ") + shlex.join(map(str, args)) +
               (" < [in-memory stdin]" if data is not None else ""), flush=True)
         if change and not self.a.apply:
@@ -516,6 +538,9 @@ class Bootstrap:
                                   stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
         if proc.returncode and empty_on and re.search(empty_on, proc.stderr):
             return b"" if raw else {}
+        if proc.returncode and cause:
+            text = azure_cause(proc.stderr)
+            raise (Busy if text.startswith("429") else Unread)(text)
         # The azurerm backend writes this. Terraform puts a frame around its errors, colors them also in a pipe, and breaks long lines.
         plain = re.sub(rb"\x1b\[[0-9;]*m", b"", proc.stderr) if proc.returncode and args[0] == "terraform" else b""
         if re.search(rb"state\W+blob\W+is\W+already\W+locked", plain):
@@ -640,17 +665,20 @@ class Bootstrap:
                 "subscription to your own user, not only to a group that you are in")
         return user["id"], account["tenantId"]
 
-    def retry(self, fn, wait=RETRY):
+    def retry(self, fn, wait=RETRY, on=Refusal, waiting=None):
+        """on: the refusals that are worth another attempt. waiting: a line to print before each wait."""
         attempts = wait[0] if self.a.attempts is None else self.a.attempts
         delay = wait[1] if self.a.retry_delay is None else self.a.retry_delay
         interrupted = self.interrupted
         for attempt in range(attempts):
             try:
                 return fn()
-            except Refusal:
+            except on:
                 # An interrupt is a refusal too: end the wait. Cleanup after an interrupt still retries.
                 if attempt + 1 == attempts or self.interrupted != interrupted:
                     raise
+                if waiting:
+                    progress(waiting, flush=True)
                 time.sleep(delay)
 
     def role_ready(self, fn):
@@ -1995,13 +2023,18 @@ class Bootstrap:
         require(prefix and re.fullmatch(r"[a-z0-9]{1,17}", prefix), "Supply a 1-17 lowercase alphanumeric prefix in instance.tfvars.json")
         require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name: 3-24 lowercase letters and digits")
 
-    def cost_read(self, subscription, kind, body):
-        """kind "query": the cost so far. kind "forecast". Both are a POST that only reads. {}: Azure has no answer yet."""
+    def cost_read(self, subscription, kind, body, patient=True):
+        """kind "query": the cost so far. kind "forecast". Both are a POST that only reads. {}: Azure has no answer yet.
+
+        A refusal has azure_cause as its text. It is Busy when Azure still answers 429 after BUSY_WAIT, or at once without patient; `az rest` itself does not repeat a request.
+        """
         # Forecast answers with an error, not with empty rows, while the subscription has too little cost history, and with
         # SubscriptionNotFound in the first 48 hours of a subscription.
         # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
-        return self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.CostManagement/{kind}?api-version=2025-03-01",
-                       "--body", "@/dev/stdin", data=body, empty_on=rb"Failed ?Dependency|SubscriptionNotFound")
+        return self.retry(lambda: self.az(
+            "rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.CostManagement/{kind}?api-version=2025-03-01",
+            "--body", "@/dev/stdin", data=body, empty_on=rb"Failed ?Dependency|SubscriptionNotFound", cause=True),
+            BUSY_WAIT, on=Busy if patient else (), waiting="WAITING: Azure is busy. The read is repeated for up to 60 seconds")
 
     def compute_list(self, subscription, path, query):
         """A listing of Microsoft.Compute. `az vm list-skus` and `az vm list-usage` would register a missing provider; `az rest` does not.
@@ -2049,7 +2082,8 @@ class Bootstrap:
                     raise
                 failed = isinstance(error, Refusal) and not isinstance(error, Unread)
                 hint = f". If you have no config/instance.tfvars.json yet, change {options} and your list of values" if options else ""
-                results.append(("FAILED", label, str(error) + hint) if failed else ("NOT KNOWN", label, unknown))
+                results.append(("FAILED", label, str(error) + hint) if failed else
+                               ("NOT KNOWN", label, str(error) if isinstance(error, Busy) else unknown))
 
         def enterprise():
             self.check_plan(org)
@@ -2081,13 +2115,19 @@ class Bootstrap:
                 self.check_spending(answer)
             return f"{quota}, spending limit {limit}"
 
+        busy = []
+
         def read_cost(name, body):
             try:
-                return self.cost_read(target, name, pack(body))
-            except Refusal:
+                # One minute of waiting is enough for one check: after a read that stayed busy, the next one does not wait.
+                return self.cost_read(target, name, pack(body), patient=not busy)
+            except Busy as error:
+                busy.append(name)
+                raise Busy(f"Azure is busy ({error}). Wait a few minutes and run check again") from None
+            except Refusal as error:
                 if self.interrupted:
                     raise
-                raise Refusal("Azure refused the request or did not answer. Run check again. If it stays: in an Enterprise Agreement the "
+                raise Refusal(f"Azure refused the request or did not answer ({error}). Run check again. If it stays: in an Enterprise Agreement the "
                               "setting Account owners can view charges must be on") from None
 
         def cost_data():
@@ -2584,10 +2624,14 @@ class Bootstrap:
         try:
             # The reads above show that the subscription exists.
             cost = self.cost_read(sub, "forecast", query)
-        except Refusal:
+        except Busy:
+            raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure is busy. Wait a few minutes and run the "
+                          "same command again") from None
+        except Refusal as error:
             if self.interrupted:
                 raise
-            raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure refused the forecast request. This is not the normal "
+            raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure refused the forecast request "
+                          f"({error}). This is not the normal "
                           "answer of the first week. docs/operator/first-install.md step A8 says what to check") from None
         rows, columns = cost.get("properties", {}).get("rows", []), cost.get("properties", {}).get("columns", [])
         # The rule of ops.has_forecast: rows that are all marked as cost so far forecast nothing.

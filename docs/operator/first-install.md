@@ -431,8 +431,10 @@ Expected: `READ` lines, then one line for each point, then `CHECK: <n> OK, 0 FAI
 
 - `OK`: nothing to do.
 - `FAILED`: the line says what to do. Do it, and run the command again. It ends with `REFUSED` and exit code 1 until no line fails.
+  A line about the cost also shows the status and the error code of Azure, for example `(403, AuthorizationFailed)`. Give them when you report it.
 - `NOT KNOWN`: the point could not be read. **This does not mean that it is good.** The line says if this is normal
-  now, and what to do. In a new subscription, Azure has no cost forecast, and it may refuse to show the names until step A8
+  now, and what to do. Azure can also be too busy for the cost data: wait a few minutes and run the check again.
+  In a new subscription, Azure has no cost forecast, and it may refuse to show the names until step A8
   has registered its services. It may also refuse to show the VM size and the vCPU quota. **Clear these two before step A8**,
   because you cannot change the region after it: the line `VM size` gives you an `az vm list-skus` command. The command
   registers `Microsoft.Compute` in your subscription and creates no resource. Then run the check again.
@@ -920,9 +922,11 @@ last check. With `--apply`, everything else is finished and saved by then.
 
 - `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
   same command again.
+- `... Azure is busy`: wait a few minutes and run the same command again. The rest of `trust` is finished, also here.
 - `... Azure refused the forecast request`: this is not the normal answer of the first week. Check
   `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
-  that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it.
+  that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it with the
+  code of Azure in the line, for example `(403, AuthorizationFailed)`.
 - `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
   check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
   again.

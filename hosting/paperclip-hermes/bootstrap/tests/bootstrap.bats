@@ -38,7 +38,8 @@ PYENV
   }
 }
 
-boot() { bash "$bootstrap" "$@" --attempts 1 --retry-delay 0; }
+boot_options=(--attempts 1 --retry-delay 0)
+boot() { bash "$bootstrap" "$@" "${boot_options[@]}"; }
 trust() { boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region "$@"; }
 init() { reviewed_boot init --org sample --instance-repo instance --reviewer first --probe-run 1 "$@"; }
 # init refuses without a published release (PR13); the fixture tags 'a'*40 as v1.0.0.
@@ -298,8 +299,23 @@ PYCODE
   export NO_COST=refused
   run trust
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Azure refused the forecast request'* ]]
-  [[ "$output" != *'Azure gave no forecast'* && "$output" != *RBACAccessDenied* ]]
+  [[ "$output" == *'Azure refused the forecast request (403, RBACAccessDenied). This is not'* ]]
+  [[ "$output" != *'Azure gave no forecast'* && "$output" != *private-material* && "$output" != *'"error"'* ]]
+  NO_COST=offline run trust
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Azure refused the forecast request (no error code). This is not'* && "$output" != *private-material* && "$output" != *HTTPSConnectionPool* ]]
+}
+
+@test 'trust asks a busy Azure for the forecast again, and says so when it stays busy' {
+  local args=(trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region)
+  COST_BUSY=99 run bash "$bootstrap" "${args[@]}" --retry-delay 0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'WAITING: Azure is busy'*'cost headroom: Azure is busy. Wait a few minutes and run the same command again'* ]]
+  [[ "$output" != *'Azure refused the forecast request'* && "$output" != *'Azure gave no forecast'* ]]
+  json_edit "$FAKE_DB" "d.pop('cost_busy')"
+  COST_BUSY=1 run bash "$bootstrap" "${args[@]}" --retry-delay 0
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'WAITING: Azure is busy'* ]]
 }
 
 @test 'trust waits more than ten minutes for a new data role and stops at an interrupt' {
@@ -5567,8 +5583,69 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
 
 @test 'check fails when Azure refuses the cost data or the forecast' {
   NO_COST=refused checked 11 2 0
-  [[ "$output" == *'FAILED: Azure cost data: Azure refused the request'*'FAILED: Azure cost forecast: Azure refused the request'* ]]
-  [[ "$output" != *RBACAccessDenied* ]]
+  [[ "$output" == *'FAILED: Azure cost data: Azure refused the request or did not answer (403, RBACAccessDenied). Run'*'FAILED: Azure cost forecast: Azure refused the request or did not answer (403, RBACAccessDenied). Run'* ]]
+  [[ "$output" != *private-material* && "$output" != *'"error"'* ]]
+  NO_COST=offline checked 11 2 0
+  [[ "$output" == *'FAILED: Azure cost data: Azure refused the request or did not answer (no error code). Run'* && "$output" != *private-material* && "$output" != *HTTPSConnectionPool* ]]
+}
+
+@test 'the cause of a refused cost request is only a status and an error code' {
+  python3 - "$BATS_TEST_DIRNAME/../bootstrap.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('bootstrap_cause', sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+for text, cause in (
+        ('ERROR: Too Many Requests({"error":{"code":"429","message":"Too many requests. Please retry."}})', '429'),
+        ('ERROR: Forbidden({"error": {"code": "AuthorizationFailed", "message": "The client example-client"}})', '403, AuthorizationFailed'),
+        ('WARNING: other text\nERROR: Bad Request({"error":{"code":"BadRequest","details":[{"code":"Other"}]}})', '400, BadRequest'),
+        ('ERROR: Not Found({"error":{"code":"Example2NotFound"}})', '404, Example2NotFound'),
+        ('ERROR: Service Unavailable(<html>example</html>)', '503'),
+        ('ERROR: Forbidden({"error":{"code":"eyJ0eXAiOiJKV1Qi.example-token"}})', '403'),
+        ('ERROR: Example Secret({"error":{"code":"' + 'x' * 61 + '"}})', 'no error code'),
+        ('ERROR: Please run az login (example-login)', 'no error code'),
+        ('', 'no error code')):
+    assert module.azure_cause(text.encode()) == cause, (text, module.azure_cause(text.encode()))
+PY
+}
+
+@test 'check asks a busy Azure for the cost data again' {
+  boot_options=(--retry-delay 0)  # as many attempts as the operator gets, without the seconds between them
+  COST_BUSY=2 checked 13 0 0
+  [ "$(grep -c '^WAITING: Azure is busy. The read is repeated for up to 60 seconds' <<<"$output")" -eq 4 ]
+  [ "$(grep -c 'CostManagement/query' "$CALLS")" -eq 3 ]
+  python3 - "$BATS_TEST_DIRNAME/../bootstrap.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('bootstrap_waits', sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+attempts, delay = module.BUSY_WAIT
+assert (attempts - 1) * delay == 60  # as the text says
+PY
+}
+
+@test 'check says NOT KNOWN when Azure stays busy' {
+  boot_options=(--retry-delay 0)
+  COST_BUSY=99 checked 11 0 2
+  [[ "$output" == *'NOT KNOWN: Azure cost data: Azure is busy (429). Wait a few minutes and run check again'*'NOT KNOWN: Azure cost forecast: Azure is busy (429). Wait a few minutes and run check again'* ]]
+  [[ "$output" != *REFUSED* && "$output" != *'Enterprise Agreement'* && "$output" != *'Too Many Requests'* ]]
+  # Only the first read waits, so that check takes one minute longer and not two.
+  [ "$(grep -c '^WAITING' <<<"$output")" -eq 2 ]
+  [ "$(grep -c 'CostManagement/query' "$CALLS")" -eq 3 ]
+  [ "$(grep -c 'CostManagement/forecast' "$CALLS")" -eq 1 ]
+}
+
+@test 'check does not repeat a refused cost request' {
+  boot_options=(--retry-delay 0)
+  NO_COST=refused checked 11 2 0
+  [[ "$output" == *'FAILED: Azure cost data: Azure refused the request'*'Enterprise Agreement'* && "$output" != *WAITING* ]]
+  [ "$(grep -c 'CostManagement/query' "$CALLS")" -eq 1 ]
+}
+
+@test 'an interrupt ends the wait of check for a busy Azure' {
+  boot_options=(--retry-delay 5)
+  COST_BUSY=99 SIGNAL_BUSY=1 run check_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'WAITING: Azure is busy'*'REFUSED: Interrupted by signal'* && "$output" != *'CHECK: '* ]]
+  [ "$(grep -c 'CostManagement/' "$CALLS")" -eq 1 ]
 }
 
 @test 'check fails for a VM size that Azure or the product does not offer' {
