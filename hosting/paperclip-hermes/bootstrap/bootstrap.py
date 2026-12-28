@@ -2069,8 +2069,9 @@ class Bootstrap:
         # Any day does: only the answer counts here, not the amount. docs/operator/cost.md sets override_cost for a server with always_on.
         always_on = numbers["hours"] == 24
         require(not (always_on and self.a.no_budget_webhook), "--no-budget-webhook: a server that runs 24 hours a day needs the budget webhook")
-        settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on}
+        settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on or self.a.override_cost}
         start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
+        budget = min(budget, plan.azure_budget(settings))  # Azure gets a whole number.
         results, sku = [], {}
 
         def point(label, read, unknown, options=None):
@@ -2186,6 +2187,8 @@ class Bootstrap:
             text = f"{size} costs {currency} {monthly:.2f} for 30 days with {numbers['hours']:g} hours a day, without its disks and its IP address"
             if always_on:
                 text += ". A server with always_on needs override_cost true in its host file, and this line counts with it"
+            elif self.a.override_cost:
+                text += ". This line counts with override_cost true: write it in the host file too"
             limits = ["35 days cost more than " + limit for limit in plan.limits_passed(monthly, credit, budget)]
             if cost.headroom(credit, 0, monthly) < numbers["headroom"]:
                 limits.append("less than headroom is left of monthly_credit")
@@ -4574,6 +4577,7 @@ def parser():
         p.add_argument("--" + name)
     for name in CHECK_OPTIONS:
         p.add_argument("--" + name.replace("_", "-"), type=float if name in CHECK_NUMBERS else str, help="check mode")
+    p.add_argument("--override-cost", action="store_true", help="check: count with override_cost true in the host file, so that headroom does not lower the budget")
     p.add_argument("--no-budget-webhook", action="store_true",
                    help="check mode: you plan budget_webhook false, because you cannot get the Entra role Application Administrator")
     p.add_argument("--drill", metavar="NAME", help="target mode: register the config-only drill target NAME")
@@ -4601,6 +4605,7 @@ def main():
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
     require(args.mode == "check" or all(getattr(args, name) is None for name in CHECK_OPTIONS),
             ", ".join("--" + name.replace("_", "-") for name in CHECK_OPTIONS) + " apply to check mode only")
+    require(args.mode == "check" or not args.override_cost, "--override-cost applies to check mode only")
     require(args.mode == "check" or not args.no_budget_webhook, "--no-budget-webhook applies to check mode only")
     require(args.mode not in ("check", "audit") or not args.apply, f"{args.mode} only reads: leave out --apply")
     require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
