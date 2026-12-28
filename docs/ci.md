@@ -1,7 +1,7 @@
 # CI, local checks and releases
 
-This page holds the detail that used to sit in the root [README](../README.md). The text is
-unchanged apart from relative links and one corrected exception expiry date. The README keeps a short summary and links here.
+This page is for people who change this repository or publish its releases. It explains the local checks, the CI jobs and the release
+process. One part is for everybody who installs the product: [Verify a kit archive](#verify-a-kit-archive).
 
 ## Local checks
 
@@ -80,9 +80,8 @@ Builds scan their own immutable image IDs, so simultaneous local scans do not
 share a mutable tag. The default `bash ci/check.sh` also runs the offline scanner
 and policy unit tests; those tests use fixture dates and never inspect git history.
 
-WP4 adds the [Terraform modules and three stacks](../hosting/paperclip-hermes/terraform/README.md), mock-provider
-invariants, policy-lint and plan-guard fixtures. WP7 adds the [Renovate presets and acceptance
-proofs](../renovate/README.md). For each stack, CI requires a tracked
+The checks also cover the [Terraform modules and three stacks](../hosting/paperclip-hermes/terraform/README.md) with mock providers,
+the fixtures of policy-lint and plan-guard, and the [Renovate presets](../renovate/README.md). For each stack, CI requires a tracked
 `.terraform.lock.hcl`, initializes without a backend or lock changes, validates and runs `terraform test`,
 then regenerates provider checksums for **linux_amd64 and windows_amd64** and rejects drift.
 Root providers and registry modules must use exact version pins; Git modules must pin a full commit.
@@ -108,7 +107,7 @@ bounded number of examples. For a longer run, set `SF_HYPOTHESIS_EXAMPLES` to a 
 with its `hypothesis_examples` input.
 Install Docker Compose v2.33.1 or later for the unit-test profile matrix (no daemon needed).
 The kit unit tests use sudo when needed to exercise root-only ownership protections.
-WP5 Bats tests replace every cloud CLI with a fail-closed local stub and exercise reviewer gates,
+The Bats tests of the bootstrap replace every cloud CLI with a fail-closed local stub and exercise reviewer gates,
 observed OIDC claims, custody, migration, secret handling and temporary-role cleanup.
 
 The **Guard mutation testing** workflow runs weekly and on manual dispatch. It tests the plan guard,
@@ -436,9 +435,10 @@ the ADR; no release PR is opened with `GITHUB_TOKEN`. Configure this secret befo
 that runs Release Please. The workflow fails visibly if it is missing. Never put token values in the repository.
 
 Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-hermes/rulesets/README.md).
-Only the public payload is ready for operator application. The instance and org templates remain
-disabled until the trusted, release-pinned merge gate exists. WP5 supplies
-`sf-bootstrap.sh rulesets [--apply]`; WP1 does not modify repository or organization settings.
+The files in this repository change no setting. An operator applies them with `sf-bootstrap.sh rulesets --apply`,
+or by hand with the commands on that page. Four of the five payloads are committed as `disabled` templates with values
+to fill in, for example a repository ID. The bootstrap fills them in and turns them on. The one for the instance merge gate pins the commit of a release
+that contains [sf-merge-gate.yml](../.github/workflows/sf-merge-gate.yml).
 
 ### Require green checks before a merge
 

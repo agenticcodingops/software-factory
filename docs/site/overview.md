@@ -1,6 +1,6 @@
 # Overview
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> Compared with the code on 2026-12-28, at commit [`5037355`](https://github.com/agenticcodingops/software-factory/commit/50373551), after release v0.12.0. For current status, see the [README status table](../../README.md#status).
 
 ## The problem
 
@@ -21,7 +21,8 @@ It puts Paperclip and Hermes on one Ubuntu server, and adds the server setup, pr
 - an operator bootstrap that connects GitHub, Azure and Tailscale;
 - reusable GitHub Actions workflows to deploy, upgrade, back up, stop and remove a host. They sign in with OIDC, so no cloud secret is stored;
 - a template for the private repository that each adopter owns;
-- Renovate presets, ruleset payloads, a [risk map](../../risk-map/README.md) and one CI entry point.
+- Renovate presets, ruleset payloads, a [risk map](../../risk-map/README.md) and one CI entry point;
+- checks for pull requests that any repository can use, for example [one that fails when tests did not run](../test-count-guard.md).
 
 [How it works](how-it-works.md) shows how these parts fit together.
 

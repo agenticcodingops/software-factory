@@ -1,6 +1,6 @@
 # How it works
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> Compared with the code on 2026-12-28, at commit [`5037355`](https://github.com/agenticcodingops/software-factory/commit/50373551), after release v0.12.0. For current status, see the [README status table](../../README.md#status).
 
 This page describes what the code does. The kit runs in CI in real containers. Nothing on this page has run on a real Azure subscription, a live instance repository or a tailnet yet. The design is [ADR 0001](../adr/0001-azure-deployment.md), whose status is Proposed until a real deployment exists. Steps where a person must decide or approve are marked **[HUMAN]**.
 
@@ -58,6 +58,7 @@ Source: [ADR 0001, decision 2](../adr/0001-azure-deployment.md#decisions). By de
 | Update automation | [renovate/](../../renovate/README.md), [release-notes-gate.yml](../../.github/workflows/release-notes-gate.yml) | Shared presets, merge labels, and a gate that flags upstream notes |
 | Release | [release.yml](../../.github/workflows/release.yml) | Release Please tag, kit archive, SHA-256 and provenance attestation. Publishes only after CI on `main` is green for the commit ([Releases and protection](../ci.md#releases-and-protection)) |
 | Risk map and `sf-required` | [risk-map/](../../risk-map/README.md), [gates/required/](../../gates/required/README.md) | The risk map gives each changed path a risk tier. CI fails when a file has no tier, but the tier itself blocks nothing. `sf-required` is a reusable check that fails when a required job was skipped or is missing. This repository does not use it for its own `checks` yet |
+| Reusable checks for pull requests | [test-count-guard](../test-count-guard.md), [sf-red-green](../../hosting/paperclip-hermes/tools/README.md#red-then-green), [sf-diff-mutation](../../ci/diff-mutation.md) | Fail a test suite that ran too few tests, a change whose tests also pass on the old code, or tests that miss changed Python code. Any repository can use them. Here, `sf-red-green` only advises on pull requests |
 | OIDC probe | [sf-oidc-probe.yml](../../.github/workflows/sf-oidc-probe.yml) | Records the public claims of a real environment token, never the token |
 | Ruleset payloads | [rulesets/](../../hosting/paperclip-hermes/rulesets/README.md) | Request bodies for branch, tag and required-workflow rules. Committing them changes no setting; bootstrap `rulesets --apply` sends them |
 

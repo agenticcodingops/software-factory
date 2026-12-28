@@ -18,6 +18,8 @@ behaves differently, stop and report it.
 
 | When | Page |
 | --- | --- |
+| A run is red, a command stops, or you do not know what a message means | [When something goes wrong](troubleshooting.md) |
+| A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |
 | The server is off, or you want to start it | [Start the host again](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), at the end of B6 |
 | An issue with the label `ops-alert` opens | [Alert issues](alerts.md): the meaning of each one, and whether it closes by itself |
 | A mail or an issue about cost arrives | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
@@ -31,7 +33,6 @@ behaves differently, stop and report it.
 | You install a newer release | [Install a later release](upgrade.md) |
 | The new release does not work, and you want the old one back | [Upgrade, step 5](upgrade.md#5-check-the-applications), at once: it is possible for 24 hours only |
 | You want to know if a temporary role or tag stayed behind in Azure | [Look for roles and tags that stayed behind](live-checks.md#look-for-roles-and-tags-that-stayed-behind) |
-| A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |
 | The server is gone, or its data is bad | [Restore](restore.md) |
 | You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |
 | You want to move the server to another subscription | Not possible yet: `ph-move` stops at its first phase. The design is in [Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
@@ -42,10 +43,12 @@ behaves differently, stop and report it.
 
 ## How to report
 
-Open an issue at `<source-repo>`. **That repository is public.** This also holds for every **Report back** box:
+[Open an issue](https://github.com/agenticcodingops/software-factory/issues/new/choose) at `<source-repo>`. **That repository is public.**
+Report a weakness that somebody could attack in private instead: see the [security policy](../../SECURITY.md).
+These rules hold wherever a page says "report", and for every **Report back** box:
 
-- Where a box asks for the URL of a run, an issue or a pull request, write the name of the workflow or the title, and the
-  date and time. The URL contains the names of your organization and your private repository.
+- Never write the URL of a run, an issue or a pull request, also when a page asks for it: it contains the names of your organization
+  and your private repository. Write the name of the workflow or the title, and the date and time.
 - Replace names, addresses, logins and IDs of Azure, GitHub and Tailscale with `<...>`.
 - Never send a secret, a key, a token or the content of your data.
 

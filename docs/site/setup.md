@@ -1,6 +1,6 @@
 # Setup
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> Compared with the code on 2026-12-28, at commit [`5037355`](https://github.com/agenticcodingops/software-factory/commit/50373551), after release v0.12.0. For current status, see the [README status table](../../README.md#status).
 
 There are four setups. Sections 1 and 2 are for people who change this repository. Sections 3 and 4 are for people who want to run Paperclip and Hermes on Azure. If you only want to install, go to the [first-install guide](../operator/first-install.md).
 
@@ -86,7 +86,7 @@ The bootstrap connects your GitHub organization, your Azure subscriptions and yo
 - Every mode is a dry run unless `--apply` is given ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).
 - Pass `--instance-dir` (or `SF_INSTANCE_DIR`), an absolute path outside the public checkout ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).
 - `init` needs a verifiable GitHub Enterprise organization and refuses Free, Pro and Team ([Accounts and permissions](../operator/first-install.md#accounts-and-permissions)).
-- Order: `init`, approve the probe and run `oidc-probe`, `trust`, `age-key`, `tailscale`, then `rulesets` ([Part A](../operator/first-install.md#part-a-bootstrap)).
+- Order: `check`, `init`, `settings`, approve the probe and run `oidc-probe`, `trust`, `age-key`, `tailscale`, `rulesets`, then `settings --target` for the new server ([Part A](../operator/first-install.md#part-a-bootstrap)).
 
 **CI-proven, offline only.** The Bats suite runs every external CLI as a fail-closed local fake. Run 51684328340 reported `1..194` for it. The bootstrap README names the test for each requirement ([Acceptance evidence](../../hosting/paperclip-hermes/bootstrap/README.md#acceptance-evidence)).
 

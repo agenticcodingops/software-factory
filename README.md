@@ -94,6 +94,7 @@ The [status table](#status) lists every part.
 | You want to | Read |
 | --- | --- |
 | Install it on Azure | [First install](docs/operator/first-install.md), then the [operator pages](docs/operator/README.md) |
+| Fix a problem, or understand a message | [When something goes wrong](docs/operator/troubleshooting.md) |
 | See how the parts fit together | [How it works](docs/site/how-it-works.md) |
 | See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
 | Use only the pull request checks, in your own repository | [Fail when tests did not run](docs/test-count-guard.md), or [when no changed test fails on the old code](hosting/paperclip-hermes/tools/README.md#red-then-green). Also [one required status](gates/required/README.md), [diff mutation](ci/diff-mutation.md) and the [risk map](risk-map/README.md) |
