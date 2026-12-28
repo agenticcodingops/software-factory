@@ -209,7 +209,35 @@ def _identity(vm):
     return (vm.get("id"), vm.get("vmId"), (vm.get("tags") or {}).get("sf-delivery-recipient"))
 
 
+def _forget_replaced_vm(job):
+    """True when the target has no longer the VM that this run prepared: another one, or none.
+
+    The clean-up finds the VM by the target, so it would stop the new VM. Then it must not act at all.
+    """
+    if job.vm is None:
+        return False
+    try:
+        live = azure.vm_show(job.target)
+    except Exception:
+        return False  # not known: every step of the clean-up reads the VM itself and reports what it could not do
+    if live is not None and live.get("vmId") == job.vm["vmId"]:
+        return False
+    job.vm, job.power, job.maintenance = None, None, False
+    job.line("the VM of this run was replaced or removed" + ("" if live is None else
+             "; the clean-up does not touch the VM that is there now; " + deploy.later_stop(job.target)))
+    return True
+
+
 def _fence(job):
+    try:
+        _fence_steps(job)
+    except Exception:
+        # Not for a cancelled run: it has only seconds, and its clean-up does not stop a VM.
+        _forget_replaced_vm(job)
+        raise
+
+
+def _fence_steps(job):
     t = job.target
     context.require_host(t)
     read_inputs(t, "fence")
@@ -232,7 +260,8 @@ def _fence(job):
     try:
         deploy.host_guard(job, vm)
     except context.WorkflowError as exc:
-        if deploy.reason_of(exc) == "host-uninitialized" and job.proof is None and initial in ("deallocated", "stopped"):
+        if (deploy.reason_of(exc) == "host-uninitialized" and job.proof is None and initial in ("deallocated", "stopped")
+                and not _forget_replaced_vm(job)):
             job.power = None  # deploy.restore_power would write a stop record with mint
             azure.deallocate(t)
             if azure.power_state(t) != "deallocated":
@@ -248,6 +277,8 @@ def _fence(job):
     # Step 9: exactly one power restore.
     restored = False
     if initial in ("deallocated", "stopped"):
+        if _forget_replaced_vm(job):
+            raise deploy.refused("vm-identity-changed", "re-run the approved ph-vault-move phase=fence")
         try:
             deploy.restore_power(job)
         except Exception:
