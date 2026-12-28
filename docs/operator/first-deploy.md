@@ -32,7 +32,7 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    must list it with `None` under **Restrictions**. A restriction with `type: Zone` is fine too, because the server uses no
    availability zone. If Azure refuses the VM anyway, see
    "Only a disk exists" [below](#b4-when-the-run-stops). `vm_size` accepts only some families, and you can
-   [change the size](#change-the-size) after the install.
+   [change the size](change-size.md) after the install.
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
 4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the API key for Hermes if you install it, from
@@ -78,7 +78,7 @@ this order:
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
-| `expires: renewed to <date>; ...` | the [server's expiry date](#renew-the-servers-expiry-date) is now 30 days after this run |
+| `expires: renewed to <date>; ...` | the [server's expiry date](renewals.md#renew-the-servers-expiry-date) is now 30 days after this run |
 | `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
 | `refused: refused: operator-secrets-required: ...` | the planned stop |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -167,9 +167,9 @@ dispatch again before you start B6. The new run prints a line that starts with
 `first install: finishing after its approval tag`, checks the health and the ports again and prints the
 last lines of B3a. It applies no configuration change that you merged in the meantime. After B6, dispatch
 once more for a change to the Azure resources, and see
-[Change a host setting later](#change-a-host-setting-later) for a change to a host setting. The run also
+[Change a host setting later](change-settings.md#change-a-host-setting-later) for a change to a host setting. The run also
 does not check the GitHub token. If the token expires soon,
-[renew it](#renew-the-github-token) after B6.
+[renew it](renewals.md#renew-the-github-token) after B6.
 
 Resuming needs the same release: a run at another release refuses `install-sha-changed` and changes nothing.
 If the fix is in a later release, or you want to give up:
@@ -259,7 +259,7 @@ six hours, write a larger number. The usual reasons:
 
 | The message is about | What to do |
 | --- | --- |
-| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request). On a server that is already installed, see [Change the size](#change-the-size) |
+| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request). On a server that is already installed, see [Change the size](change-size.md) |
 | capacity, for example `AllocationFailed` or `SkuNotAvailable` | dispatch again later, or choose another VM size |
 | a policy, for example `RequestDisallowedByPolicy` | ask the person who manages your Azure policies |
 | anything else | [report](README.md#how-to-report) the code. Remove your IDs from the message first |
@@ -290,9 +290,9 @@ six hours, write a larger number. The usual reasons:
 | `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before `shutdown_time`. This also holds with `always_on`: the server does not stop then, but its nightly backup starts 45 minutes before that time |
 | `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder, or `budget_webhook` is `false`. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
-| `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](#switch-it-on). Nothing in Azure changed |
-| `resize-failed` | the size change did not work. Read the text: the server runs on the old size, or it is **off**. See [If the run stops with `resize-failed`](#if-the-run-stops-with-resize-failed) |
-| `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](#change-the-size)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
+| `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](always-on.md#switch-it-on). Nothing in Azure changed |
+| `resize-failed` | the size change did not work. Read the text: the server runs on the old size, or it is **off**. See [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed) |
+| `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](change-size.md)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
 | `invalid-input` with `vm_size` | the input `vm_size` is not possible. The text says why: the size is not in `allowed_vm_sizes` on `main`, it is not a size that the server can use, the run has `finalize_handoff` or no `host` in `stacks`, or the install, an upgrade or a rollback is not finished. Correct it, or finish that first. The size did not change |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form. If the text names a file, look in that file: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces, `hermes_provider` `openai`, `azure-openai` or `anthropic`. `hermes_azure_resource` is only for `azure-openai`, which needs it: the name before `.openai.azure.com`, not an address ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
@@ -354,13 +354,13 @@ You are now signed in. To connect the coding agent, Hermes and GitHub inside Pap
 in the kit README, from its step 2. A command there that does not start with `tailscale ssh` runs on the host: open a
 shell with `tailscale ssh admin@<host-dns-name>`, go to `/opt/software-factory/current`, and write `sudo` before it.
 
-Note the day on which the GitHub token expires, and [renew it](#renew-the-github-token) before that day.
+Note the day on which the GitHub token expires, and [renew it](renewals.md#renew-the-github-token) before that day.
 
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
 On Windows, Tailscale must run on Windows itself, not only in WSL.
-Azure turns it off every day at `shutdown_time`, unless you use [`always_on`](#run-the-server-24-hours-a-day). `ph-power`, which starts and stops it, works only
+Azure turns it off every day at `shutdown_time`, unless you use [`always_on`](always-on.md). `ph-power`, which starts and stops it, works only
 after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
-do this: use the `ph-power` command at the end of B6.
+do this: [use `ph-power`](start-and-stop.md#start-it).
 
 ```sh
 az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
@@ -455,40 +455,20 @@ your GitHub notification settings now. Within 24 hours:
    ([Forks](../../templates/instance/README.md#forks)).
 
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day (not with
-[`always_on`](#run-the-server-24-hours-a-day)).
+[`always_on`](always-on.md)).
 [Alert issues](alerts.md) says what each issue means that they can open.
 
-**When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
-most about two hours later. The instance template sets 8 hours, and 14 is the maximum. Azure still
-turns it off at `shutdown_time`, if that comes first. So a host that you started in the morning can
-stop in the afternoon, while you are still on B7. If Azure does not say when the host started, and you did
-not start it with `ph-power`, the hours count from the first `ph-ops` run that sees it. You can change `daily_run_hours` in
-`config/instance.tfvars.json`; for `shutdown_time`, see
-[A12](first-install.md#a12-commit-the-instance-configuration).
+**The host stops by itself every day,** and it can stop while you are still on B7. Read
+[Start and stop the server](start-and-stop.md) now. In short:
 
-When Azure turns the host off at `shutdown_time`, no backup is taken before the stop, and `ph-ops` keeps a
-`dead-man: <target>` issue open and fails until a workflow stops the host the next time. To avoid this,
-stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
+- **Start it** with the workflow `ph-power`, and wait until the run is green:
 
-The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
-then says what you can do. While Azure has no forecast yet, in the first week after the first charges, the
-same issue says so and `ph-ops` and `ph-cost-guard` end red, but they do not stop the host for it.
+  ```sh
+  gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+  ```
 
-**Start the host again** with `ph-power`, and wait until the run is green:
-
-```sh
-gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
-gh run list --repo <org>/<instance-repo> --workflow ph-power.yml --limit 1
-gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
-```
-
-From now on, do not use `az vm start`. The workflows stop the apps for a backup before they stop the VM,
-and Docker does not start them again with the VM; `ph-power` does. If the VM runs but no page opens, run
-the same command: it also works on a running VM.
-
-After an upgrade, `ph-power` cannot start the host until you have done the
-[handoff](upgrade.md#6-hand-off-the-ops-workflows), and the host makes no backup until the
-[finalize](upgrade.md#7-finalize).
+- **Stop it** with `action=stop`, before `shutdown_time`. At that time Azure turns the host off without a backup.
+- From now on, do not use `az vm start`: it does not start the apps.
 
 ## B7. Finalize
 
@@ -503,541 +483,54 @@ Before you put real data on the server, do
 [self-tests](live-checks.md#run-the-self-tests). If you ever need them:
 [Restore](restore.md) and [Break glass](break-glass.md).
 
+The page for each later task is in the [operator pages](README.md#later).
+
+<!-- Messages of the workflows, and links in older releases, name the headings below. Keep them. -->
+
 ## Change a host setting later
 
-Until run 2 has written `sf-approved-sha`, each dispatch gives the host the settings that are on `main`.
-Do not change `apps` once the applications have started: the health check then refuses the host.
-After that, no workflow changes these settings on the host: `timezone`, `shutdown_time`,
-`fixture_repository`, `hermes_model`, `hermes_provider` and `hermes_azure_resource`. For the last two, see
-[Change the provider of Hermes](#change-the-provider-of-hermes). The size of the server is different: see
-[Change the size](#change-the-size). To change one of the first four settings after B6:
-
-1. Change it in the configuration on `main`, so that both places agree. For `timezone` and
-   `shutdown_time`, see [A12](first-install.md#a12-commit-the-instance-configuration) and stop here: it
-   names the host file and the command.
-2. For `fixture_repository` and `hermes_model`, open a shell on the host with `tailscale ssh admin@<host-dns-name>`. Edit
-   `FIXTURE_REPOSITORY` or `HERMES_MODEL` with
-   `sudo nano /opt/software-factory/current/.secrets/compose.env`. Write no quotes and no spaces.
-3. Apply it. This restarts the applications that use the setting:
-
-   ```sh
-   sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data
-   ```
-
-   Expected: the last line starts with `Stack started.`
+This is now on its own page: [Change a setting of the server](change-settings.md#change-a-host-setting-later).
 
 ### Change the provider of Hermes
 
-Hermes can use OpenAI, Azure OpenAI or Anthropic. The last two need a release later than v0.10.1, and they
-have offline tests only: no live call is recorded yet. Follow the steps in this order. The nightly backup
-fails when the key of the chosen provider is missing.
-
-1. Check that no upgrade is open: the VM has no tag `sf-recovery-sha`
-   ([how](upgrade.md#1-get-the-new-release), item 2). Otherwise finish the upgrade first.
-2. Create the new key as in [Application accounts](first-install.md#application-accounts). Change
-   `hermes_provider`, `hermes_azure_resource` and `hermes_model` in `config/instance.tfvars.json` on `main`
-   ([A5](first-install.md#a5-fill-in-the-instance-configuration)).
-3. On the host, store the new key. The name is `openai-api-key`, `azure-openai-api-key` or
-   `anthropic-api-key`:
-
-   ```sh
-   sudo /opt/software-factory/current/sfctl secret set <name>
-   ```
-
-4. Edit the settings with `sudo nano /opt/software-factory/current/.secrets/compose.env`. Write no quotes
-   and no spaces:
-
-   | Provider | `HERMES_PROVIDER` | `HERMES_AZURE_RESOURCE` | `HERMES_MODEL` |
-   | --- | --- | --- | --- |
-   | Azure OpenAI | `azure-openai` | the name before `.openai.azure.com` | the name of your deployment |
-   | Anthropic | `anthropic` | remove the line | a Claude model |
-   | OpenAI | remove the line | remove the line | an OpenAI model |
-
-5. Apply it:
-
-   ```sh
-   sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data
-   ```
-
-   Expected: the last line starts with `Stack started.` Then ask Hermes something in the browser.
-6. Start a backup, so that the newest one has the new key:
-
-   ```sh
-   sudo systemctl start paperclip-hermes-backup.service
-   ```
-
-7. Revoke the old key at the old provider. The old key is still on the host and in older backups. Only
-   revoking it makes all copies useless.
-
-With Azure OpenAI or Anthropic, every start of Hermes switches its plugins off and removes the logins of Claude and
-ChatGPT plans. Named profiles of Hermes keep their own provider, key and plugins. Change them by hand
-([kit README](../../hosting/paperclip-hermes/kit/README.md#choose-the-provider-of-hermes)).
+This is now on its own page: [Change the provider of Hermes](change-settings.md#change-the-provider-of-hermes).
 
 ## Change the size
 
-Make the server bigger for busy days and smaller for quiet days. One `ph-deploy` run does it, with your approval. Your data stays.
-
-**No size change has run on a real Azure server yet.** It has offline tests only. Do the
-[live check](live-checks.md#change-the-size-and-go-back) first, while the server holds only test data.
-
-| Size | vCPU | Memory | For |
-| --- | --- | --- | --- |
-| `Standard_B2as_v2` | 2 | 8 GiB | one app. The default for one app |
-| `Standard_B4as_v2` | 4 | 16 GiB | both apps. The default for both |
-| `Standard_B8as_v2` | 8 | 32 GiB | busy days, for example many agent runs at the same time |
-
-The numbers are from [Microsoft's page](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/basv2-series).
-Nobody has measured yet how much the apps need. You can also use other sizes of the families Basv2,
-[Dasv5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dasv5-series) and
-[Easv5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/memory-optimized/easv5-series), for example
-`Standard_D8as_v5`. All other sizes are refused, because the server needs an x64 processor, a SCSI data disk and at least 8 GiB.
-
-**The apps are away while it runs.** The run first takes a backup, which stops the apps for a short time. Then it turns the server off,
-changes the size and starts it again. Nobody has measured how long this takes. After the start, the run waits up to about 20 minutes for a
-healthy server. If the new size does not work, it goes back to the old size, and this takes the same time again.
-
-Before you begin:
-
-- The install, or the last upgrade, must be finished, also its [finalize](upgrade.md#7-finalize). Do an upgrade and a size change in two runs.
-- Your `ph-deploy` workflow file must know the input `vm_size`. If you installed with v0.10.1 or earlier, do
-  [Add the input to an existing installation](#add-the-input-to-an-existing-installation) once.
-- If the server is off, start it with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step). Otherwise the run turns it off again at its end.
-
-### 1. Check the Azure quota
-
-You can skip this for a smaller size of the same family.
-
-```sh
-az vm list-usage --location <region> --subscription <target-subscription-id> -o table
-az vm list-skus --location <region> --size Standard_B8as_v2 --subscription <target-subscription-id> -o table
-```
-
-In the first list, look at two rows: `Total Regional vCPUs`, and the family of the new size, for example `BASv2`. Subtract `CurrentValue`
-from `Limit`. This is what is free. Your server counts already,
-[also when it is off](https://learn.microsoft.com/en-us/azure/virtual-machines/quotas):
-
-- **In the same family**, both rows need the difference. From `Standard_B4as_v2` (4) to `Standard_B8as_v2` (8), 4 must be free.
-- **In another family**, the row of that family needs all vCPUs of the new size. `Total Regional vCPUs` needs the difference.
-
-The second command must show the size with `None` under **Restrictions**, or only with `type: Zone`. If the quota is too low,
-[ask Azure for more](https://learn.microsoft.com/en-us/azure/quotas/per-vm-quota-requests) first.
-
-### 2. Allow the sizes, once
-
-In `<instance-dir>`, list the sizes that you accept in `config/host-<target>.tfvars.json`. **The size that the server has now must be in the
-list too**, or you cannot go back to it:
-
-```sh
-git switch main && git pull
-git switch -c chore/vm-sizes
-```
-
-```json
-"allowed_vm_sizes": ["Standard_B2as_v2", "Standard_B4as_v2", "Standard_B8as_v2"],
-```
-
-```sh
-git add config
-git commit -m "chore: allow VM sizes for <target>"
-git push origin chore/vm-sizes
-gh pr create --repo <org>/<instance-repo> --base main --head chore/vm-sizes --fill
-```
-
-Expected: `ph-plan` is green. Then [review and merge](first-install.md#review-and-merge). The merge starts a `ph-deploy` run. The list does
-not need it: reject it, or approve it if you also want to renew the [expiry date](#renew-the-servers-expiry-date). Do not leave it open,
-because the next run waits behind it.
-
-### 3. Change it
-
-1. Check the [budget for a bigger server](cost.md#budget-for-a-bigger-server). If it is too low, Azure or a workflow stops the server
-   before the end of the month.
-2. Check that it is more than 150 minutes before `shutdown_time`, and that nobody works with the apps.
-3. Dispatch, with the new size:
-
-   ```sh
-   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f vm_size=Standard_B8as_v2
-   ```
-
-   Until Azure has a cost forecast, add `-f override_cost=true`.
-4. **Read the cost before you approve.** Open the run. The job `resolve` has written the cost to the summary, below the list of jobs: the price
-   per hour and for 30 days of the configured size (`vm_size`, or the default) and of the size that you ask for, then your budget and your
-   `monthly_credit`. The prices are in US dollars and without the disks. Your budget is in the currency of your subscription: if that is not US dollars,
-   convert the prices first. A line with `WARNING` means that the new size is too expensive for your limits. `price unavailable` does not stop the run.
-5. Approve it as in [B2](#b2-dispatch-and-approve).
-
-   Expected in the log of the `deploy` job, between other lines:
-
-   | Line | Meaning |
-   | --- | --- |
-   | `VM size: Standard_B8as_v2, from the input vm_size of this run` | the size that this run wants |
-   | `mode: reapply` | the release stays the same |
-   | `pre-upgrade backup: ok` | the backup is done. Without it, the size does not change |
-   | `VM size: changing Standard_B4as_v2 to Standard_B8as_v2; the host is off for some minutes` | the change begins |
-   | `VM size: Standard_B8as_v2; the host is healthy` | the server runs on the new size |
-   | `host applied`, then `health: healthy` | Terraform agrees, and the apps work |
-   | `expires: renewed to <date>; ...` | the [expiry date](#renew-the-servers-expiry-date) is 30 days after this run |
-
-   If the server has this size already, there is no line `VM size: changing`, and the server stays on.
-6. Check the number of processors. Expected: `8`.
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> nproc
-   ```
-
-**To go back**, do the same with `-f vm_size=Standard_B4as_v2`. Nothing does this for you on a timer.
-
-**Later runs keep the size** while it is in `allowed_vm_sizes`. They say
-`VM size: Standard_B8as_v2 is kept, because the server has it now and allowed_vm_sizes lists it; ...`. If you take the size out of the list,
-the next approved `ph-deploy` run changes the server back to `vm_size`, or to the default for your apps, and `ph-plan` says so before.
-
-### The other way: change `vm_size` by pull request
-
-Use this if you want one fixed size and no `allowed_vm_sizes`. Do step 1, then set the size in `config/host-<target>.tfvars.json`:
-
-```json
-"vm_size": "Standard_B8as_v2",
-```
-
-`ph-plan` shows the change and the cost lines on the pull request. The merge starts a `ph-deploy` run: approve it. It changes the size in the
-same safe order.
-
-**With `allowed_vm_sizes`, this does nothing** while the size of the server is in the list: that size is kept. Use the input then.
+This is now on its own page: [Change the size of the server](change-size.md).
 
 ### If the run stops with `resize-failed`
 
-The run also opens the issue `deploy-failed: <target>` with the same text. The text begins with the reason. The data disk is not touched.
-
-| The text says | What to do |
-| --- | --- |
-| `The host runs on the old size ...` | The apps work as before. If you changed `vm_size` on `main`, set it back in a pull request: otherwise each later `ph-deploy` run tries again. Check the quota as in step 1. If it is enough, Azure has no free capacity for this size now: try again on another day, or use another size |
-| `the host was not healthy before the size change, so this run did not change the size ...` | You asked for an upgrade and a new size in one run. Do the upgrade first: dispatch without `vm_size`. If you changed `vm_size` on `main`, set it back to the size in the text first. Change the size when the upgrade is finished |
-| `The host runs on the old size ..., but it is not healthy` | Run `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl health`, and report what it says |
-| **`THE HOST IS OFF`** or `THE HOST DOES NOT RUN` | **The apps are away until you act.** Check the quota, then start the server with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step). The text has the exact command, and the size that Azure shows now. If it does not start, dispatch `ph-deploy` with another size, as in step 3, for example the one that worked before. Without `allowed_vm_sizes`, change `vm_size` on `main` instead. The run turns the server off again at its end, because it was off: then start it with `ph-power` |
-
-After the next good run, close the issue by hand if it is still open.
-
-**If you cancel the run** while it changes the size, the server can stay off, on the old or the new size. The issue `host-run-cancelled: <target>` says so.
-Dispatch the same command again. A server that was off when this run began is off again at its end, so start it with `ph-power` then. The issue has the exact command.
+This is now on its own page: [If the run stops with `resize-failed`](change-size.md#if-the-run-stops-with-resize-failed).
 
 ### Add the input to an existing installation
 
-Only for an installation that began with v0.10.1 or earlier. No workflow and no update tool adds the input for you.
-
-**First [install a later release](upgrade.md), up to and with its [finalize](upgrade.md#7-finalize).** GitHub
-[refuses](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_callinputs) every `ph-deploy` run if your file passes
-an input that the installed release does not know. This is also why the input must not be there while you may still go back to the old release.
-
-1. In `<instance-dir>`, start a branch:
-
-   ```sh
-   git switch main && git pull
-   git switch -c chore/vm-size-input
-   ```
-
-2. In `.github/workflows/ph-deploy.yml`, add these three lines below the block `finalize_handoff:` that is under `inputs:`. Keep the spaces:
-
-   ```yaml
-         vm_size:
-           required: false
-           type: string
-   ```
-
-   Add this line at the end of the file, below `finalize_handoff: ...`:
-
-   ```yaml
-         vm_size: ${{ inputs.vm_size }}
-   ```
-
-   The first line of each block starts with six spaces.
-3. Copy the new schema, so that your editor knows the setting. `B` is the variable of [A2](first-install.md#a2-create-the-instance-directory), and
-   the public checkout is at the new release:
-
-   ```sh
-   cp "$(dirname "$B")/../../../templates/instance/schemas/host.tfvars.schema.json" schemas/
-   ```
-
-4. Commit, push and open a pull request:
-
-   ```sh
-   git add .github/workflows/ph-deploy.yml schemas
-   git commit -m "chore: add the vm_size input"
-   git push origin chore/vm-size-input
-   gh pr create --repo <org>/<instance-repo> --base main --head chore/vm-size-input --fill
-   ```
-
-   Expected: `ph-plan` is **red** and opens the issue `Workflow shape suspect`. This is right: it reports each change to a workflow file that is more
-   than a new release. Compare your file with the template:
-
-   ```sh
-   diff "$(dirname "$B")/../../../templates/instance/.github/workflows/ph-deploy.yml" .github/workflows/ph-deploy.yml
-   ```
-
-   Expected: only the line with `uses:` differs. Then [review and merge](first-install.md#review-and-merge), and close the issue. The merge starts a
-   `ph-deploy` run that stops with `default-target-missing`: close its alert issue too.
+This is now on its own page: [Add the input to an existing installation](change-size.md#add-the-input-to-an-existing-installation).
 
 ## Run the server 24 hours a day
 
-Normally the server stops every day. With `"always_on": true` it does not, for example for a chat bot.
-
-**This is not supported yet.** The setting is in the releases after v0.10.1. It has offline tests, but it **has never run on a
-real Azure server**. Use it only with data that you can lose. Before we call it supported, somebody must run it for at least
-8 days on a real server and record:
-
-- a backup every night, and how long the apps are away for it;
-- one reboot for an update;
-- one renewal of the backup credential, which lasts 7 days;
-- one backup that is missed on purpose, and the new one that `ph-ops` then takes
-  ([the steps](live-checks.md#miss-one-nightly-backup-on-purpose)).
-
-**Do not use it on a subscription with Visual Studio credit.** Microsoft
-[can suspend a VM there](https://azure.microsoft.com/en-us/pricing/member-offers/credit-for-visual-studio-subscribers/) that
-runs for more than 120 hours without a break, or that is used for production.
-
-### What changes, and what stays
-
-| | With `always_on` |
-| --- | --- |
-| Daily stop | none. `daily_run_hours`, the limit of 14 hours and `shutdown_time` do not stop the server. **One exception:** if a `ph-ops` run cannot read your settings from GitHub, it uses the daily stop. It can then stop a server that has run for more than `daily_run_hours`, and you start it again |
-| **The apps pause every night** | the nightly backup starts 45 minutes before `shutdown_time`. It stops the apps, copies the data and starts them again. Expect some minutes. Nobody has measured it |
-| **The server stops after 30 days without a renewal** | somebody must approve a `ph-deploy` run at least every 30 days ([how](#renew-the-servers-expiry-date)). Otherwise `ph-ops` stops the server, and it stays off |
-| Cost stops | all stay: the forecast, `ph-cost-guard` and the Azure budgets. After such a stop the server stays off |
-| When it is off | `ph-ops` opens the issue `host-off: <target>`. No workflow starts the server: [you do](cost.md#the-issue-host-off-target) |
-| A missed nightly backup | after more than 26 hours without a backup, `ph-ops` takes one by day. This is one more pause. It opens an issue if that backup fails |
-| **GitHub Actions does not run** | no check of the backups, no stop at the expiry date, no alerts. `shutdown_time` does not protect you any more: **only the Azure budgets still act** ([details](cost.md#when-github-actions-does-not-run)) |
-| Reboots | about 04:00, only when an update needs it, as on every server ([details](#the-server-can-reboot-at-night)) |
-| Updates of Docker and Tailscale | normally 03:00, always one hour before the time of the reboot. A new Docker version restarts the apps ([details](#docker-and-tailscale-update-by-themselves)) |
-| Deploys | still not in the 150 minutes before `shutdown_time`, because of the nightly backup |
+This is now on its own page: [Run the server 24 hours a day](always-on.md).
 
 ### Switch it on
 
-For a server that is already installed, with [B6](#b6-hand-off-the-ops-callers-owner-trust-step) done. Before that, `ph-deploy` refuses the
-setting with `always-on-too-early`. Do the steps in this order.
-
-1. **Check the release.** The server must run a release later than v0.10.1. If you installed it with a later one, you need no upgrade:
-   go on with step 2. If you installed it with v0.10.1 or earlier, do all of [Install a later release](upgrade.md), also its finalize.
-2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
-   [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
-   `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
-   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them, and with
-   `"budget_webhook": false`.
-3. **Start the server** with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Otherwise the deploy in step
-   5 turns it off again at its end.
-4. **Change the setting by pull request.** In `<instance-dir>`:
-
-   ```sh
-   git switch main && git pull
-   git switch -c chore/always-on
-   ```
-
-   Add these lines to `config/host-<target>.tfvars.json`. The numbers are for one app: take yours from step 2. If a key is there
-   already, change its value: each key may be in the file only once.
-
-   ```json
-   "always_on": true,
-   "override_cost": true,
-   "pilot_monthly_cap": 90,
-   "headroom": 20,
-   "monthly_credit": 100,
-   ```
-
-   Write `true` without quotes. With `"true"`, or in `config/instance.tfvars.json`, the setting does nothing and the daily stop
-   stays. `monthly_credit` and `headroom` must be the same in `config/instance.tfvars.json`: if you change one, change it
-   there too. If your `monthly_credit` is already higher, keep it.
-
-   ```sh
-   git add config
-   git commit -m "chore: run <target> 24 hours a day"
-   git push origin chore/always-on
-   gh pr create --repo <org>/<instance-repo> --base main --head chore/always-on --fill
-   ```
-
-   Expected: `ph-plan` is green. The plan updates the daily shutdown schedule and the budgets, and it does not replace the VM.
-   The cost line ends with `always_on: 24 hours a day`, or it says `unavailable` if the file has no `vm_size`. If the run
-   is red with `always_on needs ...`, add the settings that it names. Then [review and merge](first-install.md#review-and-merge).
-5. **Deploy.** The merge starts a `ph-deploy` run. What you do with it depends on the pull request:
-
-   - **It changed only the host file, and Azure has a cost forecast:** approve the run.
-   - **It changed only the host file, and Azure has no cost forecast yet:** reject the run, because it would stop with `cost-authz`.
-     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. If Azure has a forecast by then,
-     the run also goes on when that forecast is too high. [The log](#b3-read-the-log) says what was skipped. The `override_cost` in
-     the host file changes only the budget, not this check.
-   - **It also changed `config/instance.tfvars.json`:** the run stops by itself with `default-target-missing`. Close its alert issue, and
-     dispatch and approve one as in [B2](#b2-dispatch-and-approve). Add `-f override_cost=true` if Azure has no cost forecast yet.
-
-   Approve more than 150 minutes before `shutdown_time`.
-
-   Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
-   merge. The workflows follow the new setting as soon as it is on `main`, but until this run has the line `host applied`, Azure
-   still turns the server off at `shutdown_time`.
-
-   **If the run is red after `host applied`,** Azure's daily stop is off already, and going back to an older release does not turn it
-   on again. Dispatch `ph-deploy` again. If you want the daily stop back instead, do [Switch it off](#switch-it-off).
-6. **Run this once.** It gives the server its [reboot time](#the-server-can-reboot-at-night) and the
-   [daily update of Docker and Tailscale](#docker-and-tailscale-update-by-themselves), which an upgrade does not do:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host
-   tailscale ssh admin@<host-dns-name> -t systemctl list-timers paperclip-hermes-reboot.timer
-   ```
-
-   Expected: the first command ends without an error. The second shows one timer, and the time of its next run under `NEXT`. With
-   v0.11.0 it shows no timer: that release reboots without a check for a running backup.
-7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
-   still runs, and the last `ph-ops` run has the line `stop: not due`.
-
-Write the date from `expires: renewed to <date>` in your calendar.
-
-### Switch it off
-
-1. In a pull request, delete the line `"always_on": true` from `config/host-<target>.tfvars.json`, or write `false`. Set the
-   budget values back too. Merge it.
-2. **The daily stop is back at once.** The next `ph-ops` run stops a server that has run for more than `daily_run_hours`. It takes
-   a backup first. An open issue `host-off` closes.
-3. Approve the `ph-deploy` run, as in step 5 above. Only this run turns Azure's own stop at `shutdown_time` on again.
+This is now on its own page: [Switch it on](always-on.md#switch-it-on).
 
 ## The server can reboot at night
 
-This is true for every server, with or without `always_on`. Ubuntu installs security updates by itself. Some of them work only after
-a reboot. Then the server reboots at **04:00** in its `timezone`, only on a day when an update needs it. The apps are away for some minutes
-and start again by themselves. Nobody has tested this on a real server yet.
-
-- A server that is off at 04:00 does not reboot. Its next start loads the update.
-- If the nightly backup starts between 01:01 and 04:15, the reboot comes 3 hours after the start of the backup.
-- **While a backup, a restore or an upgrade runs at that time, the server does not reboot.** It tries again the next night. The same
-  is true for every other `sfctl` command that changes something. One that crashed does not stop the reboot.
-- To stop the reboots, run `tailscale ssh admin@<host-dns-name> -t sudo systemctl stop paperclip-hermes-reboot.timer`. They come back
-  with the next start of the server, which also loads the update.
-- A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
-  [Switch it on](#switch-it-on) once. You can do that without `always_on`. Until then, v0.11.0 can reboot in the middle of a backup, a
-  restore or an upgrade that you started by hand. If the apps stay off after that, run
-  `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
-- A reboot that v0.11.0 already planned for the next night still comes, without the check. To cancel it, run
-  `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
-- If you go back to v0.11.0 or earlier, the check stays. It is gone if you then run `sfctl configure-host` of v0.11.0.
+This is now on its own page: [The server can reboot at night](automatic-updates.md#the-server-can-reboot-at-night).
 
 ## Docker and Tailscale update by themselves
 
-Ubuntu's automatic updates
-[do not include other package sources](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#where-to-pick-updates-from),
-and Docker and Tailscale come from their own. So the server updates these two itself, once a day. **Nobody has tested this on a real Azure
-server yet**, and a new Docker version can be newer than the one that we tested.
-
-- **When:** normally at 03:00 in its `timezone`, and always one hour before [the time of the reboot](#the-server-can-reboot-at-night). A server that is off at
-  that time does it at its next start, before `ph-power` starts the apps. So `ph-power` can take some minutes longer.
-- **What restarts:** nothing on a day without a new version. A new Docker version restarts all apps, and work that runs in them at that
-  moment stops. A new Tailscale version closes your open connections.
-- **While a backup, a restore, an upgrade or another `sfctl` command runs, the update waits for 10 minutes.** After that it tries again the next day.
-  It also does nothing between an upgrade and its [finalize](upgrade.md#7-finalize).
-- **After a new version, the server checks the health** for up to 10 minutes. If the update or this check fails, `ph-ops` opens the issue
-  `host-update: <target>`.
-- **What you see:** after each `ph-ops` run, the pinned Status issue has a line that starts with `updates:`. It shows when an update last ran to
-  its end, how many packages you hold, if a restart waits, and if Ubuntu's own security updates are on. A restart that waits comes at night, or
-  at the next start.
-- **What is not updated here:** the apps themselves, PostgreSQL and Caddy. They come with [a later release](upgrade.md).
-
-A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
-[Switch it on](#switch-it-on) once. You can do that without `always_on`.
-
-**To update Docker only when you want it,** turn that part off. Tailscale still updates. The part is on at first, because a security fix for
-Docker then does not wait for you, and because the update comes when normally nobody works:
-
-```sh
-tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl docker-updates off
-```
-
-`on` turns it on again. A new server starts with `on`. To keep the version of a single package, use `sudo apt-mark hold <package>`: the update
-skips it. The `updates:` line shows the number of held packages, and `apt-mark showhold` shows their names.
-
-**To update now,** choose a time when nobody works. If you turned Docker off, turn it on first. Then run this on the server:
-
-```sh
-sudo systemctl start --no-block paperclip-hermes-update.service
-sudo journalctl -f -u paperclip-hermes-update.service
-```
-
-Your connection can stop when Tailscale restarts. Connect again and run the second command again. The first lines can come from an earlier run,
-so look at their time. Expected: a new line `Up to date:` with the names of the packages. A line `Postponed to the next run:` means that no
-new version was installed, also when `Finished paperclip-hermes-update.service` follows. The line gives the reason. If an earlier update was cut
-off, this run can have finished it first and restarted the apps.
+This is now on its own page: [Docker and Tailscale update by themselves](automatic-updates.md#docker-and-tailscale-update-by-themselves).
 
 ### If an update of Docker or Tailscale fails
 
-The issue `host-update: <target>` is open. Nothing goes back to the old version by itself. The next run repairs an update that was cut off, and
-tries again.
-
-1. Check that the apps open. If they do not, run [`ph-power` with `action=start`](#b6-hand-off-the-ops-callers-owner-trust-step), also if the server is
-   on. If the server cannot be reached, see [Break glass](break-glass.md#first-look-for-a-simple-cause).
-2. Look for the reason on the server:
-
-   ```sh
-   sudo journalctl -u paperclip-hermes-update.service --since=-2d
-   sudo /opt/software-factory/current/sfctl health
-   ```
-
-   - `Postponed to the next run: an upgrade, a backup or a restore is not finished`: finish it. For an upgrade, do its
-     [finalize](upgrade.md#7-finalize).
-   - `Postponed to the next run: a package source did not answer`: the lines above it show which one.
-   - No lines: the update did not start. Do step 6 of [Switch it on](#switch-it-on) again, then stop and start the server with `ph-power`.
-   - The second command shows `"healthy":false`: the name with `false` shows what is wrong.
-3. Try again with the commands under **To update now** above. If it fails again, report it, with these lines but without your names and addresses.
-
-The next `ph-ops` run closes the issue when the server is good again.
+This is now on its own page: [If an update of Docker or Tailscale fails](automatic-updates.md#if-an-update-of-docker-or-tailscale-fails).
 
 ## Renew the GitHub token
 
-The [server's expiry date](#renew-the-servers-expiry-date) is also due every 30 days. Do both on the same day.
-
-The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
-`token-expiry: <target>` open. Renew the token then, after B6 is done. The token is in two places, on
-the host and in Paperclip, and you must replace both before you delete the old one:
-
-1. Sign in to GitHub as `<machine-user>` and create a new token exactly as in
-   [Application accounts](first-install.md#application-accounts). Keep the old one for now.
-2. Store it on the host. Start the host with `ph-power` first if it is off:
-
-   ```sh
-   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set github-token
-   ```
-
-3. If you use the coding agent in Paperclip, replace the token in Paperclip's GitHub connection too
-   ([kit README](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in), step 6).
-   Nothing on the host updates that copy, and `ph-ops` does not check it.
-4. The running apps keep the old token until they restart. Do step 7 of
-   [D1](alert-drills.md#d1-worker-token-close-to-expiry): a `ph-power` start, and the check that the
-   containers restarted.
-5. Check that the new token can push from every app you installed. With Paperclip, let a coding run push a
-   branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
-   branch there: this tests the copy on the host. Do not go on until each push works.
-6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.
+This is now on its own page: [Renew the GitHub token](renewals.md#renew-the-github-token).
 
 ## Renew the server's expiry date
 
-The server has an expiry date, so that a server you forget does not cost money for ever. It is 30 days after
-the last `ph-deploy` run that ended well. From 3 days before it, `ph-ops` keeps an issue `expires: <target>`
-open. After the date, every `ph-ops` run stops the server, also one with [`always_on`](#run-the-server-24-hours-a-day).
-Nothing is deleted, and you can still renew.
-
-To renew, deploy the same release again, even if nothing else has to change:
-
-1. Check that it is more than 150 minutes before `shutdown_time`.
-2. Dispatch and approve, as in [B2](#b2-dispatch-and-approve). The server can be off: the run
-   starts it, and stops it again at the end.
-
-   ```sh
-   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
-   ```
-
-   Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
-3. [Renew the GitHub token](#renew-the-github-token) on the same day.
-4. If the server has `always_on` and was off before the run, it is off again now. Start it with
-   [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step).
-
-An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
-`ph-rotate-age` do not.
-
-**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
-[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
-The command above only sets the date and prints the handoff manifest again.
-
-**If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
-done. Dispatch it again: the next run finishes it.
+This is now on its own page: [Renew the server's expiry date](renewals.md#renew-the-servers-expiry-date).

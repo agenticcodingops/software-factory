@@ -230,3 +230,5 @@ Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its tra
 
 Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and for a rebuilt VM
 that has no node record, delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).
+
+[Operator pages](README.md) · [All documentation](../README.md)

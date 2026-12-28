@@ -327,3 +327,5 @@ The second half of that line names the path for a release with #123 and #124; in
 the `phase=restore` step refuses as described above. Write down the `final backup <backup-id>`
 line in case you destroy within 24 hours.
 Do not pass `confirm_destroy` or `backup_receipt` with `park`; it refuses them.
+
+[Operator pages](README.md) · [All documentation](../README.md)
