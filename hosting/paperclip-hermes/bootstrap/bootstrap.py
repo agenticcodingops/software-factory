@@ -4332,11 +4332,11 @@ class Bootstrap:
                 found = [r for r in records if r.get("identity") == identity and r.get("target") == target]
                 if len(found) != 1:
                     not_denied(workflow, run_id, attempt, identity, target, "missing probe record" if not found else "more than one probe record")
-        if pending and not reasons:
-            return None
+        if pending:
+            return None  # also with a reason: a run that still waits could get a key after the next revocation
         current["records"] = records_all
         current["evidence"] = evidence
-        current["verdict"] = "not-denied" if reasons or pending else "denied"
+        current["verdict"] = "not-denied" if reasons else "denied"
         return current["verdict"]
 
     def backups_switched_check(self, src, receipt):

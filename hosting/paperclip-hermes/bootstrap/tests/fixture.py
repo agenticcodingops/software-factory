@@ -130,6 +130,8 @@ def barrier_run(run_id):
             'referenced_workflows': [{'path': r, 'sha': r.rsplit('@', 1)[1]} for r in sorted(set(refs))]}
     if os.environ.get('RUN_SHAPE') == 'bad':
         meta['referenced_workflows'] = sorted(set(refs))
+    if run_id in state.get('waiting_runs', []):
+        meta.update(status='waiting', conclusion=None)
     return meta, refs
 
 

@@ -891,7 +891,8 @@ it with `delegation_probe=true`).
   `NEXT approve the ph-vault-move barrier-check run and the ph-backup-verify run,
   then rerun sf-bootstrap.sh vault-move --phase barrier --apply`.
 - The next run finds each run by event, branch `main`, creation time and the
-  recorded caller SHA. A run still pending leaves the round open. When a run cannot be
+  recorded caller SHA. A run still pending leaves the round open, whatever the other run says:
+  approve it, or reject it to end it. When a run cannot be
   found one hour after the dispatch, the round is not denied. A round is denied
   only when exactly one run of each file ran at the expected SHA and every
   `SF_BARRIER_PROBE` record reads `denied` for a source client ID. A rejected

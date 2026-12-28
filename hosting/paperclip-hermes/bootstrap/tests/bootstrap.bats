@@ -5054,6 +5054,25 @@ assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidenc
   barrier_sequence 2026-11-30T14:00:00Z 2026-11-30T15:00:00Z 2026-11-30T16:00:00Z
 }
 
+@test 'a barrier round stays open while one of its runs still waits' {
+  vault_world fencing
+  # The process stopped between the two dispatches: run 500 waits for approval, and 501 does not exist.
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_edit "cloud['hidden_runs'] = ['501']; cloud['waiting_runs'] = ['500']"
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run 500 attempt 1 - -: pending'* ]]
+  [[ "$output" == *'NOT DENIED ph-backup-verify.yml run - attempt - - -: no run found'* ]]
+  [[ "$output" != *'for a new probe round'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert len(b['rounds']) == 1 and b['rounds'][0]['verdict'] is None, b"
+  # The operator rejects or approves it, and the round can close.
+  vault_edit "cloud['waiting_runs'] = []"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][0]['verdict'] == 'not-denied', b"
+}
+
 @test 'barrier repeats probing while a run reports allowed and fails at 24 h' {
   vault_world fencing
   SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
