@@ -68,8 +68,8 @@ These rules hold wherever a page says "report", and for every **Report back** bo
 - **Finalize** is the last step of an install or an upgrade. After an upgrade, you cannot go back to the old release any more.
 - **Park** means: remove the server and keep its data disk. This release cannot bring a parked server back.
 - **Fenced** is the status of an old server that must stay off, because another server does its work.
-- `<...>` is a value that you fill in: see [Values you will use](first-install.md#values-you-will-use). Two values come only after
-  the install:
+- `<...>` is a value that you fill in: see [Values you will use](first-install.md#values-you-will-use). Two values exist only
+  after run 1 of the install:
   - `<host-dns-name>` is the name of the server in your tailnet, for example `<target>.<tailnet>.ts.net`. It is on the **Machines**
     page of the Tailscale admin console, at the machine with the tag `tag:pcpilot`.
   - `<vm-id>` is the ID of the VM in Azure. Get it with
