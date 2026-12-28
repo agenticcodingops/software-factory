@@ -638,6 +638,18 @@ def switch_files(block, receipt):
             raise deploy.refused("vault-move-target-tenant", "target " + name + " is outside the vault's tenant; "
                                  "moving its target-side identities is a follow-up")
         value["client_ids"]["target"] = {k: c for k, c in destination["client_ids"].items() if k != "mint"}
+        # plan.backend_settings accepts the state of a host only with the subscription and the tenant of its target. The
+        # subscription of the destination vault here would stop every ph-plan and ph-deploy after the merge.
+        backend = published["backends"].get("host-" + name)
+        try:
+            same_place = (config.guid(backend["subscription_id"]) == config.host(name)["subscription_id"]
+                          and config.guid(backend["tenant_id"]) == config.guid(value.get("tenant")))
+        except (config.ConfigError, KeyError, TypeError):
+            same_place = False
+        if not same_place:
+            raise deploy.refused("vault-move-host-backend", "the backend of host " + name + " in " + RECEIPT_PATH + " must have the "
+                                 "subscription_id and the tenant_id of config/targets/" + name + ".json, not those of the vault; "
+                                 "correct both in the receipt and in migration.json (README Vault migration)")
         files["config/targets/" + name + ".json"] = json.dumps(value, indent=2) + "\n"
     return files
 

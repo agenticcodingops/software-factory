@@ -703,6 +703,9 @@ The data phases use private `migration.json`:
 `key_vault_id`, `key_vault_name`, and `backends` for `trust`, `host` (or a separate `host-NAME` for each target), and `tailnet`. Multiple registered targets require every named host backend. Each backend runs in an isolated private Terraform directory.
 Each backend supplies `storage_account_name`, `resource_group_name`,
 `subscription_id`, `tenant_id`, `key`. Credential/backend override fields are refused.
+A host backend has the `subscription_id` and the `tenant_id` of its target, as in
+`config/targets/<t>.json`, also in `destination`. With other values, switch refuses
+`vault-move-host-backend` before it pushes.
 
 Pause state-changing workflows and acquire an instance migration blob lease first.
 Bootstrap requires the remote lease to be locked and renews that exact lease ID;

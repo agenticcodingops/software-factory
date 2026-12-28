@@ -69,7 +69,9 @@ def verify_manifest(target=TARGET, **changes):
 
 
 def backend(key, account="destinationstate", subscription=None):
-    return {"storage_account_name": account, "resource_group_name": "rg-destination", "subscription_id": subscription or guid(20),
+    """A host backend has the subscription of its target, as bootstrap trust writes it, not the subscription of the vault."""
+    return {"storage_account_name": account, "resource_group_name": "rg-destination",
+            "subscription_id": w.SUBSCRIPTION if key.startswith("host") else subscription or guid(20),
             "tenant_id": VAULT_TENANT, "key": key + ".tfstate"}
 
 

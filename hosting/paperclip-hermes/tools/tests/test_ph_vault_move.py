@@ -852,6 +852,26 @@ class SwitchTests(VaultMoveTestCase):
             self.refused(result, "vault-move-receipt-invalid")
             self.assertIsNone(files)
 
+    def test_switch_push_refuses_a_host_backend_outside_the_target(self):
+        # Issue 93: plan.backend_settings refuses such a backend, so after the merge every ph-plan and ph-deploy would stop.
+        self.target_tenant = v.VAULT_TENANT
+        for change in ({"subscription_id": v.guid(20)}, {"tenant_id": v.guid(30)}, {"subscription_id": "not-a-guid"}):
+            with self.subTest(change):
+                receipt = v.move_receipt()
+                receipt["states"]["host"]["backend"].update(change)
+                self.commit("config/receipts/vault-move.json", receipt)
+                result, files = self.push()
+                self.refused(result, "vault-move-host-backend")
+                self.assertIsNone(files)
+                self.assertIn("config/targets/" + TARGET + ".json", str(result))
+        with self.subTest("the tools accept the backend that the switch publishes"):
+            self.moved()
+            result, files = self.push()
+            self.assertNotIsInstance(result, Exception, self.stdout)
+            backends = json.loads(files["bootstrap.json"])["backends"]
+            with mock.patch.object(deploy.plan, "instance_setting", return_value=backends):
+                self.assertEqual(deploy.plan.backend_settings("host-" + TARGET, TARGET, "target"), v.backend("host"))
+
     def test_switch_push_moves_custody_key_versions(self):
         # Review 4829541673: after the switch the destination restore identity cannot read the source Key Vault, so
         # config/age-keys.json must name the destination versions bootstrap --phase keys recorded.
