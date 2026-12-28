@@ -1088,6 +1088,20 @@ class UpgradeTests(DeployTestCase):
                 self.assertEqual(self.address_writes(), [])
                 self.assertNotIn("sf-public-ip", self.tags)
 
+    def test_a_scan_of_a_server_that_went_off_is_not_recorded(self):
+        for name, change in (("still on", lambda: None), ("off", lambda: setattr(self, "power", "deallocated")),
+                             ("not known", lambda: self.patch(mock.patch.object(deploy.azure, "power_state", side_effect=context.WorkflowError("azure-error"))))):
+            with self.subTest(name):
+                self.fresh()
+                job = mock.Mock(target="primary", stamp=lambda: ("200", "1"), lines=[])
+                job.line.side_effect = job.lines.append
+                self.hooks["nmap"] = change
+                deploy.scan_host(job, self.current_vm())
+                on = name == "still on"
+                self.assertEqual("port-scan-" + w.GUID + "-200-1.json" in self.records, on)
+                self.assertEqual(any(entry[:2] == ("resolve", "port-scan-open") for entry in self.log), on)
+                self.assertEqual(any("its date was not stored" in line for line in job.lines), not on)
+
     def test_a_run_at_the_approved_release_stores_the_address(self):
         for name, old, fails, written in (("no tag yet", None, False, True), ("another address", "203.0.113.99", False, True),
                                           ("the same address", w.IP, False, False), ("the write fails", None, True, False)):

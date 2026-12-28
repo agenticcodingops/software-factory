@@ -1188,6 +1188,8 @@ def scan_host(job, vm):
     """The port scan. ph-ops repeats it (ops.port_scan), so its date goes to a receipt, best effort. store_address has the address."""
     job.line(port_scan(public_ip(job.target, vm)))
     try:
+        if azure.power_state(job.target) != "running":
+            raise ValueError("a server that is off has no open port")
         # First the issue that ph-ops opened: with the receipt, its next scan is 7 days away.
         alerts.resolve("port-scan-open", job.target, "ops")
         write_record(job.target, "port-scan", vm["vmId"] + "-" + "-".join(job.stamp()),

@@ -557,8 +557,8 @@ class Run:
         self.duty("host status", self.observe_host)
         return True
 
-    def affordable(self, name):
-        """True while this run has a slot and the time for one more long host command; else a line says why not."""
+    def find_deadline(self, name):
+        """Set the end of this job, once. False when it is not known."""
         if self.deadline is None:
             try:
                 self.deadline = job_deadline(self.target)
@@ -571,9 +571,15 @@ class Run:
                     self.deadline = timeguard.instant(value["created_at"]) + timedelta(minutes=270)
                     self.lines.append(name + ": budget from run creation time")
                 except Exception:
-                    self.failed = True
-                    self.lines.append(name + ": deferred: job and run start metadata unavailable")
                     return False
+        return True
+
+    def affordable(self, name):
+        """True while this run has a slot and the time for one more long host command; else a line says why not."""
+        if not self.find_deadline(name):
+            self.failed = True
+            self.lines.append(name + ": deferred: job and run start metadata unavailable")
+            return False
         # The 2 hours that a script may run, and the 20 minutes that RunCommand waits for Azure after it.
         if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=140):
             self.lines.append(name + ": deferred: per-run budget")
@@ -1679,12 +1685,19 @@ def last_scan(run):
         return max(map(_listed_at, azure.blob_list(run.target, account(run.target), "backups", prefix, identity="ops")), default=None)
 
 
+def scan_overdue(run, since):
+    """Make the run red after 14 days without a complete scan. since is None when the records could not be read."""
+    if since is not None and run.now() - since > SCAN_LATE:
+        run.failed = True
+        run.lines.append("port scan: there is no record of a complete scan in the last 14 days")
+
+
 def port_scan(run):
     """Repeat the port scan of ph-deploy once a week, from this runner, while the server is on.
 
     It comes last and is no duty, so it delays no backup, renewal or stop of this run. The address is the tag that only the
     deploy identity can write: the server cannot send the scan to another address. Only a complete scan without an open port
-    is stored, so every other result is tried again by the next run.
+    is stored, so every other result is tried again by the next run. A scan that is due and does not run also counts for the 14 days.
     """
     if run.vm is None:
         return
@@ -1693,16 +1706,28 @@ def port_scan(run):
         run.lines.append("port scan: did not run: the server is not on (Azure says: " + str(run.power) + ")")
         return
     if address is None:
-        run.lines.append("port scan: did not run: the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release")
-        return
+        # Normal while the upgrade is not finalized, or not started (then the mode is not normal). After that, a write of the tag failed.
+        if run.mode != "normal" or any(key in run.vm["tags"] for key in azure.RECOVERY_TAGS):
+            run.lines.append("port scan: did not run: the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release")
+            return
+        run.lines.append("port scan: did not run: the address is not known; dispatch ph-deploy again, which stores it")
     try:
         last = last_scan(run)
         since = last or timeguard.instant(run.vm["timeCreated"])
+        if address is None:
+            scan_overdue(run, since)
+            return
         if last is not None and run.now() - last < SCAN_EVERY:
             run.lines.append("port scan: not due; the last one, without an open port: " + last.date().isoformat())
             return
-        if due_within(run, SCAN_TIME) or run.deadline is not None and run.deadline - run.now() < SCAN_TIME:
-            run.lines.append("port scan: did not run: a stop or the end of this job is near; the next run tries again")
+        skipped = None
+        if not run.find_deadline("port scan"):
+            skipped = "the end of this job is not known"
+        elif due_within(run, SCAN_TIME) or run.deadline - run.now() < SCAN_TIME:
+            skipped = "a stop or the end of this job is near"
+        if skipped:
+            run.lines.append("port scan: did not run: " + skipped + "; the next run tries again")
+            scan_overdue(run, since)
             return
         from . import deploy, install  # deploy imports this module.
         install.install("nmap", timeout=300)
@@ -1722,9 +1747,7 @@ def port_scan(run):
         run.lines.append("port scan: no open port")
     except Exception:
         run.lines.append("port scan: NOT complete, so it says nothing about the ports; the next run tries again")
-        if since is not None and run.now() - since > SCAN_LATE:  # None: the records could not be read
-            run.failed = True
-            run.lines.append("port scan: there is no record of a complete scan in the last 14 days")
+        scan_overdue(run, since)
 
 
 def port_scan_text(target, ports):

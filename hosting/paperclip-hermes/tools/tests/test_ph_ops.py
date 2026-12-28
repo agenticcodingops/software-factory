@@ -1335,14 +1335,19 @@ class PortScanTests(Fixture, unittest.TestCase):
     def test_a_scan_does_not_start_when_it_cannot_run_or_would_delay_a_stop(self):
         def tag():
             del self.vm["tags"]["sf-public-ip"]
+            self.vm["tags"]["sf-recovery-sha"] = "b" * 40
         cases = {"no address": (tag, "the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release", {}),
                  "the server is off": (lambda: setattr(self, "power_state", "deallocated"), "the server is not on", {}),
                  "a stop is near": (lambda: setattr(self, "started", self.now - timedelta(hours=11, minutes=31)), "a stop or the end", {}),
-                 "the job ends": (lambda: None, "a stop or the end", {"deadline": self.now + timedelta(minutes=29)})}
+                 "the job ends": (lambda: None, "a stop or the end", {"deadline": self.now + timedelta(minutes=29)}),
+                 "the job ends, and nothing else asked for its end": (lambda: self.ends(minutes=29), "a stop or the end", {}),
+                 "the end of the job is not known": (lambda: self.ends(None), "the end of this job is not known", {})}
         for name, (change, text, options) in cases.items():
             with self.subTest(name):
                 self.power_state, self.started = "running", self.now - timedelta(hours=2)
                 self.vm["tags"]["sf-public-ip"] = self.IP
+                self.vm["tags"].pop("sf-recovery-sha", None)
+                self.ends(minutes=270)
                 self.log.clear(); self.install.reset_mock()
                 change()
                 self.run_ops(**options)
@@ -1351,6 +1356,74 @@ class PortScanTests(Fixture, unittest.TestCase):
                 self.install.assert_not_called()
                 self.assertNotIn(("start",), self.log)
                 self.assertNotIn(self.CLOSED, self.log)
+
+    def ends(self, minutes):
+        """The job ends in so many minutes. None: GitHub gives neither the start of the job nor that of the run."""
+        ops.job_deadline.side_effect = RuntimeError if minutes is None else lambda target: self.now + timedelta(minutes=minutes)
+
+    def valid_credential(self):
+        """A credential that is still valid: then no other step of the run asks for the end of the job."""
+        self.patch(mock.patch.object(ops, "remint", return_value=True))
+
+    def test_a_due_scan_that_is_skipped_for_two_weeks_makes_the_run_red(self):
+        self.valid_credential()
+        cases = {"a stop is near": lambda: setattr(self, "started", self.now - timedelta(hours=11, minutes=31)),
+                 "the job ends": lambda: self.ends(29), "the end of the job is not known": lambda: self.ends(None)}
+        for name, change in cases.items():
+            for age, green in ((timedelta(days=8), True), (timedelta(days=14), True), (timedelta(days=14, minutes=1), False)):
+                with self.subTest(name, age=age):
+                    self.started = self.now - timedelta(hours=2)
+                    self.ends(270)
+                    change()
+                    self.scanned(age)
+                    lines, result, ran, stored = self.observe()
+                    self.assertIn("port scan: did not run: ", lines[0])
+                    self.assertEqual((result, len(lines), ran, stored), (green, 1 if green else 2, False, False))
+        with self.subTest("not due"):
+            self.ends(None)
+            self.scanned(timedelta(days=6))
+            ops.job_deadline.reset_mock()
+            self.assertEqual(self.observe()[1:], (True, False, False))
+            ops.job_deadline.assert_not_called()
+
+    def test_a_finalized_server_without_an_address_makes_the_run_red_after_two_weeks(self):
+        del self.vm["tags"]["sf-public-ip"]
+        for age, green in ((timedelta(days=14), True), (timedelta(days=14, minutes=1), False)):
+            with self.subTest(age=age):
+                self.scanned(age)
+                lines, result, ran, _ = self.observe()
+                self.assertIn("dispatch ph-deploy again", lines[0])
+                self.assertEqual((result, len(lines), ran), (green, 1 if green else 2, False))
+        with self.subTest("no record, and an old server"):
+            self.writes.clear()
+            self.vm["timeCreated"] = (self.now - timedelta(days=15)).isoformat()
+            self.assertFalse(self.observe()[1])
+        for name, change in (("the upgrade is not finalized", lambda: self.vm["tags"].update({"sf-recovery-sha": "b" * 40})),
+                             ("only one recovery tag is left", lambda: self.vm["tags"].update({"sf-recovery-until": self.now.isoformat()})),
+                             ("the upgrade has not run yet", lambda: self.vm["tags"].update({"sf-approved-sha": "b" * 40}))):
+            with self.subTest(name):
+                self.vm["tags"] = {"sf-approved-sha": "a" * 40, **{k: v for k, v in self.vm["tags"].items() if k in ("sf-delivery-recipient", "expires")}}
+                change()
+                lines, _, ran, _ = self.observe()
+                self.assertEqual((len(lines), ran), (1, False))
+                self.assertIn("it is stored when the upgrade is finalized", lines[0])
+
+    def test_a_long_command_without_a_known_job_end_is_deferred_and_makes_the_run_red(self):
+        self.ends(None)
+        run = ops.Run("primary", "ph-ops.yml", lambda: self.now)
+        with mock.patch.object(context, "github", side_effect=RuntimeError):
+            self.assertFalse(run.affordable("backup"))
+        self.assertEqual((run.failed, run.lines), (True, ["backup: deferred: job and run start metadata unavailable"]))
+
+    def test_records_that_cannot_be_listed_make_the_run_red_through_the_dead_man_check(self):
+        """The scan itself then stays without a date. The dead-man check lists the same container with the same login."""
+        self.patch(mock.patch.object(ops, "read_receipts", REAL_READ_RECEIPTS))
+        for listing, green in (([], True), (RuntimeError, False)):
+            with self.subTest(green=green):
+                azure.blob_list.side_effect = None if green else listing
+                azure.blob_list.return_value = []
+                self.assertEqual(self.observe()[1], green)
+        self.assertIn("dead-man: failed", self.status_text())
 
     def test_the_alert_closes_when_the_server_is_gone(self):
         self.vm = None
