@@ -245,7 +245,7 @@ A change that touches a gate, or the workflow that calls it, cannot rely on a re
 
 What this does to the three reviewed items:
 
-- **A01** was deferred until something consumed gate results. Merge tools and worker reports are now that consumer. Its open question was how to trust the file. This ADR's answer is the pinned gate of rule 5 together with the three checks above. None of this is built yet.
+- **A01** was deferred until something consumed gate results. Merge tools and worker reports are now that consumer. Its open question was how to trust the file. This ADR's answer is the pinned gate of rule 5 together with the three checks above. This repository's CI now writes the [gate result](../gate-result.md). No merge rule requires the artifact yet. Its producer runs from the change, so rule 5 is still unmet. The artifact has no red-green, mutation or review coverage evidence.
 - **A03** asked for a stage and profile contract. The risk map and the tier table take over the part that is needed now. A general description of stages stays deferred, because nothing would execute it.
 - **A04 item 2** dropped a per-repository file with a `tier` and `protected_paths`, because a second policy source can drift. The risk map differs in two ways. CI enforces it, and it decides only what this ADR leaves to it: the tier of a path, extra items, and exclusions with a reason. It never replaces or relaxes `CODEOWNERS`, rulesets or environment reviewers.
 
@@ -267,7 +267,7 @@ State of `main` at commit `dd0d631`, 2026-12-24; rows d and h: 2026-12-27. This 
 | j `review-coverage` | **Missing as a check.** Bot reviews run, but no tool checks who reviewed the head commit. The active ruleset sets the number of required approvals to 0, and a count in a ruleset cannot tell two bots apart. | None yet |
 | k `gate-self-test` | **Partial.** Several gates have planted-failure tests, such as the [deny-list](../../deny-list/README.md), the [release-notes gate](../../ci/renovate/test_release_notes_gate.py) and the [test-count guard](../../ci/tests/count-tests.bats). Nothing checks that every gate has one. | Issue #70 |
 
-The [risk map](../../risk-map/README.md) reports the tier of a change and blocks nothing yet. Other gaps: there is no gate result (issue #74) or consumer template (issue #75). Coverage has a floor for [five guard scripts](../../ci/coverage-floors.json) only.
+The [risk map](../../risk-map/README.md) reports the tier of a change and blocks nothing yet. There is no consumer template (issue #75). Coverage has a floor for [five guard scripts](../../ci/coverage-floors.json) only.
 
 ## Consequences
 

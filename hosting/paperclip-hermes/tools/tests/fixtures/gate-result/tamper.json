@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "repository": "example/project",
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tested_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "event": "pull_request",
+  "run": {
+    "id": 1,
+    "attempt": 1,
+    "workflow_ref": "example/project/.github/workflows/ci.yml@refs/pull/1/merge"
+  },
+  "generated_at": "2026-01-01T00:00:00Z",
+  "tier": "T1",
+  "tier_source": {
+    "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "rules": [
+      1
+    ]
+  },
+  "checks_outcome": "success",
+  "suites": [
+    {
+      "id": "example",
+      "required": true,
+      "outcome": "fail",
+      "level": "bounded",
+      "tests_passed": 1,
+      "tests_failed": 0,
+      "tests_skipped": 0,
+      "tests_total": 1,
+      "seed": null,
+      "not_applicable_reason": null,
+      "risk_map_rule": null,
+      "log_digest": null
+    }
+  ],
+  "red_green": null,
+  "mutation": null,
+  "artifacts": [],
+  "verdict": "pass",
+  "reasons": [
+    "example: fail"
+  ]
+}
