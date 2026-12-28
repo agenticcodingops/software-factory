@@ -6,8 +6,11 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 
 from . import alerts
@@ -17,7 +20,24 @@ SCHEMA = gate.ROOT / "factory/schemas/post-deploy.v1.json"
 DIGEST = r"sha256:[0-9a-f]{64}"
 TARGET = r"[a-z0-9][a-z0-9-]{0,30}"
 LIMITS = dict(smoke_attempts=(1, 20), smoke_interval_seconds=(1, 300),
-              smoke_timeout_seconds=(1, 600), bake_seconds=(0, 3600), bake_interval_seconds=(5, 600))
+              smoke_timeout_seconds=(1, 600), rollback_timeout_seconds=(1, 3600),
+              bake_seconds=(0, 3600), bake_interval_seconds=(5, 600))
+
+COMMAND_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+TERM_GRACE = 2
+KILL_WAIT = 5
+# Leave five minutes of the six-hour hosted job for checkout, recording and upload.
+COMMAND_BUDGET = 355 * 60
+
+
+def check_budget(config):
+    attempts = config["smoke_attempts"]
+    probe = config["smoke_timeout_seconds"] + TERM_GRACE + KILL_WAIT
+    warmup = attempts * probe + (attempts - 1) * config["smoke_interval_seconds"]
+    # A probe started just before the deadline can finish after it. A final probe then runs.
+    bake = config["bake_seconds"] + 2 * probe if config["bake_seconds"] else 0
+    rollback = config["rollback_timeout_seconds"] + TERM_GRACE + KILL_WAIT
+    gate.require(warmup + bake + rollback <= COMMAND_BUDGET, "timings exceed job budget")
 
 
 def validate(config):
@@ -30,34 +50,88 @@ def validate(config):
     for key, (low, high) in LIMITS.items():
         n = config[key]
         gate.require(type(n) is int and low <= n <= high, "invalid " + key)
+    check_budget(config)
     for key in ("open_alert", "fail_job_on_failure"):
         gate.require(type(config[key]) is bool, "invalid " + key)
+
+
+def signal_session(session, sig):
+    """Signal live members, including commands that made their own process group."""
+    live = False
+    for entry in Path("/proc").glob("[0-9]*"):
+        pid = int(entry.name)
+        try:
+            if os.getsid(pid) != session:
+                continue
+            # Pin the process before inspecting it again. Never signal a recycled PID.
+            fd = os.pidfd_open(pid)
+            try:
+                fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+                if int(fields[3]) == session and fields[0] not in ("Z", "X"):
+                    signal.pidfd_send_signal(fd, sig)
+                    live = True
+            finally:
+                os.close(fd)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return live
+
+
+def stop_session(child, timed_out):
+    if timed_out:
+        signal_session(child.pid, signal.SIGTERM)
+        time.sleep(TERM_GRACE)
+    deadline = time.monotonic() + KILL_WAIT
+    while signal_session(child.pid, signal.SIGKILL):
+        gate.require(time.monotonic() < deadline, "command session did not stop")
+        time.sleep(0.02)
+    child.wait()
+
+
+def job_log(stream):
+    # Replay both streams on one runner channel. Only the parent knows the marker.
+    size = os.fstat(stream.fileno()).st_size
+    if size:
+        token = secrets.token_hex(32)
+        print(f"::stop-commands::{token}", flush=True)
+        try:
+            offset = 0
+            while offset < size:
+                chunk = os.pread(stream.fileno(), min(size - offset, 65536), offset)
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+                offset += len(chunk)
+        finally:
+            print(f"\n::{token}::", flush=True)
 
 
 def execute(config, phase, attempt):
     role = "rollback" if phase == "rollback" else "smoke"
     secret = "SF_" + role.upper() + "_SECRET"
-    env = {"PATH": os.defpath, secret: os.environ.get(secret, ""), "SF_PHASE": phase, "SF_ATTEMPT": str(attempt)}
+    env = {"PATH": COMMAND_PATH, secret: os.environ.get(secret, ""), "SF_PHASE": phase, "SF_ATTEMPT": str(attempt)}
     for key in ("artifact_digest", "previous_digest", "target"):
         env["SF_" + key.upper()] = config[key]
-    start = time.monotonic()
-    child = subprocess.Popen(["/bin/bash", "-euo", "pipefail", "-c", config[role + "_command"]],
-                             env=env, start_new_session=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    timed_out = False
-    try:
-        code = child.wait(timeout=config["smoke_timeout_seconds"])
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        code = 124
-    finally:
+    scratch = os.environ["RUNNER_TEMP"]
+    timeout = config[role + "_timeout_seconds"]
+    with tempfile.TemporaryDirectory(dir=scratch) as home, tempfile.TemporaryFile(dir=scratch) as log:
+        env["HOME"] = home
+        child = subprocess.Popen(["/bin/bash", "-euo", "pipefail", "-c", config[role + "_command"]],
+                                 env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT)
+        start = time.monotonic()
+        timed_out = False
         try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.wait()
+            code = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            code = 124
+        finally:
+            duration = time.monotonic() - start
+            stop_session(child, timed_out)
+            job_log(log)
     return dict(phase=phase, attempt=attempt, exit_code=code, timed_out=timed_out,
-                duration_s=round(time.monotonic() - start, 6), bake_elapsed_s=0)
+                duration_s=round(duration, 6), bake_elapsed_s=0)
 
 
 def smoke(config, clock=time.monotonic, sleep=time.sleep):
@@ -99,6 +173,12 @@ def summarize(config, attempts):
                          "contradictory attempt")
             gate.require(math.isfinite(row["duration_s"]) and math.isfinite(row["bake_elapsed_s"]),
                          "invalid duration")
+            timeout = config["rollback_timeout_seconds" if phase == "rollback" else "smoke_timeout_seconds"]
+            if row["timed_out"]:
+                gate.require(row["duration_s"] >= timeout, "timeout before deadline")
+            else:
+                # wait() can return late if the runner is busy.
+                gate.require(row["duration_s"] <= timeout + 5, "command exceeded deadline")
             if phase != "bake":
                 gate.require(row["bake_elapsed_s"] == 0, "unexpected bake time")
     warm, bake, rollback = phases.values()
@@ -130,6 +210,7 @@ def record(config, attempts):
 
 
 def check_record(data):
+    check_budget(data)
     gate.require(data["artifact_digest"] != data["previous_digest"], "equal digests")
     for key, value in summarize(data, data["attempts"]).items():
         gate.require(data[key] == value, "contradictory " + key)

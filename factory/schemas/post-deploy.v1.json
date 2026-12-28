@@ -15,13 +15,8 @@
       "pattern": "^[0-9a-f]{40}$"
     },
     "event": {
-      "enum": [
-        "pull_request",
-        "merge_group",
-        "push",
-        "schedule",
-        "workflow_dispatch"
-      ]
+      "type": "string",
+      "pattern": "^[a-z_]+$"
     },
     "run": {
       "type": "object",
@@ -170,6 +165,11 @@
             "rolled-back",
             "rollback-failed"
           ]
+        },
+        "rollback_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
         }
       },
       "required": [
@@ -180,6 +180,7 @@
         "smoke_attempts",
         "smoke_interval_seconds",
         "smoke_timeout_seconds",
+        "rollback_timeout_seconds",
         "bake_seconds",
         "bake_interval_seconds",
         "attempts",

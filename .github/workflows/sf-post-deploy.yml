@@ -26,6 +26,9 @@ on:
       smoke_timeout_seconds:
         type: number
         default: 60
+      rollback_timeout_seconds:
+        type: number
+        default: 900
       bake_seconds:
         type: number
         default: 300
@@ -115,6 +118,7 @@ jobs:
           name: ${{ steps.record.outputs.artifact }}
           path: ${{ runner.temp }}/post-deploy.json
           if-no-files-found: error
+          overwrite: true
       - name: Fail the deployment check
         if: inputs.fail_job_on_failure && steps.record.outputs.result != 'passed'
         run: exit 1
