@@ -13,3 +13,9 @@ export function fee(order) {
 export class Account {
   secret = 'a';
 }
+
+export function owner(order) {
+  return order
+    ?.owner
+    .name;
+}

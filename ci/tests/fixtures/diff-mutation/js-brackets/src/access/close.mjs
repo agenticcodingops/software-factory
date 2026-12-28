@@ -1,5 +1,5 @@
 export function close(user, log) {
-  if (user.admin) {
+  if (user.admin) { // only admins
     log.push('audit');
     log.push('closing');
   }

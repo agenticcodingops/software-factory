@@ -163,7 +163,7 @@ The gate installs the tool outside the project with `npm ci --ignore-scripts`.
 It gives Stryker its own config, no plugins, no ignorers and only the JSON reporter.
 It keeps static mutants and leaves type checks alone. Neither a consumer Stryker config,
 `.npmrc`, Babel config nor `package.json` controls the plan. A file containing
-`Stryker disable` is refused. The parser preserves the contents of strings and templates when comparing code.
+`Stryker disable` is refused, also inside a string. The parser preserves the contents of strings and templates when comparing code.
 A JavaScript comment-only change needs the pinned parser. A change with no JavaScript or TypeScript in scope needs no npm install.
 
 The job needs Linux with working user namespaces. On Ubuntu the workflow installs Bubblewrap, allows user namespaces for
@@ -186,7 +186,8 @@ File load failures, failed hooks and crashes outside a test count as runtime err
 A failed control prints a bounded diagnostic with the file, test name and message in the job log. A suite that passes every mutant leaves every one survived.
 Without per-test coverage, an untested mutant is also reported as survived.
 
-A survivor key is `path::js#anchor-change`. The anchor hashes the first source line.
+A survivor key is `path::js#anchor-change`. The anchor hashes the first source line. An older release of this workflow refuses a
+configuration with such a key, so take these keys out in a change of its own before you go back to one.
 For equal lines in a file the anchor also has a short digest of the two lines with text above and below, such as `~550c4ed0`. When these
 are equal too, it ends with the number of the line and how many there are, such as `~550c4ed0~1of2`. So a new line cannot use an entry
 that was accepted for an equal one. A change of the lines around an equal line ends its entry, and the gate reports it as stale. Remove
@@ -197,7 +198,8 @@ Moving a line that has no equal leaves the key unchanged. Changing it can make a
 The gate checks keys anchored on added or removed lines and keys for deleted files.
 It refuses ambiguous keys. Review the tests. A test can read its source or deliberately
 throw when it recognizes a mutant. A test that compares the source text of a function
-fails with the counters.
+or the value of `NODE_OPTIONS` fails with the counters. A process that a test starts with Node's `--permission` cannot count, so lines
+that run only there are `(not run)`.
 StrykerJS reads each file as a module. A CommonJS file with a `return` outside of a function or an old octal number such as `0644` cannot
 be read: write that line in another way, or exclude the file.
 Node finds the names of `module.exports = { a, b }` in the source text. When the change touches that list, StrykerJS puts a switch

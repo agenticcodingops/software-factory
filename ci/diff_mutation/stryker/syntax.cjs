@@ -37,6 +37,7 @@ function inspect(text) {
   const tree = syntaxTree(text, { tokens: true });
   const special = [];
   const statements = [];
+  const values = new Set();
   const empty = []; // `[]` and `{}` as values have only brackets, and still are code
   (function walk(node) {
     const kind = specialKind(node);
@@ -47,6 +48,7 @@ function inspect(text) {
     if (/Statement$|Declaration$/.test(node.type) && node.type !== 'BlockStatement') {
       statements.push([node.loc.start.line, node.loc.end.line, node.type]);
     }
+    if (/^(Object|Array)Expression$/.test(node.type)) values.add(node.start);
     if (node.elements?.length === 0 || (node.type === 'ObjectExpression' && !node.properties.length)) empty.push(node.loc.start.line);
     children(node).forEach(([, child]) => walk(child));
   })(tree.program);
@@ -69,7 +71,7 @@ function inspect(text) {
     const label = token.type.label;
     const line = token.loc.start.line;
     if (!['{', '${', '(', '[', '}', ')', ']'].includes(label)) continue;
-    const end = { line, index: seen[line] = (seen[line] ?? 0) + 1 };
+    const end = { line, label, value: values.has(token.start), index: seen[line] = (seen[line] ?? 0) + 1 };
     if (['}', ')', ']'].includes(label)) pairs.push({ open: open.pop(), close: end });
     else open.push(end);
   }
@@ -124,6 +126,26 @@ function probe(text, wanted) {
     const last = block.directives?.at(-1);
     unit(owner, 'statement', last ? last.end : block.start + 1);
   };
+  // `a?.b` can skip the rest of its chain, with the arguments. A line that begins with a later part of the chain needs its own counter.
+  const optional = node => {
+    const call = node.type === 'OptionalCallExpression';
+    const before = call ? node.typeArguments ?? node.typeParameters ?? node.callee : node.object;
+    const first = tree.tokens.find(token => token.type.label && token.start >= (call ? node.callee : before).end);
+    const begins = place => firstWord[text.slice(0, place).split('\n').length] === place;
+    if (call) {
+      const open = tree.tokens.find(token => token.type.label === '(' && token.start >= before.end);
+      if (begins(first.start)) units.push({ line: first.loc.start.line, kind: node.arguments.length ? 'call,' : 'call', at: open.end, end: open.end, from: first.start, to: open.end });
+      // Not a part of its own line, but around the lines in it.
+      for (const child of node.arguments) if (child.type !== 'SpreadElement' && !/^(Function|ArrowFunction|Class)Expression$/.test(plain(child).type)) unit(child, 'expression', child.start, child.end, 0);
+    } else if (node.computed) {
+      if (begins(first.start)) unit(node.property, 'expression', node.property.start, node.property.end, first.loc.start.line);
+    } else if (begins(node.property.start) || begins(first.start)) {
+      const line = begins(node.property.start) ? node.property.loc.start.line : first.loc.start.line;
+      // No counter can stand before a private name, so its line counts as not run.
+      units.push({ line, kind: node.property.type === 'PrivateName' ? 'never' : 'property', at: node.property.start, end: node.property.end,
+        from: first.start, to: node.property.end, name: node.property.name, dot: first.type.label === '.' ? first.start : null });
+    }
+  };
   const lists = { Program: 'body', BlockStatement: 'body', StaticBlock: 'body', SwitchCase: 'consequent' };
   const values = { CallExpression: 'arguments', OptionalCallExpression: 'arguments', NewExpression: 'arguments', ArrayExpression: 'elements',
     AssignmentExpression: 'right', VariableDeclarator: 'init', ReturnStatement: 'argument', BinaryExpression: 'right',
@@ -142,6 +164,7 @@ function probe(text, wanted) {
       entry(node);
     }
     if (node.type === 'CatchClause') entry(node.body, node);
+    if (/^Optional(Member|Call)Expression$/.test(node.type)) optional(node);
     if (node.type === 'SwitchCase' && node.consequent.length) unit(node, 'statement', node.consequent[0].start);
     else if (node.type === 'SwitchCase' && node.test) wrap(node.test);
     for (const [key, child] of children(node)) {
@@ -186,22 +209,27 @@ function probe(text, wanted) {
     });
   }
   const edits = [];
-  for (const { id, kind, at, end } of chosen.values()) {
+  for (const { id, kind, at, end, name, dot } of chosen.values()) {
     const mark = JSON.stringify(`${input.number}:${id}\n`);
-    // counters.cjs gives the first way. The second one is for a process that a test starts with other Node options.
+    // counters.cjs gives the first way. The second one is for a process that a test starts with other Node options. With Node's
+    // permission model it cannot write, and the line counts as not run.
     const count = `(globalThis.__sfRan??={})[${JSON.stringify(`${input.number}:${id}`)}]??=(globalThis.__sfCount??` +
-      `(line=>globalThis.process?.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)))(${mark})??1`;
+      `(line=>{const p=globalThis.process;if(p&&!p.permission)p.getBuiltinModule('node:fs').appendFileSync('/ran/lines',line)}))(${mark})??1`;
     if (kind === 'statement') edits.push([at, 1, 0, `;${count};`]);
     else if (kind === 'branch') edits.push([at, 1, -end, `{${count};`], [end, 0, -at, '}']);
-    else edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
+    else if (kind === 'property') {
+      if (dot !== null) edits.push([dot, 1, 0, '', 1]);
+      edits.push([at, 1, 0, `[(${count},${JSON.stringify(name)})]`, end - at]);
+    } else if (kind.startsWith('call')) edits.push([at, 0.5, 0, `...(${count},[])${kind.slice(4)}`]);
+    else if (kind === 'expression') edits.push([at, 1, -end, `(${count},`], [end, 0, -at, ')']);
   }
   // At one place, close the inner parts first, and open the outer ones first.
   edits.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
   let source = '';
   let from = 0;
-  for (const [at, , , addition] of edits) {
+  for (const [at, , , addition, gone = 0] of edits) {
     source += text.slice(from, at) + addition;
-    from = at;
+    from = at + gone;
   }
   source += text.slice(from);
   syntaxTree(source);
@@ -323,22 +351,30 @@ if (!onlyTypes && old.shape !== null) {
       if (was[index] && oldLines[was[index] - 1].trim() !== input.head.split('\n')[line - 1].trim() && alone(row)) moved.set(line, row);
     });
   }
-  // The line with the opening bracket says what a block is. When that line did not change, the block must still hold the same
-  // unchanged code. Code that left it is no surprise when a new line of code, such as the head of a new function, now holds it,
-  // and the reverse for code that came in.
-  const back = new Map([...kept].map(([from, to]) => [to, from]));
+  // Each block must still hold the same unchanged code. A block whose first line changed is compared with the blocks that begin in
+  // the same hunk, and one of them must fit. Code that left a block is no surprise when a new block after its start holds it
+  // now, such as a new function, and the reverse for code that came in. The first line of such a block shows code. For an item
+  // of a list, code in its hunk is enough.
+  const hunkOf = side => new Map(input.hunks.flatMap(([base, oldCount, start, count], index) =>
+    (side === old ? span(base, oldCount) : span(start, count)).map(line => [line, index])));
+  const oldHunk = hunkOf(old);
+  const newHunk = hunkOf(head);
+  const shown = (side, hunk) => { const lines = new Set([...hunk].filter(([line]) => side.lines[line] === 'code').map(([, index]) => index));
+    return side.pairs.filter(({ open }) => hunk.has(open.line) && (side.lines[open.line] === 'code' || (open.value && lines.has(hunk.get(open.line))))); };
+  const fresh = shown(head, newHunk);
+  const gone = shown(old, oldHunk);
   const code = [...kept].filter(([from, to]) => old.lines[from] === 'code' && head.lines[to] === 'code');
   const holds = (pair, line) => pair.open.line < line && line < pair.close.line;
-  const fresh = head.pairs.filter(pair => !back.has(pair.open.line) && head.lines[pair.open.line] === 'code');
-  const gone = old.pairs.filter(pair => !kept.has(pair.open.line) && old.lines[pair.open.line] === 'code');
-  const now = new Map(head.pairs.map(pair => [`${pair.open.line}:${pair.open.index}`, pair]));
+  const later = (pair, than) => pair.open.line > than.open.line || (pair.open.line === than.open.line && pair.open.index > than.open.index);
   for (const was of old.pairs) {
-    const is = kept.has(was.open.line) && now.get(`${kept.get(was.open.line)}:${was.open.index}`);
-    if (!is || kept.get(was.close.line) === is.close.line) continue;
-    if (code.some(([from, to]) => holds(was, from) ? !holds(is, to) && !fresh.some(pair => holds(pair, to))
-      : holds(is, to) && !gone.some(pair => holds(pair, from)))) {
-      moved.set(is.close.line, [was.close.line, 1, is.close.line, 1]);
-    }
+    const place = kept.get(was.open.line);
+    const others = head.pairs.filter(({ open }) => place ? open.line === place && open.index === was.open.index
+      : newHunk.has(open.line) && newHunk.get(open.line) === oldHunk.get(was.open.line) && open.label === was.open.label && open.value === was.open.value);
+    const fits = is => !code.some(([from, to]) => holds(was, from) ? !holds(is, to) && !fresh.some(pair => later(pair, is) && holds(pair, to))
+      : holds(is, to) && !gone.some(pair => later(pair, was) && holds(pair, from)));
+    if (!others.length || others.some(fits)) continue;
+    const { close } = others.at(-1);
+    moved.set(close.line, [was.close.line, 1, close.line, 1]);
   }
 }
 const brackets = [...moved.values()].filter(([base, oldCount, start, count]) => span(start, count).some(line => head.marks.has(line)) ||

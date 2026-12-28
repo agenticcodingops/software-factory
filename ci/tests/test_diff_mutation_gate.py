@@ -415,6 +415,12 @@ class StrykerReviewTests(GateTestCase):
                 run = self.report("import test, {before, describe, it} from 'node:test';\n" + body)
                 self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (1, expected), run.stdout)
 
+    def test_an_empty_reason_still_skips_and_an_unexpected_pass_is_a_failed_test(self):
+        for options, body, expected in (("{skip: ''}", "", "no tests"), ("{todo: ''}", "throw new Error('later');", "no tests"),
+                                        ("{expectFailure: true}", "", "failed test")):
+            run = self.report(f"import test from 'node:test';\ntest('one', {options}, () => {{{body}}});")
+            self.assertEqual(run.stdout.splitlines()[0], expected, run.stdout)
+
     def test_a_failed_test_is_no_error_when_it_leaves_a_subtest_behind(self):
         run = self.report("import test from 'node:test';\ntest('parent', async t => { t.test('child', () => new Promise(done => "
                           "setTimeout(done, 100))); throw new Error('wrong value'); });")

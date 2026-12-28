@@ -1,7 +1,7 @@
 // Node captures child stdout and stderr. Only the parent reporter emits a verdict.
 
 // A test that fails in one of these ways failed itself. A failed hook, a file that does not load and a crash are no verdict on a mutant.
-const FAILED = new Set(['testCodeFailure', 'uncaughtException', 'unhandledRejection', 'testTimeoutFailure']);
+const FAILED = new Set(['testCodeFailure', 'uncaughtException', 'unhandledRejection', 'testTimeoutFailure', 'expectedFailure']);
 
 export default async function* report(events) {
   let passed = 0;
@@ -23,7 +23,7 @@ export default async function* report(events) {
       if (reason === 'testTimeoutFailure') failures += below.filter(row => row.registered).length;
       else if (!registered || !FAILED.has(reason)) errors += below.length;
     }
-    if (data.skip || data.todo) continue;
+    if (data.skip !== undefined || data.todo !== undefined) continue; // the reason can be an empty text
     if (reason === null) {
       if (registered) passed++;
       continue;

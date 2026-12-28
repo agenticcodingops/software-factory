@@ -263,7 +263,7 @@ class Stryker(Adapter):
             if status != 0 or output.partition("\n")[0] != "passed":
                 context.execute.show("node --test with counters", output[:4000])
                 raise GateError("node --test passes, but not when the gate adds counters to the changed lines. See the log. "
-                                "A test must not compare the source text of a function.")
+                                "A test must not compare the source text of a function or the value of NODE_OPTIONS.")
             record = Path(ran, "lines")
             seen = set(record.read_text(encoding="utf-8").split()) if record.exists() else set()
         settled = []
