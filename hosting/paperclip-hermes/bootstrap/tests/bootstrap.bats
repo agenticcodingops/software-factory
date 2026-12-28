@@ -5070,6 +5070,28 @@ assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidenc
   vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert [r['revoked_at'] for r in b['revocations']] == ['2026-11-30T13:00:00+00:00', '2026-11-30T14:00:00+00:00'], b"
 }
 
+@test 'a round after the revocation that proves nothing triggers another revocation' {
+  # A failed run is refused before its records are read, so an allowed record in it is never seen.
+  for setting in RUN_CONCLUSION=failure RUN_CONCLUSION=cancelled PROBE_MODE=missing; do
+    rm -rf "$SF_INSTANCE_DIR"
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    vault_world fencing
+    : > "$CALLS"
+    SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+    SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    export PROBE_RESULT=allowed "${setting?}"
+    SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    [[ "$output" == *'NOT DENIED ph-vault-move.yml run 502 attempt 1 '* ]] || { echo "$setting: $output"; false; }
+    [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ] || { echo "$setting"; false; }
+    unset PROBE_RESULT "${setting%%=*}"
+    SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$setting: $output"; false; }
+    [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T14:00:00+00:00'* ]] || { echo "$setting: $output"; false; }
+  done
+}
+
 @test 'an allowed post-revoke verdict is saved with the revoke stage, so a restart revokes again' {
   vault_world fencing
   SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply

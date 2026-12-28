@@ -126,7 +126,7 @@ def barrier_run(run_id):
         refs = [r for r in refs if '/ph-vault-move.yml@' in r]
     meta = {'id': int(run_id), 'run_attempt': run['attempt'], 'event': 'workflow_dispatch',
             'head_branch': os.environ.get('RUN_BRANCH', 'main'), 'head_sha': os.environ.get('RUN_SHA', run['head_sha']),
-            'path': '.github/workflows/' + run['file'], 'status': 'completed', 'conclusion': 'success',
+            'path': '.github/workflows/' + run['file'], 'status': 'completed', 'conclusion': os.environ.get('RUN_CONCLUSION', 'success'),
             'referenced_workflows': [{'path': r, 'sha': r.rsplit('@', 1)[1]} for r in sorted(set(refs))]}
     if os.environ.get('RUN_SHAPE') == 'bad':
         meta['referenced_workflows'] = sorted(set(refs))

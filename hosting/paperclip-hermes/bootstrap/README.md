@@ -898,8 +898,9 @@ it with `delegation_probe=true`).
   make it not denied and print `NEXT rerun sf-bootstrap.sh vault-move --phase
   barrier --apply for a new probe round`.
 - After a denied `probe-before-revoke` round it revokes the delegation keys of the
-  source backup account only, then probes again. If a key was issued in between
-  (an `allowed` record after revocation) it revokes again.
+  source backup account only, then probes again. After a `probe-after-revoke` round
+  that is not denied it revokes again, because a key may have been issued in between.
+  This is also so when a run failed and its records do not count.
 - After a denied `probe-after-revoke` round it lists the source; no object may be
   newer than the final revocation. It records that revocation time as
   `barrier_at` and prints `BARRIER COMPLETE`.
