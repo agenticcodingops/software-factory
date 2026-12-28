@@ -95,10 +95,12 @@ nock('https://api.github.com').persist().post('/graphql').reply((uri, body) => {
 });
 const packageFile = path.join(process.cwd(), 'package.json');
 const devDependencies = fs.existsSync(packageFile) ? JSON.parse(fs.readFileSync(packageFile)).devDependencies : {};
-for (const [name, version] of Object.entries(devDependencies)) {
+const strykerFile = path.join(process.cwd(), 'ci/diff_mutation/stryker/package.json');
+const plannerDependencies = fs.existsSync(strykerFile) ? JSON.parse(fs.readFileSync(strykerFile)).dependencies : {};
+for (const [name, version] of Object.entries({...devDependencies, ...plannerDependencies})) {
   const parts = version.split('.').map(Number); parts[2]++;
   const versions = [version, parts.join('.')];
-  nock('https://registry.npmjs.org').persist().get(`/${name}`).reply(200, {
+  nock('https://registry.npmjs.org').persist().get(`/${name.replace('/', '%2F')}`).reply(200, {
     name, 'dist-tags': {latest: versions[1]},
     time: Object.fromEntries(versions.map(v => [v, age(10)])),
     versions: Object.fromEntries(versions.map(v => [v, {name, version: v}])),

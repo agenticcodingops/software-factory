@@ -36,7 +36,19 @@
   "removed": {"layers": ["removed"], "verdict": "fail", "reason": "method LimitedAccount.may_order of a class that still exists", "exit": 1},
   "constant": {"layers": ["constant"], "verdict": "fail", "reason": "the changed code gave no mutants", "exit": 1},
   "csharp": {"layers": ["csharp"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
-  "typescript": {"layers": ["typescript"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
   "comment": {"layers": ["comment"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0},
-  "docs": {"layers": ["docs"], "verdict": "not_applicable", "reason": "no T2 or T3 path changed", "exit": 0}
+  "docs": {"layers": ["docs"], "verdict": "not_applicable", "reason": "no T2 or T3 path changed", "exit": 0},
+  "typescript": {"layers": ["typescript", "js-strong"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "adapter": "javascript"},
+  "javascript": {"layers": ["javascript"], "verdict": "pass", "reason": "score 100.00%", "exit": 0, "before": ["js-range"], "adapter": "javascript"},
+  "js-weak": {"layers": ["typescript", "js-weak"], "verdict": "fail", "reason": "is below the floor", "exit": 1, "survivors": true, "adapter": "javascript"},
+  "js-none": {"layers": ["js-none"], "verdict": "fail", "reason": "gave no mutants", "exit": 1, "adapter": "javascript"},
+  "js-disable": {"layers": ["js-disable"], "verdict": "fail", "reason": "remove the Stryker disable", "exit": 1, "adapter": "javascript"},
+  "js-red": {"layers": ["typescript", "js-red"], "verdict": "fail", "reason": "before mutation: node --test", "exit": 1, "adapter": "javascript"},
+  "js-empty": {"layers": ["typescript", "js-empty"], "verdict": "fail", "reason": "before mutation: node --test", "exit": 1, "adapter": "javascript"},
+  "js-forged": {"layers": ["typescript", "js-forged"], "verdict": "fail", "reason": "is below the floor", "exit": 1, "survivors": true, "before": ["js-hostile"], "adapter": "javascript"},
+  "js-comment": {"layers": ["js-comment"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0, "adapter": "javascript"},
+  "js-accepted": {"before": ["js-reviewed"], "layers": ["typescript", "js-partial"], "verdict": "pass", "reason": "1 of 3 mutants accepted", "exit": 0, "accepted": 1, "adapter": "javascript"},
+  "js-stale": {"before": ["js-reviewed"], "layers": ["typescript", "js-strong"], "verdict": "fail", "reason": "stale accepted survivor", "exit": 1, "adapter": "javascript"},
+  "js-setup": {"before": ["js-setup"], "layers": ["typescript", "js-dependency"], "adapter": "javascript", "setup": "npm ci --ignore-scripts", "verdict": "pass", "reason": "score 100.00%", "exit": 0},
+  "javascript-weak": {"before": ["js-range"], "layers": ["javascript", "js-weak-mjs"], "verdict": "fail", "reason": "is below the floor", "exit": 1, "survivors": true, "adapter": "javascript"}
 }

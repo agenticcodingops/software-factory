@@ -168,6 +168,8 @@ function assertPublic(events, scenario, pins, want, saveDigest = true) {
     assert.equal(runtime.upgrades.length,4, 'customManager plus three exact stack requirements');
     assert.ok(runtime.upgrades.some(u => u.manager === 'regex' && u.packageFile === '.terraform-version'));
     assert.ok(runtime.upgrades.every(u => u.newVersion === want.terraform));
+    assert.ok(plans.some(plan => plan.upgrades.some(u => u.depName === '@stryker-mutator/core' &&
+      u.packageFile === 'ci/diff_mutation/stryker/package.json')), 'the pinned Stryker planner must get updates');
     const outside = deps.filter(d => d.packageFile.startsWith('docs/example/'));
     assert.ok(outside.some(d => d.manager === 'docker-compose'));
     assert.ok(outside.some(d => d.manager === 'dockerfile'));
@@ -312,6 +314,7 @@ try {
         'package.json': 'package.json',
         'package-lock.json': 'package-lock.json',
         'docs/example/package.json': 'package.json',
+        'ci/diff_mutation/stryker/package.json': 'ci/diff_mutation/stryker/package.json',
         '.github/workflows/release.yml': '.github/workflows/release.yml',
       })) write(dir, file, fs.readFileSync(path.join(root, source), 'utf8'));
       write(dir,'.github/workflows/fixture-actions.yml', `name: Fixture\non: push\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n`);

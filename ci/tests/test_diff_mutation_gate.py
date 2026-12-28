@@ -84,6 +84,46 @@ class Replay:
             return replay.runs[name][0], ""
 
 
+class StrykerReplay:
+    """Replay the planner report and the real control and mutant exit statuses without installing npm packages."""
+
+    def __init__(self, record):
+        self.record = record
+        self.commands = []
+        self.statuses = iter(record.get("tests", ()))
+
+    def show(self, name, text):
+        pass
+
+    def attempt(self, command, cwd, name, limit=None):
+        self.commands.append((name, command))
+        if name == "node --test on original source":
+            return self.record["baseline"]
+        if name == "node --test":
+            return next(self.statuses)
+        raise AssertionError(name)
+
+    def __call__(self, command, cwd, name):
+        self.commands.append((name, command))
+        if name == "Node version":
+            return "v24.22.3"
+        if name == "install StrykerJS":
+            return ""
+        if name == "consumer JavaScript setup":
+            workspace = Path(command[command.index("--bind") + 1])
+            (workspace / "node_modules").mkdir()
+            return ""
+        if name == "Stryker mutation plan":
+            plan = self.record["plan"]
+            Path(cwd, "plan.json").write_text(json.dumps(plan))
+            for filename in plan["files"]:
+                sandbox = Path(cwd, ".stryker-tmp/sandbox-fixture")
+                sandbox.mkdir(parents=True)
+                (sandbox / filename).write_text("if (ns.activeMutant === id) {}")
+            return ""
+        raise AssertionError(name)
+
+
 class GateTestCase(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -146,7 +186,11 @@ class ScenarioTests(GateTestCase):
             with self.subTest(name=name):
                 self.repo = self.folder / name
                 commits = fixture.make(name, self.repo)
-                result = self.gate(commits, replay=Replay(RECORDED.get(name, {})))
+                if scenario.get("adapter") == "javascript":
+                    runner = StrykerReplay(fixture.stryker_record(name))
+                    result = self.gate(commits, "--javascript-setup", scenario.get("setup", ""), replay=lambda seconds: runner)
+                else:
+                    result = self.gate(commits, replay=Replay(RECORDED.get(name, {})))
                 self.assertEqual(fixture.check(name, result, scenario["exit"]), [])
 
     def test_the_check_of_a_scenario_refuses_another_verdict(self):
@@ -156,14 +200,94 @@ class ScenarioTests(GateTestCase):
         self.assertEqual(len(fixture.check("strong", weak, 1)), 4)
 
     def test_the_recording_is_of_the_pinned_tool_and_of_every_scenario_that_needs_it(self):
-        needs = {name for name, scenario in fixture.SCENARIOS.items() if name not in
-                 ("removed", "constant", "csharp", "typescript", "comment", "docs")}
+        needs = {name for name, scenario in fixture.SCENARIOS.items() if scenario.get("adapter") != "javascript" and name not in
+                 ("removed", "constant", "csharp", "comment", "docs")}
         self.assertEqual(set(RECORDED), needs)
 
     def test_the_self_test_runs_every_scenario(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("sf-diff-mutation-selftest.yml").read_text(encoding="utf-8"))
         self.assertEqual(workflow["jobs"]["scenario"]["strategy"]["matrix"]["scenario"], list(fixture.SCENARIOS))
         self.assertEqual({scenario["verdict"] for scenario in fixture.SCENARIOS.values()}, {"pass", "fail", "not_applicable"})
+
+
+class StrykerTests(GateTestCase):
+    def run_record(self, name="typescript", edit=None):
+        runner = StrykerReplay(fixture.stryker_record(name))
+        if edit:
+            edit(runner.record)
+        result = self.gate(fixture.make(name, self.repo), replay=lambda seconds: runner)
+        return result, runner.commands
+
+    def test_changed_line_is_the_only_stryker_range(self):
+        result, commands = self.run_record("javascript")
+        plan, = [cmd for name, cmd in commands if name == "Stryker mutation plan"]
+        self.assertEqual(plan[-2:], ["--mutate", "source.mjs:2-2"])
+        self.assertEqual(result["selection"], {"javascript": "line-scoped"})
+        self.assertEqual(result["counts"]["killed"], 2)
+
+    def test_controls_surround_every_javascript_mutant(self):
+        result, commands = self.run_record()
+        self.assertEqual(result["verdict"], "pass")
+        calls = [cmd for name, cmd in commands if name == "node --test"]
+        self.assertEqual(len(calls), 3 * result["mutants_run"])
+        self.assertTrue(all("--unshare-all" in cmd and "--share-net" not in cmd for cmd in calls))
+        self.assertEqual(len({cmd[cmd.index("--bind") + 1] for cmd in calls}), len(calls))
+
+    def test_failing_control_after_a_js_kill_invalidates_it(self):
+        def red_after(record):
+            record["tests"][2] = [1, "assertion"]
+        result, _ = self.run_record(edit=red_after)
+        self.assert_fails(result, "after mutant")
+        self.assertEqual(result["counts"]["killed"], 0)
+
+    def test_unrecognised_stryker_status_fails_closed(self):
+        def change_status(record):
+            record["plan"]["files"]["source.ts"]["mutants"][0]["status"] = "Ignored"
+        result, _ = self.run_record(edit=change_status)
+        self.assert_fails(result, "unexpected Stryker plan status Ignored")
+
+    def test_wrong_source_in_a_stryker_report_fails_closed(self):
+        def different_source(record):
+            record["plan"]["files"]["source.ts"]["source"] = "wrong"
+        result, _ = self.run_record(edit=different_source)
+        self.assert_fails(result, "different source file")
+
+    def test_out_of_range_mutants_are_refused(self):
+        def outside(record):
+            record["plan"]["files"]["source.mjs"]["mutants"][0]["location"]["start"]["line"] = 1
+        result, _ = self.run_record("javascript", outside)
+        self.assert_fails(result, "outside the requested range")
+
+    def test_non_assertion_errors_do_not_count_as_js_kills(self):
+        def crash(record):
+            record["tests"][1] = [1, "error"]
+        result, _ = self.run_record(edit=crash)
+        self.assertEqual(result["counts"]["runtime_error"], 1)
+        self.assert_fails(result, "failed to build or run")
+
+    def test_timeout_is_distinct_from_a_js_kill(self):
+        def hang(record):
+            record["tests"][1] = [None, ""]
+        result, _ = self.run_record(edit=hang)
+        self.assertEqual(result["counts"]["timeout"], 1)
+        self.assert_fails(result, "timed out")
+
+    def test_a_comment_line_in_a_template_is_still_code(self):
+        before = "export const name = `hello\n// world\n`;"
+        result = self.gate(self.change({"src/name.js": before.replace("world", "shop")}, {"src/name.js": before}))
+        self.assertEqual(result["languages"], ["javascript"])
+        self.assertEqual(result["skipped"], [])
+
+    def test_node_install_depends_on_scope(self):
+        workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        node, = [step for step in workflow["jobs"]["gate"]["steps"] if step.get("uses", "").startswith("actions/setup-node@")]
+        self.assertEqual(node["if"], "${{ steps.scope.outputs.javascript == 'true' }}")
+        self.assertEqual(node["with"]["package-manager-cache"], "false")
+
+    def test_mixed_runtime_change_is_refused_before_consumer_setup(self):
+        result = self.gate(self.change({"src/shop/price.py": CHANGED, "src/price.js": "export const a = true;"}))
+        self.assert_fails(result, "split JavaScript and Python")
+        self.assertEqual(self.replay.commands, [])
 
 
 class ResultTests(GateTestCase):
@@ -762,7 +886,7 @@ class ToolTests(GateTestCase):
                 base, head = fixture.make(name, self.repo)
                 with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), redirect_stdout(StringIO()):
                     self.assertEqual(cli.main(["--repo", str(self.repo), "--base", base, "--head", head, "--scope-only"]), 0)
-                self.assertEqual(output.read_text(encoding="utf-8"), f"python={value}\n")
+                self.assertEqual(output.read_text(encoding="utf-8"), f"python={value}\njavascript=false\n")
 
 
 class RunnerTests(unittest.TestCase):

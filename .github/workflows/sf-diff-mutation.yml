@@ -25,6 +25,14 @@ on:
         description: Seed of the sample (default, the head commit)
         type: string
         default: ''
+      node-version:
+        description: Node version for the Stryker adapter and node --test
+        type: string
+        default: '24.22.3'
+      javascript-setup:
+        description: Command to install the consumer node_modules for node --test
+        type: string
+        default: ''
       python-version:
         description: Python version that runs the Python tests
         type: string
@@ -127,6 +135,11 @@ jobs:
         run: |
           python3 -I sf/ci/diff-mutation.py --repo caller --base "$SF_BASE" --head "$SF_HEAD" \
             --config "$SF_CONFIG" --risk-map "$SF_RISK_MAP" --scope-only
+      - if: ${{ steps.scope.outputs.javascript == 'true' }}
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
       # Not on PATH: the gate itself keeps the Python of the runner, where nothing of the change gets installed.
       - id: python
         if: ${{ steps.scope.outputs.python == 'true' }}
@@ -143,6 +156,7 @@ jobs:
           SF_RISK_MAP: ${{ inputs.risk-map }}
           SF_BASE: ${{ steps.commits.outputs.base }}
           SF_HEAD: ${{ steps.commits.outputs.head }}
+          SF_JS_SETUP: ${{ inputs.javascript-setup }}
           SF_SEED: ${{ inputs.seed }}
           SF_TIMEOUT: ${{ inputs.timeout-minutes }}
           SF_PYTHON: ${{ steps.python.outputs.python-path }}
@@ -150,7 +164,7 @@ jobs:
         run: |
           python3 -I sf/ci/diff-mutation.py --repo caller --base "$SF_BASE" --head "$SF_HEAD" \
             --config "$SF_CONFIG" --risk-map "$SF_RISK_MAP" --seed "$SF_SEED" --timeout-minutes "$((SF_TIMEOUT - 5))" \
-            --tool-python "${SF_PYTHON:-python3}" --output-dir "$RUNNER_TEMP/diff-mutation"
+            --javascript-setup="$SF_JS_SETUP" --tool-python "${SF_PYTHON:-python3}" --output-dir "$RUNNER_TEMP/diff-mutation"
       # The gate stops every process that the tests leave behind before it writes the result. This finds one that got away.
       - id: digest
         name: Check that nobody changed the result

@@ -18,8 +18,9 @@ from . import GateError, changes, report, risk_map, rules
 from .adapters import Context
 from .config import Config, parse
 from .mutmut_adapter import Mutmut
+from .stryker_adapter import Stryker
 
-ADAPTERS = (Mutmut(),)
+ADAPTERS = (Mutmut(), Stryker())
 RESULT = "diff-mutation-result.json"
 WHOLE_FILE = "the whole file"
 # Files and settings of the job. The code under test does not need them, and could write its own verdict to them.
@@ -28,7 +29,7 @@ PR_SET_CHILD_SUBREAPER = 36  # linux/prctl.h
 ACCEPTED = {"accepted": "accepted_survivors", "unmutated": "accepted_unmutated", "removals": "accepted_removals"}
 # In every result and every summary: nobody should read more into a pass than it proves.
 TRUST = ("The tests of the change run with the rights of this job. The gate finds weak tests, but it cannot stop tests that "
-         "are written to deceive it, so review changed tests, conftest.py files and pytest settings.")
+         "are written to deceive it, so review changed tests, conftest.py files, pytest settings and JavaScript tests.")
 
 
 def valid_key(key):
@@ -246,6 +247,8 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
     result["effective_tier"] = classes["effective_tier"]
     targets, result["skipped"], problems = scope(changed, config, adapters)
     result["languages"] = sorted({adapter.language for _, adapter, found in targets if found.changed})
+    if len(result["languages"]) > 1:
+        problems.append("split JavaScript and Python mutation changes so consumer Python setup cannot alter Node tooling")
     if options.scope_only:
         return problems
     if problems:
@@ -374,6 +377,7 @@ def arguments(argv):
     parser.add_argument("--output-dir", help="folder for the result")
     parser.add_argument("--timeout-minutes", type=float, default=30, help="limit for all tools together (default: %(default)s)")
     parser.add_argument("--tool-python", default=sys.executable, help="Python that runs the tests, in a new environment")
+    parser.add_argument("--javascript-setup", default="", help="install the consumer node_modules for node --test")
     parser.add_argument("--tool-env", help="use this virtual environment and install nothing, for a local run")
     parser.add_argument("--scope-only", action="store_true", help="only write which languages the change needs")
     options = parser.parse_args(argv)

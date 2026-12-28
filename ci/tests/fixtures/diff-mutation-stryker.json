@@ -1,0 +1,470 @@
+{
+ "plans": {
+  "typescript": {
+   "files": {
+    "source.ts": {
+     "language": "typescript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "BlockStatement",
+       "replacement": "{}",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 2,
+         "line": 3
+        },
+        "start": {
+         "column": 49,
+         "line": 1
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total * 9 * 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 26,
+         "line": 2
+        },
+        "start": {
+         "column": 10,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "2",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 9",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 20,
+         "line": 2
+        },
+        "start": {
+         "column": 11,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function discount(total: number): number {\n  return (total * 9) / 10;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "javascript": {
+   "files": {
+    "source.mjs": {
+     "language": "javascript",
+     "mutants": [
+      {
+       "id": "0",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total * 9 * 10",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 26,
+         "line": 2
+        },
+        "start": {
+         "column": 10,
+         "line": 2
+        }
+       }
+      },
+      {
+       "id": "1",
+       "mutatorName": "ArithmeticOperator",
+       "replacement": "total / 9",
+       "status": "Survived",
+       "testsCompleted": 1,
+       "location": {
+        "end": {
+         "column": 20,
+         "line": 2
+        },
+        "start": {
+         "column": 11,
+         "line": 2
+        }
+       }
+      }
+     ],
+     "source": "export function discount(total) {\n  return (total * 9) / 10;\n}\n"
+    }
+   },
+   "schemaVersion": "1.0"
+  },
+  "js-none": {
+   "files": {},
+   "schemaVersion": "1.0"
+  }
+ },
+ "runs": {
+  "typescript": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "javascript": {
+   "plan": "javascript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "js-weak": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "js-none": {
+   "plan": "js-none"
+  },
+  "js-red": {
+   "plan": "typescript",
+   "baseline": [
+    1,
+    "assertion"
+   ]
+  },
+  "js-empty": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "no tests"
+   ]
+  },
+  "js-forged": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "js-accepted": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "js-stale": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "js-setup": {
+   "plan": "typescript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     1,
+     "assertion"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  },
+  "javascript-weak": {
+   "plan": "javascript",
+   "baseline": [
+    0,
+    "passed"
+   ],
+   "tests": [
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ],
+    [
+     0,
+     "passed"
+    ]
+   ]
+  }
+ }
+}
