@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "unit",
+      "format": "{{REPORT_FORMAT}}",
+      "reports": [
+        "{{REPORT_PATH}}"
+      ],
+      "min_tests": 1
+    }
+  ]
+}

@@ -91,6 +91,7 @@ The [risk map](../risk-map/README.md) blocks nothing: it says how risky a change
 | [Bootstrap](../hosting/paperclip-hermes/bootstrap/README.md) | The script that connects GitHub, Azure and Tailscale |
 | [Workflow tools](../hosting/paperclip-hermes/tools/README.md) | The Python code behind every workflow |
 | [Terraform](../hosting/paperclip-hermes/terraform/README.md) and the [host agent](../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md) | The Azure and Tailscale resources, and the first start of a server |
+| [Consumer CI template](../templates/consumer/README.md) | Set up checks for an application repository |
 | [Instance template](../templates/instance/README.md) | The private repository that each user gets |
 | [Rulesets](../hosting/paperclip-hermes/rulesets/README.md) and [Actions policies](../hosting/paperclip-hermes/actions-policies/README.md) | GitHub settings that protect a branch and limit workflows |
 | [Renovate](../renovate/README.md) | Automatic updates of versions |

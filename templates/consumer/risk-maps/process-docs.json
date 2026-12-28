@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "tiers": {
+    "T0": {
+      "evidence": ["required-aggregate"],
+      "description": "Prose that nothing executes and no agent or gate obeys."
+    },
+    "T1": {
+      "evidence": ["required-aggregate", "zero-test-guard"],
+      "description": "Tests and tooling that are not gates."
+    },
+    "T2": {
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"],
+      "description": "Application behaviour."
+    },
+    "T3": {
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"],
+      "description": "Anything that can change infrastructure, trust or the rules themselves, or cannot be undone."
+    }
+  },
+  "rules": [
+    {
+      "paths": ["README.md", "docs/**/*.md"],
+      "tier": "T0"
+    },
+    {
+      "paths": ["tests/**"],
+      "tier": "T1"
+    },
+    {
+      "paths": ["process/**"],
+      "tier": "T2",
+      "evidence": ["review-coverage"]
+    },
+    {
+      "paths": [".github/**", "gates/**", "ci/**", "**/AGENTS.md", "risk-map.json", "ruleset.json", "scan-config.yaml"],
+      "tier": "T3",
+      "evidence": ["gate-self-test"]
+    },
+    {
+      "paths": ["**/apply/**", "**/deploy/**", "**/auth/**", "**/migrations/**", "**/auth.*", "**/deploy.*", "**/apply.*"],
+      "tier": "T3"
+    }
+  ],
+  "exclusions": [
+    {
+      "paths": [".github/workflows/**", "**/AGENTS.md"],
+      "evidence": ["red-green", "diff-mutation"],
+      "reason": "Workflow YAML and agent instructions have no test runner or mutation adapter."
+    }
+  ]
+}
