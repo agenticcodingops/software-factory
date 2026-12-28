@@ -462,6 +462,9 @@ class Run:
     always_on_cache: object = None
     recovered: bool = False
 
+    def __post_init__(self):
+        cost.waits = cost.Waits(self.now, self.sleep, lambda: self.deadline)
+
     @property
     def always_on(self):
         """config.always_on, read once, so that all duties of a run agree."""
