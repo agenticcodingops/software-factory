@@ -382,6 +382,7 @@ class BusyTests(Fixture,unittest.TestCase):
                 self.assertEqual((self.requests.count(kind),self.waited),(7,[20]*6))
                 self.assertIn("cost-forecast",self.alert_kinds());self.assertEqual(self.cleared(),[])
                 self.assertIn("evaluation failed closed",self.status_text())
+                self.assertRegex(self.status_text(),"why the cost (forecast failed|could not be read): HTTP 429")
                 self.assertNotIn(("deallocate",),self.log)
                 self.assertNotIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
 
@@ -405,6 +406,7 @@ class BusyTests(Fixture,unittest.TestCase):
         self.busy={"forecast":99};self.power_state="running"
         with self.assertRaises(context.WorkflowError):ops.ops("primary",sleep=self.wait)
         self.assertEqual(self.waited,[20]*6);self.assertIn("cost-forecast",self.alert_kinds());self.assertEqual(self.cleared(),[])
+        self.assertIn("why the cost forecast failed: HTTP 429",self.status_text())
 
 
 class CostHTTPTests(FakeAPITestCase):
