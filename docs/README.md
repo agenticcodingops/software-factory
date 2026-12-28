@@ -36,7 +36,13 @@ If you want to check the kit archive of a release yourself, see [Verify a kit ar
 
 | You want to | Read |
 | --- | --- |
-| Find the page for an everyday task: start, stop, change, renew | [Operator pages](operator/README.md#later) |
+| Start or stop the server | [Start and stop the server](operator/start-and-stop.md) |
+| Change the time zone, the stop time, or the model or provider of Hermes | [Change a setting](operator/change-settings.md) |
+| Make the server bigger or smaller | [Change the size](operator/change-size.md) |
+| Run the server 24 hours a day (not supported yet) | [Always on](operator/always-on.md) |
+| Know what the server updates by itself, and when it reboots | [Updates and reboots](operator/automatic-updates.md) |
+| Renew the GitHub token or the expiry date | [Renew what expires](operator/renewals.md) |
+| Find the page for any other event | [Operator pages](operator/README.md#later) |
 | Fix a problem, or understand a message | [When something goes wrong](operator/troubleshooting.md) |
 | Understand an issue that a workflow opened | [Alert issues](operator/alerts.md) |
 | Install a later release | [Install a later release](operator/upgrade.md) |
