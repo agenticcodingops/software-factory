@@ -141,6 +141,7 @@
         "risk-map/**",
         "risk-map.json",
         "factory/schemas/gate-result.v1.json",
+        "factory/schemas/post-deploy.v1.json",
         "deny-list/**",
         "renovate/**",
         "renovate.json",
@@ -180,6 +181,7 @@
         "hosting/paperclip-hermes/tools/tests/test_actions_policies.py",
         "hosting/paperclip-hermes/tools/tests/test_deny_list.py",
         "hosting/paperclip-hermes/tools/tests/test_red_green.py",
+        "hosting/paperclip-hermes/tools/tests/test_sf_post_deploy.py",
         "hosting/paperclip-hermes/tools/tests/test_ref_bump_check.py",
         "hosting/paperclip-hermes/tools/tests/test_repository_checks.py",
         "hosting/paperclip-hermes/tools/tests/test_workflow_policy.py"
