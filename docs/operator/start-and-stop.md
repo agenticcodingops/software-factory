@@ -14,10 +14,15 @@ GitHub CLI. Placeholders are in [Words that all pages use](README.md#words-that-
    gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
    ```
 
-2. Find the number of the run, and wait until it ends:
+2. Wait about 20 seconds: before that, the list can still show the run before this one. Then find the number of the new run:
 
    ```sh
    gh run list --repo <org>/<instance-repo> --workflow ph-power.yml --limit 1
+   ```
+
+   Put this number in place of `<run-id>`, and wait until the run ends:
+
+   ```sh
    gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
    ```
 
@@ -41,7 +46,8 @@ Stop it yourself when you finish early, or before `shutdown_time`. The same work
 gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=stop
 ```
 
-Wait for the run as in step 2 above. Expected: the run is green, and its log has a line that starts with `stop: deallocated`.
+Wait for the run as in step 2 above. Expected: the run is green, and in the [issue `Status`](alert-drills.md#before-you-start) of your instance repository,
+the part of `ph-power` has a line that starts with `stop: deallocated`. The log of the run does not have this line.
 
 To undo it, start the server again. A server that is off still costs money for its disks: see [Cost](cost.md).
 

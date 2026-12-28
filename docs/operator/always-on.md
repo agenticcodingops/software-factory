@@ -110,7 +110,8 @@ setting with `always-on-too-early`. Do the steps in this order.
    Expected: the first command ends without an error. The second shows one timer, and the time of its next run under `NEXT`. With
    v0.11.0 it shows no timer: that release reboots without a check for a running backup.
 7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
-   still runs, and the last `ph-ops` run has the line `stop: not due`.
+   still runs, and in the [issue `Status`](alert-drills.md#before-you-start) of your instance repository, the part of `ph-ops` has the
+   line `stop: not due`.
 
 Write the date from `expires: renewed to <date>` in your calendar.
 
