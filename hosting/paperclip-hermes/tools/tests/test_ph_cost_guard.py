@@ -337,7 +337,7 @@ class BusyTests(Fixture,unittest.TestCase):
         self.patch(mock.patch.object(azure,"az",return_value={"accessToken":"fixture"}))
         self.patch(mock.patch.object(cost,"forecast",side_effect=lambda t,b:cost._management(t,"forecast",b)))
         self.patch(mock.patch.object(cost.urllib.request.OpenerDirector,"open",lambda _,request,timeout:self.answer(request)))
-        self.patch(mock.patch.object(cost,"waits",cost.waits))
+        self.patch(mock.patch.object(cost,"waits",getattr(cost,"waits",None),create=True))  # each Run sets its own
         self.patch(mock.patch("sys.stderr",io.StringIO()))
 
     def answer(self,request):
