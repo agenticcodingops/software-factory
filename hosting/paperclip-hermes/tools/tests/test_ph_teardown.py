@@ -754,6 +754,19 @@ class DestroyTests(TeardownTestCase):
         self.assertEqual(self.planned_sizes[0], "Standard_B4as_v2")
         self.assertNotIn("Standard_B2as_v2", self.planned_sizes)
 
+    def test_without_the_marker_nothing_is_deleted_and_the_message_says_that_the_vm_is_off(self):
+        def alert(kind, *args, **kwargs):
+            if kind == "disk-unprotected":
+                raise RuntimeError("example private text")
+            self.alert(kind, *args, **kwargs)
+        self.destroy_inputs()
+        with mock.patch.object(deploy.alerts, "open_or_update", alert):
+            error = self.run_teardown()
+        self.assertEqual(self.reason(error), "urgent-marker-unavailable")
+        self.assertIn("Nothing was deleted, but the VM, if there still is one, is off", str(error))
+        self.assertEqual((self.vm_present, self.power), (True, "deallocated"))
+        self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")], self.log)
+
     def test_destroy_order(self):
         for initial in ("running", "deallocated"):
             with self.subTest(initial=initial):

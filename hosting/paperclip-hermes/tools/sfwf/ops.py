@@ -95,6 +95,20 @@ def event_input(key):
         return None
 
 
+# Only words: no digit, dot, slash or quote, so an ID, an address, a path, a URL or a token does not fit.
+WORDS = re.compile(r"[A-Za-z]+(?:[ -][A-Za-z]+)*")
+
+
+def cause(exc):
+    """Why a duty failed, for Status: names from this code only, never host stderr, a credential or other remote text."""
+    if isinstance(exc, context.WorkflowError):
+        known = [text for text in (exc.outcome, exc.reason) if isinstance(text, str) and len(text) <= 60 and WORDS.fullmatch(text)]
+        return ": ".join(known) or "no reason that can be shown"
+    if isinstance(exc, urllib.error.HTTPError) and type(exc.code) is int:
+        return f"HTTP {exc.code}"
+    return type(exc).__name__
+
+
 def host_state(status, health, vm_resource_id, vm_time_created):
     """Return immutable duty state and PR2's backup/restore proof, never health proof."""
     proof = runcmd.host_initialized(status, vm_resource_id, vm_time_created)
@@ -498,7 +512,7 @@ class Run:
         self.state, self.proof = "uninitialized", None
         self.kit = None
         self.failed = True
-        self.duty("agent alert", lambda: self.finding("agent-unavailable", "Host managed Run Command unavailable; inspect the private host journal."))
+        self.duty("agent alert", lambda: self.finding("agent-unavailable", "Azure could not run a command on the server. What to do: docs/operator/alerts.md, agent-unavailable."))
 
     def duty(self, name, callback):
         try:
@@ -515,8 +529,7 @@ class Run:
                                  else "Host agent recipient unavailable; no credential delivered.")
                 except Exception:
                     self.lines.append("agent alert: notification unavailable")
-            # No host stderr, credentials, arbitrary exception or remote text in Status.
-            self.lines.append(name + ": failed; inspect the private run journal")
+            self.lines.append(name + ": failed: " + cause(exc))
 
     def decide(self):
         self.gate = gate_window_open()
@@ -764,9 +777,10 @@ def catch_up(run):
         return nightly(run)
     except runcmd.RunCommandTransportError:
         run.transport()
-    except Exception:
+    except Exception as exc:
         run.failed = True
-        backup_failed(run, "Data backup failed; inspect the private host journal.")
+        run.lines.append("catch-up backup: failed: " + cause(exc))
+        backup_failed(run, "Data backup failed. What to do: docs/operator/alerts.md, backup-failed.")
     return False
 
 
