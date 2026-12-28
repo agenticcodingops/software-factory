@@ -158,12 +158,13 @@ variable "target_client_id" {
 output "trust_audit_vault_inputs" {
   description = "Independent vault inputs for auditing partial plans when targets validation fails."
   value = {
-    prefix                = var.prefix
-    vault_subscription_id = var.vault_subscription_id
-    vault_tenant_id       = var.vault_tenant_id
-    target_tenant_id      = var.target_tenant_id
-    operator_object_id    = var.operator_object_id
-    state_account_name    = var.state_account_name
-    custody               = var.custody
+    prefix                 = var.prefix
+    vault_subscription_id  = var.vault_subscription_id
+    vault_tenant_id        = var.vault_tenant_id
+    target_tenant_id       = var.target_tenant_id
+    operator_object_id     = var.operator_object_id
+    state_account_name     = var.state_account_name
+    custody                = var.custody
+    backup_writers_enabled = var.backup_writers_enabled
   }
 }
