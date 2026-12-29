@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.13.0](https://github.com/agenticcodingops/software-factory/compare/v0.12.0...v0.13.0) (2026-12-28)
+
+
+### Features
+
+* **ci:** add a line-scoped StrykerJS mutation adapter ([#336](https://github.com/agenticcodingops/software-factory/issues/336)) ([f2881be](https://github.com/agenticcodingops/software-factory/commit/f2881bea5c275ae4080f9240e510de708cf93dfa))
+* **ci:** publish a gate result for each tested head ([#332](https://github.com/agenticcodingops/software-factory/issues/332)) ([b33f95b](https://github.com/agenticcodingops/software-factory/commit/b33f95b55e02cba7b5c136e4fb3f4bd8b0a7ec7f))
+* **ci:** report when a rule for main or the release tags is off ([#323](https://github.com/agenticcodingops/software-factory/issues/323)) ([bf7cf63](https://github.com/agenticcodingops/software-factory/commit/bf7cf6382e00f249a3459bb43fd7733834b1f2ca))
+* **ops:** repeat the port scan about once a week while the server is on ([#298](https://github.com/agenticcodingops/software-factory/issues/298)) ([5037355](https://github.com/agenticcodingops/software-factory/commit/50373551f73a4ac182f9f195db8ae748fdb9fefe))
+* **templates:** add a consumer template with caller workflow, risk maps and ruleset ([#333](https://github.com/agenticcodingops/software-factory/issues/333)) ([728057f](https://github.com/agenticcodingops/software-factory/commit/728057fddaabb9af9ce20c97f5c329b11e73c223))
+* **workflows:** verify a deployment and roll it back once when it fails ([#335](https://github.com/agenticcodingops/software-factory/issues/335)) ([d69524c](https://github.com/agenticcodingops/software-factory/commit/d69524c55e35bef5267f59a7dfdfd1584414906f))
+
+
+### Bug Fixes
+
+* **bootstrap:** let check count with override_cost ([#321](https://github.com/agenticcodingops/software-factory/issues/321)) ([a5f1093](https://github.com/agenticcodingops/software-factory/commit/a5f10932a9c00e068d25f8ed93b47eed807abe29)), closes [#318](https://github.com/agenticcodingops/software-factory/issues/318)
+* **bootstrap:** name callers that init leaves at another release, and say why a cost or backup check failed ([#337](https://github.com/agenticcodingops/software-factory/issues/337)) ([54bcf2b](https://github.com/agenticcodingops/software-factory/commit/54bcf2b8f09cc63595dfc971625979b21744ced3))
+* **bootstrap:** show why Azure refused the cost data, and ask again when it is busy ([#320](https://github.com/agenticcodingops/software-factory/issues/320)) ([624fcc1](https://github.com/agenticcodingops/software-factory/commit/624fcc1e43f86a1aaf79c6756f3414f9a2ea2dcc))
+* **ci:** list removed defaults and decorators in the diff mutation gate ([#325](https://github.com/agenticcodingops/software-factory/issues/325)) ([ca913ca](https://github.com/agenticcodingops/software-factory/commit/ca913ca5968d1d89fcfd22232c7039a5d3b0636c)), closes [#262](https://github.com/agenticcodingops/software-factory/issues/262)
+* **guard:** refuse weaker backup retention at a new Terraform address ([#327](https://github.com/agenticcodingops/software-factory/issues/327)) ([e3d9a7a](https://github.com/agenticcodingops/software-factory/commit/e3d9a7a8d92227cd7bfd9b7a3c5c48a4a27be3d7)), closes [#306](https://github.com/agenticcodingops/software-factory/issues/306)
+* **kit:** fail a final backup when an application started again ([#308](https://github.com/agenticcodingops/software-factory/issues/308)) ([bda1554](https://github.com/agenticcodingops/software-factory/commit/bda1554ac4ac3a486786b0132ef8d83c0e4ca369))
+* **restore:** check the source of a restored host early, and close the alert of a move's restore ([#328](https://github.com/agenticcodingops/software-factory/issues/328)) ([6604d1e](https://github.com/agenticcodingops/software-factory/commit/6604d1e24a91f4c821d2793ca8c744a7938189f9))
+* **vault-move:** close six gaps in the fence, the switch and the barrier ([#331](https://github.com/agenticcodingops/software-factory/issues/331)) ([e7ede4e](https://github.com/agenticcodingops/software-factory/commit/e7ede4ebc525f8411a4f39725490603144b4c348))
+* **workflows:** ask a busy cost API again ([#319](https://github.com/agenticcodingops/software-factory/issues/319)) ([0fd4775](https://github.com/agenticcodingops/software-factory/commit/0fd4775feb18b56d4fad876acea7e69b564a11a8))
+* **workflows:** say why a check failed, and that a teardown left the server off ([#317](https://github.com/agenticcodingops/software-factory/issues/317)) ([4550ea4](https://github.com/agenticcodingops/software-factory/commit/4550ea4d88b87cf75bfc5f7f9fd79369471eb96b)), closes [#313](https://github.com/agenticcodingops/software-factory/issues/313)
+
 ## [0.12.0](https://github.com/agenticcodingops/software-factory/compare/v0.11.0...v0.12.0) (2026-12-27)
 
 
